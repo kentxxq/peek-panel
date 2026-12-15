@@ -1,5 +1,19 @@
 # Changelog
 
+### v0.2.0 (2026-12-15)
+
+#### 安装包与发布
+
+- 新增 Windows WiX v5 每用户中文安装向导（`packaging/windows/peek-panel.wxs`、`zh-CN.wxl`）：支持选择安装目录、创建桌面/开始菜单快捷方式、安装后立即启动，以及安装前优雅关闭运行中的进程。
+- 新增 macOS 1024px 应用图标源图（`assets/icon.png`）与 dmgbuild 拖拽式安装镜像配置（`packaging/macos/dmg-settings.py`、`dmg-background.png`）。
+- 升级 `scripts/release.mjs`、`scripts/release-utils.mjs` 与 `.github/workflows/release.yml`：支持双平台安装包（`.msi` / `.dmg`）与应用内更新包（`.exe` / `.tar.gz`）并行产出、校验与发布，并新增 macOS DMG 挂载结构校验。
+- Windows 托盘消息循环补充 `WM_CLOSE`、`WM_QUERYENDSESSION`、`WM_ENDSESSION` 优雅退出处理。
+
+#### 界面与数据源
+
+- 0.x 阶段界面调整：移除主展板紧凑态，统一为展开态；主展板与平台层精简为贴边细条 / 展开两态，贴边细条对齐展开尺寸实现单轴滑出，托盘与任务栏左键单击收敛为贴边态切换；移除 `DefaultViewMode`、`compact_*`、`expand_on_hover` 等配置与设置项，旧版 `config.toml` 保持无损兼容。
+- 新增订阅套餐 Tag 展示：`QuotaSnapshot` 增加 `plan` 字段与 `format_plan_tag` 规范化方法，Codex `plan_type` 从 5h 窗口副标题移至名称右侧 Tag，OpenCode Go 订阅展示 Go Tag，Antigravity 与通用数据源预留兼容提取；展开态卡片、纯文字块、托盘悬停卡片与设置页数据源列表统一接入 `theme::plan_tag`。
+
 ### v0.1.0 (2026-12-15)
 
 #### 核心与数据源
