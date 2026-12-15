@@ -8,7 +8,9 @@ use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::command::{self, CommandError};
-use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
+use crate::providers::{
+    BoxFuture, QuotaProvider, format_error_chain, parse_timestamp, summarize_stderr,
+};
 
 const DEFAULT_ORIGIN: &str = "https://opencode.ai";
 
@@ -118,20 +120,28 @@ impl OpenCodeProvider {
                 QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::AuthMissing)
             }
             GoFetchResult::Error(cli_err) => {
-                if let Some(err) = last_err {
+                if let Some(direct_err) = last_err {
                     return QuotaSnapshot::error(
                         &self.id,
                         &self.display_name,
-                        ProviderStatus::Error(err),
+                        ProviderStatus::Error(format!(
+                            "直连失败: {direct_err}; CLI 回退失败: {cli_err}"
+                        )),
                     );
                 }
                 if db_path.is_some() {
-                    return self.fetch_local_sqlite_fallback(db_path).await;
+                    let mut snap = self.fetch_local_sqlite_fallback(db_path).await;
+                    if let ProviderStatus::Error(msg) = &snap.status {
+                        snap.status = ProviderStatus::Error(format!(
+                            "CLI 回退失败: {cli_err}; 本地 SQLite 降级失败: {msg}"
+                        ));
+                    }
+                    return snap;
                 }
                 QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(cli_err),
+                    ProviderStatus::Error(format!("CLI 回退失败: {cli_err}")),
                 )
             }
         }
@@ -150,7 +160,12 @@ impl OpenCodeProvider {
 
         let resp = match req.send().await {
             Ok(r) => r,
-            Err(err) => return GoFetchResult::Error(format!("请求失败: {err}")),
+            Err(err) => {
+                return GoFetchResult::Error(format!(
+                    "请求失败: {}",
+                    format_error_chain(&err)
+                ));
+            }
         };
 
         match resp.status() {
@@ -163,8 +178,14 @@ impl OpenCodeProvider {
             _ => {}
         }
 
-        let Ok(body) = resp.json::<Value>().await else {
-            return GoFetchResult::Error("响应 JSON 解析失败".to_string());
+        let body = match resp.json::<Value>().await {
+            Ok(body) => body,
+            Err(err) => {
+                return GoFetchResult::Error(format!(
+                    "响应 JSON 解析失败: {}",
+                    format_error_chain(&err)
+                ));
+            }
         };
 
         let Some(usage) = body.get("usage") else {
@@ -199,7 +220,16 @@ impl OpenCodeProvider {
             if stderr.contains("401") || stderr.to_lowercase().contains("unauthorized") {
                 return GoFetchResult::Unauthorized;
             }
-            return GoFetchResult::Error(format!("opencode api 退出码 {:?}", output.exit_code));
+            let stderr_summary = summarize_stderr(&output.stderr);
+            let reason = if stderr_summary.is_empty() {
+                format!("opencode api 退出码 {:?}", output.exit_code)
+            } else {
+                format!(
+                    "opencode api 退出码 {:?}: {stderr_summary}",
+                    output.exit_code
+                )
+            };
+            return GoFetchResult::Error(reason);
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);

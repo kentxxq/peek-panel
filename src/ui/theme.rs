@@ -25,6 +25,9 @@ pub const COLOR_INFO: u32 = 0x60A5FA;
 /// 标题栏设置按钮齿轮图标（SVG 轮廓，由 GPUI 按文本色着色渲染）
 pub const SETTINGS_GEAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>"##;
 
+/// 数据源刷新失败但保留旧值时的紧凑黄色警示三角图标
+pub const WARNING_TRIANGLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>"##;
+
 /// 文字与状态色板（支持深色底浅色字与浅色桌面高对比深色字）
 #[derive(Clone, Copy, Debug)]
 pub struct TextPalette {
@@ -240,7 +243,28 @@ pub fn plan_tag(plan: &str, palette: &TextPalette) -> AnyElement {
         .into_any_element()
 }
 
+/// 快照是否带有可展示数据（保留旧值或限流快照仍含窗口）
+fn has_displayable_data(snap: &QuotaSnapshot) -> bool {
+    !snap.windows.is_empty() || snap.primary.is_some()
+}
+
+/// 非 Ok 且保留有可展示数据时，以黄色警示图标代替右侧错误文本
+fn shows_stale_warning(snap: &QuotaSnapshot) -> bool {
+    !matches!(snap.status, ProviderStatus::Ok) && has_displayable_data(snap)
+}
+
+fn stale_warning_icon(palette: &TextPalette) -> AnyElement {
+    svg()
+        .data(WARNING_TRIANGLE_SVG)
+        .size(px(11.0))
+        .text_color(rgb(palette.color_warn))
+        .into_any_element()
+}
+
 fn provider_status_badge(snap: &QuotaSnapshot, palette: &TextPalette) -> Option<(String, Rgba)> {
+    if shows_stale_warning(snap) {
+        return None;
+    }
     match &snap.status {
         ProviderStatus::Ok => None,
         ProviderStatus::AuthMissing => Some(("未登录".to_string(), rgb(palette.color_warn))),
@@ -273,6 +297,9 @@ pub fn detailed_provider_card(
         );
     if let Some(plan) = snap.plan.as_deref() {
         name_row = name_row.child(plan_tag(plan, palette));
+    }
+    if shows_stale_warning(snap) {
+        name_row = name_row.child(stale_warning_icon(palette));
     }
 
     let mut card = div()
@@ -339,6 +366,9 @@ pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &TextPalette)
         );
     if let Some(plan) = snap.plan.as_deref() {
         name_row = name_row.child(plan_tag(plan, palette));
+    }
+    if shows_stale_warning(snap) {
+        name_row = name_row.child(stale_warning_icon(palette));
     }
 
     let mut block = div()

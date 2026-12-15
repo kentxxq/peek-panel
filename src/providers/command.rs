@@ -61,7 +61,9 @@ mod unix_impl {
                 stdout: output.stdout,
                 stderr: output.stderr,
             }),
-            Ok(Err(err)) => Err(CommandError::Spawn(format!("{err}"))),
+            Ok(Err(err)) => Err(CommandError::Spawn(
+                crate::providers::format_error_chain(&err),
+            )),
             Err(_) => Err(CommandError::Timeout),
         }
     }
@@ -335,7 +337,9 @@ mod windows_impl {
                 stdout: output.stdout,
                 stderr: output.stderr,
             }),
-            Ok(Err(err)) => Err(CommandError::Spawn(format!("{err}"))),
+            Ok(Err(err)) => Err(CommandError::Spawn(
+                crate::providers::format_error_chain(&err),
+            )),
             Err(_) => Err(CommandError::Timeout),
         }
     }
