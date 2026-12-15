@@ -58,7 +58,9 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::core::app_identity;
 use crate::core::config::{ProviderConfig, TaskbarBoundsMode};
-use crate::core::model::{BoardDisplayState, PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
+use crate::core::model::{
+    BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
+};
 use crate::core::scheduler::SnapshotStore;
 use crate::platform::UiRuntimeState;
 use crate::platform::windows::autostart::is_taskbar_light_theme;
@@ -374,10 +376,12 @@ unsafe extern "system" fn taskbar_wnd_proc(
         WM_LBUTTONUP => {
             if let Some(ctx) = TB_CTX.get()
                 && ctx.ui_state.is_overlay_enabled()
+                && ctx.ui_state.dock_edge() != DockEdge::None
             {
+                // 仅在贴边态左键单击切换 贴边收起 / 展开
                 let next = match ctx.ui_state.display_state() {
-                    BoardDisplayState::Expanded => BoardDisplayState::Compact,
-                    _ => BoardDisplayState::Expanded,
+                    BoardDisplayState::DockedEdge => BoardDisplayState::Expanded,
+                    BoardDisplayState::Expanded => BoardDisplayState::DockedEdge,
                 };
                 ctx.ui_state.set_display_state(next);
             }

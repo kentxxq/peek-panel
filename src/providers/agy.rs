@@ -1,7 +1,7 @@
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
+use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
 
 #[cfg(target_os = "windows")]
@@ -174,12 +174,22 @@ fn parse_agy_usage(
         .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
         .cloned();
 
+    let plan = ["plan", "plan_type", "tier", "subscription_tier"]
+        .iter()
+        .find_map(|key| {
+            json.pointer(&format!("/command/data/{key}"))
+                .or_else(|| json.get(*key))
+                .and_then(Value::as_str)
+                .and_then(format_plan_tag)
+        });
+
     QuotaSnapshot {
         provider_id: id.to_string(),
         display_name: display_name.to_string(),
         status: ProviderStatus::Ok,
         primary,
         windows,
+        plan,
         updated_at: chrono::Utc::now().timestamp(),
     }
 }

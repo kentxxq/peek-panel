@@ -217,22 +217,27 @@ pub fn progress_bar(used_percent: f32, height_px: f32, palette: &TextPalette) ->
         )
 }
 
-fn compact_summary(
-    snap: &QuotaSnapshot,
-    mode: PrimaryMetricMode,
-    palette: &TextPalette,
-) -> (f32, String, Rgba) {
-    match (&snap.status, snap.select_primary(mode)) {
-        (ProviderStatus::Ok, Some(w)) => (
-            w.used_percent,
-            format!("{:.0}%", w.used_percent),
-            palette.usage_color(w.used_percent),
-        ),
-        (ProviderStatus::Ok, None) => (0.0, "--".to_string(), rgb(palette.text_muted)),
-        (ProviderStatus::AuthMissing, _) => (0.0, "未登录".to_string(), rgb(palette.color_warn)),
-        (ProviderStatus::RateLimited, _) => (100.0, "限流".to_string(), rgb(palette.color_crit)),
-        (ProviderStatus::Error(_), _) => (0.0, "异常".to_string(), rgb(palette.color_crit)),
-    }
+/// 订阅套餐类型低侵入中性胶囊标签
+pub fn plan_tag(plan: &str, palette: &TextPalette) -> AnyElement {
+    let dark_text = palette.text_primary == TextPalette::DARK.text_primary;
+    let bg = if dark_text {
+        rgba(0x0F172A_14)
+    } else {
+        rgba(0x94A3B8_24)
+    };
+    div()
+        .px(px(4.5))
+        .py(px(1.5))
+        .rounded(px(4.0))
+        .bg(bg)
+        .text_size(px(9.5))
+        .font_weight(FontWeight::MEDIUM)
+        .line_height(px(10.0))
+        .text_color(rgb(palette.text_secondary))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .child(plan.to_string())
+        .into_any_element()
 }
 
 fn provider_status_badge(snap: &QuotaSnapshot, palette: &TextPalette) -> Option<(String, Rgba)> {
@@ -247,83 +252,6 @@ fn provider_status_badge(snap: &QuotaSnapshot, palette: &TextPalette) -> Option<
     }
 }
 
-/// 紧凑态单行数据源卡片（含进度条）
-pub fn compact_provider_row(
-    snap: &QuotaSnapshot,
-    mode: PrimaryMetricMode,
-    palette: &TextPalette,
-) -> AnyElement {
-    let (pct, right_text, color) = compact_summary(snap, mode, palette);
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded(px(3.0))
-                                .bg(color),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgb(palette.text_primary))
-                                .child(snap.display_name.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(color)
-                        .child(right_text),
-                ),
-        )
-        .child(progress_bar(pct, 4.0, palette))
-        .into_any_element()
-}
-
-/// 紧凑态纯文字数据源行（无进度条、无背景边框）
-pub fn compact_provider_text_row(
-    snap: &QuotaSnapshot,
-    mode: PrimaryMetricMode,
-    palette: &TextPalette,
-) -> AnyElement {
-    let (_pct, right_text, color) = compact_summary(snap, mode, palette);
-
-    div()
-        .flex()
-        .justify_between()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette.text_primary))
-                .child(snap.display_name.clone()),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color)
-                .child(right_text),
-        )
-        .into_any_element()
-}
-
 /// 展开态 / 托盘卡片的单个数据源完整区块
 pub fn detailed_provider_card(
     snap: &QuotaSnapshot,
@@ -331,6 +259,21 @@ pub fn detailed_provider_card(
     bg_alpha: f32,
 ) -> AnyElement {
     let status_badge = provider_status_badge(snap, palette);
+    let mut name_row = div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(rgb(palette.text_primary))
+                .child(snap.display_name.clone()),
+        );
+    if let Some(plan) = snap.plan.as_deref() {
+        name_row = name_row.child(plan_tag(plan, palette));
+    }
 
     let mut card = div()
         .flex()
@@ -346,14 +289,15 @@ pub fn detailed_provider_card(
                 .flex()
                 .justify_between()
                 .items_center()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(palette.text_primary))
-                        .child(snap.display_name.clone()),
-                )
+                .child(name_row)
                 .when_some(status_badge, |el, (text, color)| {
-                    el.child(div().text_size(px(10.5)).text_color(color).child(text))
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.5))
+                            .text_color(color)
+                            .child(text),
+                    )
                 }),
         );
 
@@ -380,6 +324,22 @@ pub fn detailed_provider_card(
 /// 展开态纯文字数据源区块（无进度条、无子卡片底色与边框）
 pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &TextPalette) -> AnyElement {
     let status_badge = provider_status_badge(snap, palette);
+    let mut name_row = div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.text_primary))
+                .child(snap.display_name.clone()),
+        );
+    if let Some(plan) = snap.plan.as_deref() {
+        name_row = name_row.child(plan_tag(plan, palette));
+    }
 
     let mut block = div()
         .flex()
@@ -390,15 +350,15 @@ pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &TextPalette)
                 .flex()
                 .justify_between()
                 .items_center()
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text_primary))
-                        .child(snap.display_name.clone()),
-                )
+                .child(name_row)
                 .when_some(status_badge, |el, (text, color)| {
-                    el.child(div().text_size(px(10.5)).text_color(color).child(text))
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.5))
+                            .text_color(color)
+                            .child(text),
+                    )
                 }),
         );
 

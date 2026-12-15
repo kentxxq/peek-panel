@@ -12,8 +12,8 @@ use gpui::{
 
 use crate::core::app_identity;
 use crate::core::config::{
-    AnimationStyle, DefaultViewMode, DragModifier, OverlayTextTheme, ProviderConfig,
-    TASKBAR_OFFSET_X_MAX, TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
+    AnimationStyle, DragModifier, OverlayTextTheme, ProviderConfig, TASKBAR_OFFSET_X_MAX,
+    TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
 };
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
 use crate::core::scheduler::SnapshotStore;
@@ -571,35 +571,13 @@ impl SettingsView {
         let text_theme = self.ui_state.text_theme();
         let click_through = self.ui_state.is_click_through();
         let modifier = cfg.overlay.drag_modifier;
-        let default_mode = self.ui_state.default_mode();
         let dock_enabled = self.ui_state.is_dock_enabled();
-        let expand_hover = cfg.hover.expand_on_hover;
         let anim_style = self.ui_state.animation_style();
 
-        let trigger_ms = cfg.hover.enter_delay_ms;
-        let dock_trigger_ms = cfg.dock.show_delay_ms;
-        let leave_ms = cfg.hover.leave_delay_ms;
-        let dock_leave_ms = cfg.dock.hide_delay_ms;
+        let trigger_ms = cfg.dock.show_delay_ms;
+        let leave_ms = cfg.dock.hide_delay_ms;
         let tray_hover_ms = cfg.tray.hover_delay_ms;
         let tray_leave_ms = cfg.tray.hide_delay_ms;
-
-        // 默认视图模式
-        let view_modes = [
-            (DefaultViewMode::Compact, "简洁", 0),
-            (DefaultViewMode::Expanded, "明细", 1),
-        ];
-        let mut default_mode_group = div().flex().items_center().gap(px(4.0));
-        for (mode, label, idx) in view_modes {
-            default_mode_group = default_mode_group.child(segment_button(
-                ElementId::named_usize("default-mode", idx),
-                label.to_string(),
-                default_mode == mode,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_default_mode(mode);
-                    cx.notify();
-                }),
-            ));
-        }
 
         // 整体透明度预设 + 微调步进
         let mut opacity_presets = div().flex().items_center().gap(px(4.0));
@@ -716,41 +694,34 @@ impl SettingsView {
             ));
         }
 
-        // 响应速度预设（仅联动三条响应延迟，与动画效果解耦）
+        // 响应速度预设（仅联动有效响应延迟，与动画效果解耦）
         let is_standard = trigger_ms == 90
-            && dock_trigger_ms == 90
             && leave_ms == 260
-            && (dock_leave_ms == 260 || dock_leave_ms == 280)
             && tray_hover_ms == 120
             && tray_leave_ms == 260;
         let is_fast = trigger_ms == 40
-            && dock_trigger_ms == 40
             && leave_ms == 150
-            && dock_leave_ms == 150
             && tray_hover_ms == 50
             && tray_leave_ms == 150;
         let is_turbo = trigger_ms == 0
-            && dock_trigger_ms == 0
             && leave_ms == 0
-            && dock_leave_ms == 0
             && tray_hover_ms == 0
             && tray_leave_ms == 0;
         let is_custom = !is_standard && !is_fast && !is_turbo;
 
         let speed_presets = [
-            ("标准", is_standard, 90_u64, 260_u64, 260_u64, 120_u64, 0_usize),
-            ("快速", is_fast, 40, 150, 150, 50, 1),
-            ("极速", is_turbo, 0, 0, 0, 0, 2),
+            ("标准", is_standard, 90_u64, 260_u64, 120_u64, 0_usize),
+            ("快速", is_fast, 40, 150, 50, 1),
+            ("极速", is_turbo, 0, 0, 0, 2),
         ];
         let mut speed_group = div().flex().items_center().gap(px(4.0));
-        for (label, selected, t_ms, dl_ms, hl_ms, tr_ms, idx) in speed_presets {
+        for (label, selected, t_ms, leave_ms, tr_ms, idx) in speed_presets {
             speed_group = speed_group.child(segment_button(
                 ElementId::named_usize("speed-preset", idx),
                 label.to_string(),
                 selected,
                 cx.listener(move |this, _, _, cx| {
-                    this.ui_state
-                        .apply_speed_preset(t_ms, dl_ms, hl_ms, tr_ms);
+                    this.ui_state.apply_speed_preset(t_ms, leave_ms, tr_ms);
                     cx.notify();
                 }),
             ));
@@ -795,8 +766,6 @@ impl SettingsView {
                     }),
                 ),
             ))
-            .child(row_divider())
-            .child(setting_row("默认视图模式", default_mode_group.into_any_element()))
             .child(row_divider())
             .child(setting_row("整体透明度", opacity_control))
             .child(row_divider())
@@ -856,18 +825,6 @@ impl SettingsView {
                         cx.notify();
                     }),
                 ),
-            ))
-            .child(row_divider())
-            .child(setting_row(
-                "悬停展开明细",
-                toggle_switch(
-                    "toggle-hover-expand",
-                    expand_hover,
-                    cx.listener(move |this, _, _, cx| {
-                        this.ui_state.set_expand_on_hover(!expand_hover);
-                        cx.notify();
-                    }),
-                ),
             ));
 
         let speed_card = section_card()
@@ -875,7 +832,7 @@ impl SettingsView {
             .child(row_divider())
             .child(setting_row("动画效果", anim_group.into_any_element()))
             .child(row_divider())
-            .child(setting_row("悬停触发延迟", trigger_slider))
+            .child(setting_row("贴边滑出延迟", trigger_slider))
             .child(row_divider())
             .child(setting_row("移出收起延迟", leave_slider))
             .child(row_divider())
@@ -999,6 +956,10 @@ impl SettingsView {
             ("等待拉取", rgb(theme::TEXT_MUTED))
         };
 
+        let plan_tag = snapshot
+            .and_then(|s| s.plan.as_deref())
+            .map(|plan| theme::plan_tag(plan, &theme::TextPalette::LIGHT));
+
         let prev_interval = prev_poll_preset(interval);
         let next_interval = next_poll_preset(interval);
         let id_dec = id.clone();
@@ -1030,6 +991,7 @@ impl SettingsView {
                             .text_color(rgb(theme::TEXT_PRIMARY))
                             .child(provider.display_name().to_string()),
                     )
+                    .when_some(plan_tag, |el, tag| el.child(tag))
                     .child(
                         div()
                             .flex_shrink_0()

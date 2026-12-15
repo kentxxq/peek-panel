@@ -30,7 +30,7 @@ unsafe extern "system" {
 }
 
 use crate::core::app_identity;
-use crate::core::model::BoardDisplayState;
+use crate::core::model::{BoardDisplayState, DockEdge};
 use crate::core::scheduler::SnapshotStore;
 use crate::core::updater::{UpdateManager, UpdatePhase};
 use crate::platform::UiRuntimeState;
@@ -288,11 +288,12 @@ unsafe extern "system" fn tray_wnd_proc(
                 }
                 if let Some(ctx) = TRAY_CTX.get()
                     && ctx.ui_state.is_overlay_enabled()
+                    && ctx.ui_state.dock_edge() != DockEdge::None
                 {
-                    // 单击左键切换展板展开/紧凑态
+                    // 仅在贴边态左键单击切换 贴边收起 / 展开
                     let next = match ctx.ui_state.display_state() {
-                        BoardDisplayState::Expanded => BoardDisplayState::Compact,
-                        _ => BoardDisplayState::Expanded,
+                        BoardDisplayState::DockedEdge => BoardDisplayState::Expanded,
+                        BoardDisplayState::Expanded => BoardDisplayState::DockedEdge,
                     };
                     ctx.ui_state.set_display_state(next);
                 }

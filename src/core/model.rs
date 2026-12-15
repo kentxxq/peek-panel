@@ -111,6 +111,9 @@ pub struct QuotaSnapshot {
     pub primary: Option<QuotaWindow>,
     /// Hover 展开态展示的全部窗口/模型明细
     pub windows: Vec<QuotaWindow>,
+    /// 订阅套餐类型展示标签（如 "Plus"、"Pro"、"Go"），无法获取时为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     /// 最后更新时间（Unix 秒）
     pub updated_at: i64,
 }
@@ -127,6 +130,7 @@ impl QuotaSnapshot {
             status,
             primary: None,
             windows: Vec::new(),
+            plan: None,
             updated_at: chrono::Utc::now().timestamp(),
         }
     }
@@ -174,10 +178,62 @@ pub enum DockEdge {
 pub enum BoardDisplayState {
     /// 贴边收起态（仅露出细小边条）
     DockedEdge,
-    /// 紧凑态（常规悬浮显示关键进度条）
-    Compact,
-    /// Hover 展开态（显示全部模型/窗口与重置倒计时）
+    /// 展开态（显示全部模型/窗口与重置倒计时）
     Expanded,
+}
+
+/// 格式化订阅套餐类型展示标签（规范化常见值并安全截断至最多 16 字符）
+pub fn format_plan_tag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "plus" => Some("Plus"),
+        "pro" => Some("Pro"),
+        "ultra" => Some("Ultra"),
+        "free" => Some("Free"),
+        "team" => Some("Team"),
+        "teams" => Some("Teams"),
+        "enterprise" => Some("Enterprise"),
+        "edu" => Some("Edu"),
+        "go" => Some("Go"),
+        "go_plus" | "go-plus" => Some("Go Plus"),
+        "go_teams" | "go-teams" => Some("Go Teams"),
+        _ => None,
+    };
+    let formatted = if let Some(value) = known {
+        value.to_string()
+    } else {
+        let mut parts = Vec::new();
+        for token in trimmed.split(|c: char| c == '_' || c == '-' || c.is_whitespace()) {
+            if token.is_empty() {
+                continue;
+            }
+            // 保留短全大写缩写（如 API / MAX）
+            let is_short_upper = token.chars().count() <= 3
+                && token.chars().any(|c| c.is_ascii_uppercase())
+                && token
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+            if is_short_upper {
+                parts.push(token.to_string());
+            } else {
+                let mut chars = token.chars();
+                if let Some(first) = chars.next() {
+                    let mut part = first.to_uppercase().to_string();
+                    part.extend(chars.flat_map(|c| c.to_lowercase()));
+                    parts.push(part);
+                }
+            }
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        parts.join(" ")
+    };
+    Some(formatted.chars().take(16).collect::<String>().trim_end().to_string())
 }
 
 /// 格式化重置倒计时（如 "2h 15m" / "45m"）

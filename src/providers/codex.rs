@@ -4,7 +4,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::Value;
 
-use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
+use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
 
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -91,6 +91,7 @@ impl CodexProvider {
                         Some("按量计费无滚动额度".to_string()),
                     )),
                     windows: Vec::new(),
+                    plan: None,
                     updated_at: chrono::Utc::now().timestamp(),
                 };
             }
@@ -175,16 +176,10 @@ fn parse_codex_usage(id: &str, display_name: &str, body: &Value) -> QuotaSnapsho
         windows.push(w);
     }
 
-    let plan_type = body
+    let plan = body
         .get("plan_type")
         .and_then(Value::as_str)
-        .map(|s| s.to_string());
-
-    if let Some(first) = windows.first_mut()
-        && first.subtitle.is_none()
-    {
-        first.subtitle = plan_type;
-    }
+        .and_then(format_plan_tag);
 
     let primary = windows.first().cloned();
     QuotaSnapshot {
@@ -193,6 +188,7 @@ fn parse_codex_usage(id: &str, display_name: &str, body: &Value) -> QuotaSnapsho
         status: ProviderStatus::Ok,
         primary,
         windows,
+        plan,
         updated_at: chrono::Utc::now().timestamp(),
     }
 }

@@ -19,7 +19,7 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::core::config::{DefaultViewMode, DragModifier};
+use crate::core::config::DragModifier;
 use crate::core::model::{
     BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
 };
@@ -189,9 +189,8 @@ pub fn start_macos_host(
                 board.setMovableByWindowBackground(unlocked && !over_settings_btn);
                 board.setAlphaValue(state_arc.opacity_ratio() as f64);
 
-                // 主展板 Hover 展开 / 贴边滑出
+                // 主展板贴边滑出 / 收回
                 let over_board = point_in_nsrect(cursor, b_frame, 2.0);
-                let default_mode = state_arc.default_mode();
                 let board_layout_sig = platform::board_layout_signature(
                     &snaps,
                     cfg.overlay.show_header,
@@ -207,21 +206,6 @@ pub fn start_macos_host(
                         && cur_display == BoardDisplayState::DockedEdge
                         && enter.elapsed() >= Duration::from_millis(cfg.dock.clamped_show_delay_ms())
                     {
-                        next_display = if default_mode == DefaultViewMode::Expanded
-                            || cfg.hover.expand_on_hover
-                        {
-                            BoardDisplayState::Expanded
-                        } else {
-                            BoardDisplayState::Compact
-                        };
-                        state_arc.set_display_state(next_display);
-                    } else if cur_edge == DockEdge::None
-                        && default_mode == DefaultViewMode::Compact
-                        && cfg.hover.expand_on_hover
-                        && cur_display == BoardDisplayState::Compact
-                        && enter.elapsed()
-                            >= Duration::from_millis(cfg.hover.clamped_enter_delay_ms())
-                    {
                         next_display = BoardDisplayState::Expanded;
                         state_arc.set_display_state(next_display);
                     }
@@ -235,14 +219,6 @@ pub fn start_macos_host(
                                 >= Duration::from_millis(cfg.dock.clamped_hide_delay_ms())
                         {
                             next_display = BoardDisplayState::DockedEdge;
-                            state_arc.set_display_state(next_display);
-                        } else if cur_edge == DockEdge::None
-                            && default_mode == DefaultViewMode::Compact
-                            && cur_display == BoardDisplayState::Expanded
-                            && leave.elapsed()
-                                >= Duration::from_millis(cfg.hover.clamped_leave_delay_ms())
-                        {
-                            next_display = BoardDisplayState::Compact;
                             state_arc.set_display_state(next_display);
                         }
                     }
@@ -431,34 +407,26 @@ fn apply_macos_board_frame(
         .unwrap_or_else(|| NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)));
     let max_h = ((visible.size.height - 16.0).floor() as i32).max(220);
 
-    let compact_w = cfg.overlay.compact_width.max(120);
-    let min_compact_h = if cfg.overlay.text_only || !cfg.overlay.show_header {
+    let expanded_w = cfg.overlay.expanded_width.max(120);
+    let min_expanded_h = if cfg.overlay.text_only || !cfg.overlay.show_header {
         40
     } else {
         96
     };
-    let compact_h = measured
-        .compact
-        .unwrap_or_else(|| {
-            platform::estimate_board_logical_height(cfg, BoardDisplayState::Compact, Some(snaps))
-        })
-        .clamp(min_compact_h, max_h);
-    let expanded_w = cfg.overlay.expanded_width.max(compact_w);
     let expanded_h = measured
         .expanded
         .unwrap_or_else(|| {
-            platform::estimate_board_logical_height(cfg, BoardDisplayState::Expanded, Some(snaps))
+            platform::estimate_board_logical_height(cfg, Some(snaps))
         })
-        .clamp(compact_h, max_h);
+        .clamp(min_expanded_h, max_h);
     let strip = cfg.dock.peek_strip_px.max(6);
 
     let (target_w, target_h) = match state {
         BoardDisplayState::DockedEdge => match edge {
-            DockEdge::Left | DockEdge::Right => (strip, compact_h),
-            DockEdge::Top => (compact_w, strip),
-            DockEdge::None => (compact_w, compact_h),
+            DockEdge::Left | DockEdge::Right => (strip, expanded_h),
+            DockEdge::Top => (expanded_w, strip),
+            DockEdge::None => (expanded_w, expanded_h),
         },
-        BoardDisplayState::Compact => (compact_w, compact_h),
         BoardDisplayState::Expanded => (expanded_w, expanded_h),
     };
 
@@ -467,8 +435,6 @@ fn apply_macos_board_frame(
         align_bottom: false,
         target_width: target_w as f32,
         target_height: target_h as f32,
-        compact_width: compact_w as f32,
-        compact_height: compact_h as f32,
         expanded_width: expanded_w as f32,
         expanded_height: expanded_h as f32,
     });

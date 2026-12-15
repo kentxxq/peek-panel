@@ -54,6 +54,7 @@ impl SnapshotStore {
                         status: ProviderStatus::Ok,
                         primary: None,
                         windows: Vec::new(),
+                        plan: None,
                         updated_at: 0,
                     },
                 );

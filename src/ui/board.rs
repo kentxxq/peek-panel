@@ -139,7 +139,6 @@ impl Render for BoardView {
         let anim_style = self.ui_state.animation_style();
         let drag_unlocked = self.ui_state.is_drag_unlocked();
         let opacity = self.ui_state.opacity_ratio();
-        let metric_mode = self.ui_state.primary_metric();
         let bg_opacity = self.ui_state.background_opacity_ratio();
         let show_header = self.ui_state.show_header();
         let text_only = self.ui_state.is_text_only();
@@ -182,9 +181,7 @@ impl Render for BoardView {
             self.animating = false;
             self.last_tick = None;
         } else if mode != self.last_mode {
-            let expanding = mode == BoardDisplayState::Expanded
-                || (self.last_mode == BoardDisplayState::DockedEdge
-                    && mode != BoardDisplayState::DockedEdge);
+            let expanding = mode == BoardDisplayState::Expanded;
             self.from_mode = self.last_mode;
             self.last_mode = mode;
             self.anim_start_w = self.cur_w;
@@ -397,15 +394,11 @@ impl Render for BoardView {
                 ..border_color
             };
 
-            // 内层按目标态固定宽度并自带内边距，配合外层 overflow_hidden 防止缩放至 6px 边条时被 padding 撑开或文字折行
-            let content_outer_w = match content_mode {
-                BoardDisplayState::Expanded => layout.expanded_width,
-                BoardDisplayState::Compact | BoardDisplayState::DockedEdge => layout.compact_width,
-            };
+            // 内层按展开态固定宽度并自带内边距，配合外层 overflow_hidden 防止缩放至 6px 边条时被 padding 撑开或文字折行
+            let content_outer_w = layout.expanded_width;
             let inner_w = (content_outer_w - 2.0).max(80.0);
 
-            let header_interactive =
-                show_header && matches!(mode, BoardDisplayState::Compact | BoardDisplayState::Expanded);
+            let header_interactive = show_header && mode == BoardDisplayState::Expanded;
             let button_rect_active =
                 header_interactive && cur_w >= content_outer_w - 2.0 && cur_h >= 36.0;
             if !button_rect_active {
@@ -520,16 +513,6 @@ impl Render for BoardView {
             }
 
             match content_mode {
-                BoardDisplayState::Compact => {
-                    for snap in &self.cached_snapshots {
-                        let row = if text_only {
-                            theme::compact_provider_text_row(snap, metric_mode, palette)
-                        } else {
-                            theme::compact_provider_row(snap, metric_mode, palette)
-                        };
-                        content = content.child(row);
-                    }
-                }
                 BoardDisplayState::Expanded => {
                     for snap in &self.cached_snapshots {
                         let item = if text_only {
@@ -543,14 +526,13 @@ impl Render for BoardView {
                 BoardDisplayState::DockedEdge => {}
             }
 
-            if matches!(
-                content_mode,
-                BoardDisplayState::Compact | BoardDisplayState::Expanded
-            ) && let Some(footer) = theme::updated_at_footer_with_dev(
-                &self.cached_snapshots,
-                palette,
-                !show_header && app_identity::IS_DEV,
-            ) {
+            if content_mode == BoardDisplayState::Expanded
+                && let Some(footer) = theme::updated_at_footer_with_dev(
+                    &self.cached_snapshots,
+                    palette,
+                    !show_header && app_identity::IS_DEV,
+                )
+            {
                 content = content.child(footer);
             }
 
@@ -558,9 +540,7 @@ impl Render for BoardView {
             let ui_for_measure = Arc::clone(&self.ui_state);
             let board_layout_sig =
                 platform::board_layout_signature(&self.cached_snapshots, show_header, text_only);
-            let measure_state = if !animating
-                && matches!(mode, BoardDisplayState::Compact | BoardDisplayState::Expanded)
-            {
+            let measure_state = if !animating && mode == BoardDisplayState::Expanded {
                 Some(mode)
             } else {
                 None
