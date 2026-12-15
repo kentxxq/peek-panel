@@ -1,11 +1,10 @@
+use std::time::Duration;
+
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
+use crate::providers::command::{self, CommandError};
 use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct AgyProvider {
     id: String,
@@ -33,14 +32,22 @@ impl AgyProvider {
     }
 
     async fn fetch_inner(&self) -> QuotaSnapshot {
-        let mut cmd = Command::new(&self.binary);
-        cmd.args(["usage", "--json"]);
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        let output = match cmd.output().await {
+        let output = match command::run_silent_command(
+            &self.binary,
+            &["usage", "--json"],
+            Duration::from_secs(20),
+        )
+        .await
+        {
             Ok(out) => out,
-            Err(err) => {
+            Err(CommandError::Timeout) => {
+                return QuotaSnapshot::error(
+                    &self.id,
+                    &self.display_name,
+                    ProviderStatus::Error("执行 agy 超时".to_string()),
+                );
+            }
+            Err(CommandError::Spawn(err)) => {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
@@ -49,7 +56,7 @@ impl AgyProvider {
             }
         };
 
-        if !output.status.success() {
+        if !output.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             let status = if stderr.to_lowercase().contains("login")
                 || stderr.to_lowercase().contains("auth")
@@ -57,7 +64,7 @@ impl AgyProvider {
                 ProviderStatus::AuthMissing
             } else {
                 ProviderStatus::Error(if stderr.is_empty() {
-                    format!("退出码 {:?}", output.status.code())
+                    format!("退出码 {:?}", output.exit_code)
                 } else {
                     stderr.chars().take(80).collect()
                 })

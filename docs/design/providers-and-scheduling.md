@@ -53,7 +53,9 @@
 - 每个已启用数据源在独立异步任务中轮询，互不阻塞；单次请求耗时计入周期内（按 `base_interval * backoff - elapsed` 等待）。
 - 当抓取结果状态为 `ProviderStatus::RateLimited` 时，该数据源退避倍数按 `1 -> 2 -> 4 -> 8` 指数递增；一旦返回非限流状态立即重置为 `1`。
 - 手动触发全量刷新（`trigger_refresh`）会立即唤醒全部数据源跳过当前等待窗口执行一次抓取。
-- 所有外部 CLI 子进程在 Windows 平台必须附加 `CREATE_NO_WINDOW` 标志，禁止弹出控制台黑框。
+- 所有外部 CLI 数据源（`agy`、`opencode` CLI 回退、`CommandProvider`）统一经 `providers::command::run_silent_command` 执行，禁止各自直接创建子进程；该接口返回退出码与 stdout/stderr 字节，超时统一归类为 `CommandError::Timeout`。
+- **Windows 静默执行规则**：GUI 进程无附着控制台，`CREATE_NO_WINDOW` 仅作用于直接子进程，无法约束多层 MCP 孙进程或 `.cmd`/`.bat` 壳脚本，因此统一使用无头 ConPTY（`CreatePseudoConsole`，80×24）承载子进程控制台，并以 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 与仅含 `[stdin_r, stdout_w, stderr_w]` 的 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 限制继承句柄；同时创建带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object，在子进程挂起创建后立即 `AssignProcessToJobObject` 再恢复执行。后台线程持续读取并丢弃 ConPTY 输出、并发收集 stdout/stderr；`CreateProcessW` 不附加 `CREATE_NO_WINDOW` 或 `DETACHED_PROCESS`。等待循环以 50ms 步长在 `spawn_blocking` 中轮询退出、超时截止时间与取消标志（外层异步 Drop 守卫保证调度器热重载 `abort()` 时立即触发清理）；退出、超时或取消后严格按序关闭 Job Object（原子终结整棵进程树）→ 关闭 `HPCON` 与 `pty_in_w` → `join` 三个读取线程。仅当 `CreatePseudoConsole` 本身失败时降级为 `tokio::process::Command` + `CREATE_NO_WINDOW` + `kill_on_drop(true)` + `tokio::time::timeout`。命令解析支持绝对/相对路径及 `PATH` + `PATHEXT` 查找（`.exe` / `.com` / `.cmd` / `.bat`），`.cmd`/`.bat` 经 `COMSPEC`（缺省 `cmd.exe`）`/d /s /c` 包装调用，`.exe` 参数按 `CommandLineToArgvW` 规则精确转义并拒绝含 `\0` 的非法参数。
+- **非 Windows 执行规则**：使用 `tokio::process::Command` 并将 stdin 置空、stdout/stderr 管道读取、`kill_on_drop(true)`，外层配合 `tokio::time::timeout` 保持 macOS 兼容。
 
 ### 更新清单与安全下载规则
 
@@ -82,6 +84,7 @@
 | `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询与配置重载循环 |
 | `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，并启动 Release 后台静默检查线程 |
 | `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂与通用时间戳解析 |
+| `providers::command` | 统一异步静默命令执行层：暴露 `CommandOutput` / `CommandError` 与 `run_silent_command`，负责超时分类、Windows 路径与 `PATHEXT` 解析、`.cmd`/`.bat` 包装、`CommandLineToArgvW` 参数转义以及 Windows 无头 ConPTY + `HANDLE_LIST` + `KILL_ON_JOB_CLOSE` Job Object（旧系统降级 `CREATE_NO_WINDOW`）的进程树生命周期管理 |
 | `providers::codex` | 读取本地 Codex 凭据（默认 `~/.codex/auth.json`）请求 ChatGPT usage 接口，提取并标注 5h/7d/Code Review 窗口，从 `plan_type` 提取套餐标签；若仅配置 `OPENAI_API_KEY` 则回退展示“API Key 模式”提示（`plan` 为 `None`） |
 | `providers::agy` | 调用本地 `agy usage --json`（可自定义二进制路径），解析分组模型桶及扁平兼容格式，标注周期时长并按 `show_claude_pool` 过滤 `Claude/GPT` 共享池（全被过滤时输出空窗口集且不污染峰值）；按常见路径提取可选套餐标签 |
 | `providers::opencode` | 采用三级降级策略获取 OpenCode 用量（详见下方流程），在 Go 订阅态标注 5h/每周/每月窗口周期并提取或默认 `Go` 套餐标签，在本地 SQLite 降级态按今日/7日预算换算百分比（`plan` 为 `None`） |
