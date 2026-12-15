@@ -5,15 +5,12 @@ use chrono::{Local, TimeZone};
 use reqwest::{Client, StatusCode};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
+use crate::providers::command::{self, CommandError};
 use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
 
 const DEFAULT_ORIGIN: &str = "https://opencode.ai";
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct OpenCodeProvider {
     id: String,
@@ -181,23 +178,28 @@ impl OpenCodeProvider {
     }
 
     async fn fetch_go_via_cli(&self) -> GoFetchResult {
-        let mut cmd = Command::new("opencode");
-        cmd.args(["api", "experimental.usage.limits"]);
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        let output = match tokio::time::timeout(Duration::from_secs(12), cmd.output()).await {
-            Ok(Ok(out)) => out,
-            Ok(Err(err)) => return GoFetchResult::Error(format!("无法执行 opencode: {err}")),
-            Err(_) => return GoFetchResult::Error("opencode api 超时".to_string()),
+        let output = match command::run_silent_command(
+            "opencode",
+            &["api", "experimental.usage.limits"],
+            Duration::from_secs(12),
+        )
+        .await
+        {
+            Ok(out) => out,
+            Err(CommandError::Spawn(err)) => {
+                return GoFetchResult::Error(format!("无法执行 opencode: {err}"));
+            }
+            Err(CommandError::Timeout) => {
+                return GoFetchResult::Error("opencode api 超时".to_string());
+            }
         };
 
-        if !output.status.success() {
+        if !output.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             if stderr.contains("401") || stderr.to_lowercase().contains("unauthorized") {
                 return GoFetchResult::Unauthorized;
             }
-            return GoFetchResult::Error(format!("opencode api 退出码 {:?}", output.status.code()));
+            return GoFetchResult::Error(format!("opencode api 退出码 {:?}", output.exit_code));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);

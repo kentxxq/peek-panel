@@ -2,13 +2,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
+use crate::providers::command::{self, CommandError};
 use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 通用命令行脚本数据源（支持零代码接入自定义指标）
 pub struct CommandProvider {
@@ -37,27 +34,36 @@ impl CommandProvider {
     }
 
     async fn fetch_inner(&self) -> QuotaSnapshot {
-        let mut cmd = Command::new(&self.program);
-        cmd.args(&self.args);
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        let output = match cmd.output().await {
+        let arg_refs: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        let output = match command::run_silent_command(
+            &self.program,
+            &arg_refs,
+            Duration::from_secs(15),
+        )
+        .await
+        {
             Ok(o) => o,
-            Err(err) => {
+            Err(CommandError::Spawn(err)) => {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
                     ProviderStatus::Error(format!("命令执行失败: {err}")),
                 );
             }
+            Err(CommandError::Timeout) => {
+                return QuotaSnapshot::error(
+                    &self.id,
+                    &self.display_name,
+                    ProviderStatus::Error("命令执行超时".to_string()),
+                );
+            }
         };
 
-        if !output.status.success() {
+        if !output.success() {
             return QuotaSnapshot::error(
                 &self.id,
                 &self.display_name,
-                ProviderStatus::Error(format!("退出码 {:?}", output.status.code())),
+                ProviderStatus::Error(format!("退出码 {:?}", output.exit_code)),
             );
         }
 

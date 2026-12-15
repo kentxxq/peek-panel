@@ -1,5 +1,6 @@
 pub mod agy;
 pub mod codex;
+pub(crate) mod command;
 pub mod generic;
 pub mod opencode;
 
