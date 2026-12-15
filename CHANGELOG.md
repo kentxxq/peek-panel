@@ -1,5 +1,22 @@
 # Changelog
 
+## 变更日志
+
+### v0.3.0 (2026-12-15)
+
+#### 日志与失败展示
+
+- 新增 `core::logging`，按本地日期滚动写入运行日志（保留 7 天），记录启动、配置重载与每次轮询结果、耗时及错误原因，并展开 HTTP 错误 source 链。
+- 快照刷新失败且本次无数据时保留同源旧 `primary` / `windows` / `plan` / `updated_at`，主展板与托盘卡片在数据源名称旁显示黄色警示三角替代红色错误文本。
+- 设置页“关于与更新”新增“打开日志目录”按钮及跨平台 `open_directory` 能力。
+- 同步更新设计文档 `providers-and-scheduling.md` 与 `architecture.md`。
+
+#### Windows 静默执行修复
+
+- 新增 `src/providers/command.rs` 统一静默外部命令执行器，Windows 下通过无头 ConPTY（`CreatePseudoConsole`）、`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 句柄继承白名单与 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object 承载并回收整棵子孙进程树，解决 `agy usage --json` 等多层 MCP/shim 孙进程弹出控制台黑框的问题（仅 `CreatePseudoConsole` 不可用时降级 `CREATE_NO_WINDOW`）。
+- 将 `agy`、`opencode` CLI 回退路径与 `CommandProvider` 统一接入 `run_silent_command`，并在 `Cargo.toml` 增补所需 Windows features。
+- 同步更新 `docs/design/providers-and-scheduling.md` 调度规则与模块职责。
+
 ### v0.2.0 (2026-12-15)
 
 #### 安装包与发布
