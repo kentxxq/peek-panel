@@ -20,11 +20,11 @@ Peek Panel 是一个放在桌面上的小工具，用来看 AI 编程工具还�
 
 Windows：
 
-下载单文件 `peek-panel-windows-x64.exe`，直接双击运行即可，首次启动后会在系统托盘出现图标。需要开机自启的话，在设置窗口或托盘右键菜单里打开就行。
+推荐下载 `peek-panel-windows-x64.msi` 安装包，双击后按中文向导选择安装目录以及是否创建桌面/开始菜单快捷方式，安装完成后可直接启动，首次启动后会在系统托盘出现图标。也提供便携单文件 `peek-panel-windows-x64.exe`，直接双击运行即可。需要开机自启的话，在设置窗口或托盘右键菜单里打开就行。
 
 macOS：
 
-下载 `peek-panel-macos-arm64.tar.gz`，解压后运行 `Peek Panel.app`。目前 macOS 只支持基础的桌面悬浮展板和菜单栏摘要/悬停卡片，设置窗口入口、拖拽贴边和开机自启还没有接上，日常使用建议用 Windows。
+推荐下载 `peek-panel-macos-arm64.dmg` 拖拽镜像，打开后将 `Peek Panel` 拖入 `Applications` 文件夹即可安装。由于安装包暂未经过 Apple 公证签名，首次打开时请在「应用程序」中右键点击 `Peek Panel` 选择「打开」，或到「系统设置 → 隐私与安全性」中允许打开；也可以下载 `peek-panel-macos-arm64.tar.gz`，解压后运行 `Peek Panel.app`。目前 macOS 只支持基础的桌面悬浮展板和菜单栏摘要/悬停卡片，设置窗口入口、拖拽贴边和开机自启还没有接上，日常使用建议用 Windows。
 
 ## 使用说明
 

@@ -63,6 +63,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: 缓存 Rust 构建
         uses: Swatinem/rust-cache@v2
+      - name: 安装 WiX Toolset v5
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          $wixTools = Join-Path $env:USERPROFILE '.dotnet\tools'
+          $wixTools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $wixTools 'wix.exe') extension add --global WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+      - name: 安装 uv
+        if: matrix.platform == 'macos-arm64'
+        uses: astral-sh/setup-uv@v5
       - name: 编译检查与单元测试
         shell: bash
         run: |
@@ -78,6 +89,24 @@ jobs:
           RELEASE_SIGNED: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
         shell: bash
         run: node scripts/release.mjs stage
+      - name: 校验 macOS DMG 结构
+        if: matrix.platform == 'macos-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$RUNNER_TEMP/peek-panel-release/peek-panel-macos-arm64.dmg"
+          mount_point="$(mktemp -d)"
+          cleanup() {
+            hdiutil detach "$mount_point" -quiet -force >/dev/null 2>&1 || true
+            rmdir "$mount_point" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_point" "$dmg"
+          test -f "$mount_point/Peek Panel.app/Contents/MacOS/peek-panel"
+          test -f "$mount_point/Peek Panel.app/Contents/Resources/AppIcon.icns"
+          test -L "$mount_point/Applications"
+          test "$(readlink "$mount_point/Applications")" = "/Applications"
+          test -s "$mount_point/.DS_Store"
       - name: 暂存构建物
         uses: actions/upload-artifact@v7
         with:

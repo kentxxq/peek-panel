@@ -18,7 +18,7 @@
 
 - 不托管或刷新第三方账号体系，也不修改上游工具的本地凭据或数据库（对外部本地存储保持只读）。
 - 不代理或拦截 AI 模型请求，不参与上游工具的实际调用链路。
-- 不负责在运行期内构建或上传 Release 产物（由仓库内 GitHub Actions 与零依赖 Node.js 发布脚本完成）。
+- 不负责在运行期内构建或上传 Release 产物（由仓库内 GitHub Actions、零依赖 Node.js 发布脚本与 WiX / dmgbuild 工具链完成）。
 
 ## 整体架构与模块依赖
 
@@ -110,7 +110,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | GPUI 主线程 | `main.rs`、`ui/*` | 渲染主展板、托盘卡片、设置窗口与高刷动画；监听设置窗打开与退出请求 | 读取 `SnapshotStore` 与 `UiRuntimeState`；`BoardView` 与 `TrayCardView` 由 `UiRuntimeState::ui_notify` 事件唤醒，`SettingsView` 与设置窗监听协程按短周期轮询版本号与请求标志 |
 | 后台调度运行时 | `core::scheduler` | 独立 OS 线程承载多线程 Tokio 运行时，为每个已启用数据源并发调度抓取并监听配置变更 | 写入 `SnapshotStore` 并递增 `version`；通过 `Notify` 接收立即刷新与配置重载信号 |
-| Windows 原生宿主线程组 | `platform::windows` | 拆分为 3 个专用线程：`tray`（Win32 托盘消息循环）、`taskbar`（任务栏分层子窗口消息与重绘）、`observer`（光标/修饰键探测、状态流转与版本同步） | 读写 `UiRuntimeState` 与 `SnapshotStore`，线程间通过 `PostMessageW` 投递自定义 `WM_APP` 消息 |
+| Windows 原生宿主线程组 | `platform::windows` | 拆分为 3 个专用线程：`tray`（Win32 托盘消息循环，处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 时请求优雅退出）、`taskbar`（任务栏分层子窗口消息与重绘）、`observer`（光标/修饰键探测、状态流转与版本同步） | 读写 `UiRuntimeState` 与 `SnapshotStore`，线程间通过 `PostMessageW` 投递自定义 `WM_APP` 消息 |
 | macOS 原生宿主协程 | `platform::macos` | 运行在 GPUI 主线程异步循环中，确保所有 AppKit API 严格在主线程执行 | 读写 `UiRuntimeState` 与 `SnapshotStore` |
 | 更新管理与后台检查 | `core::updater` | 常驻 `Arc<UpdateManager>` 维护状态机与操作互斥；Release 构建在独立线程中执行后台静默检查（启动 15 秒后首次、随后每 6 小时），Debug 构建关闭自动检查；手动检查/下载在一次性后台线程执行 | 通过互斥锁保护状态快照与递增 `revision`，供 `SettingsView` 120ms 轮询及托盘菜单读取；`spawn_check` / `spawn_download` 避免阻塞 GPUI 渲染线程 |
 | 更新替换助手子进程 | `platform::windows::updater` / `platform::macos` | 用户确认安装后拉起独立 PowerShell / `/bin/sh` 助手，等待原进程退出、备份替换（失败回滚）并重启新版 | 路径等参数通过命令行传递而非脚本拼接；主进程调用 `UiRuntimeState::request_quit()` 优雅退出 |
@@ -143,4 +143,5 @@ flowchart LR
 
 6. **发布流水线零 Node 依赖且先草稿校验后公开**
    - `.github/workflows/release.yml` 仅监听 `push v*` 标签与 `workflow_dispatch`，结构为 `validate（校验正式发布）→ build（单轮双平台编译检查、测试、Release 构建与打包）→ release（发布版本及更新清单）`；`scripts/release.mjs` 与 `scripts/release-utils.mjs` 仅使用 Node.js 原生模块，不引入 `package.json`/`node_modules`。
-   - 发布任务先创建 Draft Release 上传双平台产物、`latest.json` 与 `SHA256SUMS.txt`，通过 GitHub API 逐件核验附件数量、字节数与 digest 后才公开并同步 `latest (vX.Y.Z)` 与 `latest` 标签，详细规则见 [providers-and-scheduling.md](providers-and-scheduling.md)。
+   - 应用内更新包与用户安装包并存：Windows 通过 WiX Toolset v5 生成每用户 `.msi` 安装包与便携单文件 `.exe`，macOS 经 `sips`/`iconutil`、ad-hoc `codesign` 与 `dmgbuild` 生成拖拽式 `.dmg` 镜像与 `.tar.gz`；`latest.json` 的 `platforms` 始终仅指向 `.exe` / `.tar.gz` 更新包以保持旧版本兼容。
+   - 发布任务先创建 Draft Release 上传双平台更新包与安装包共 4 个产物、`latest.json` 与 `SHA256SUMS.txt`，通过 GitHub API 逐件核验附件数量、字节数与 digest 后才公开并同步 `latest (vX.Y.Z)` 与 `latest` 标签，详细规则见 [providers-and-scheduling.md](providers-and-scheduling.md)。

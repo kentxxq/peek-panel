@@ -29,6 +29,7 @@
 | `src/platform/` | 跨线程 `UiRuntimeState`、布局尺寸估算与实测缓存、Windows/macOS 平台壳层适配 | `docs/design/desktop-overlay-and-platform.md` |
 | `src/ui/` | GPUI 视图（主展板、托盘悬停卡片、设置主窗口）与公共视觉组件 | `docs/design/desktop-overlay-and-platform.md` |
 | `scripts/` | 零 npm 依赖的发布校验、产物暂存与 Release 发布脚本 | `docs/design/providers-and-scheduling.md` |
+| `packaging/` | Windows MSI（WiX v5 源码与中文向导文案）与 macOS DMG（dmgbuild 配置与背景图）安装包资源 | `docs/design/providers-and-scheduling.md` |
 
 ## 架构与修改边界
 

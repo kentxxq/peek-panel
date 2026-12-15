@@ -7,7 +7,7 @@ import {
   rmSync,
   chmodSync,
 } from "node:fs";
-import { join, basename } from "node:path";
+import { join, basename, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -15,6 +15,8 @@ import {
   compare,
   extractCargoVersion,
   extractChangelogSection,
+  platformAssetNames,
+  buildPlatformMetadata,
   buildLatestManifest,
   buildSha256Sums,
 } from "./release-utils.mjs";
@@ -28,12 +30,18 @@ const releaseDirectory = process.env.RUNNER_TEMP
 
 const platformFiles = {
   "windows-x64": {
-    target: "windows-x86_64",
-    asset: "peek-panel-windows-x64.exe",
+    updater: {
+      target: "windows-x86_64",
+      asset: "peek-panel-windows-x64.exe",
+    },
+    installers: ["peek-panel-windows-x64.msi"],
   },
   "macos-arm64": {
-    target: "darwin-aarch64",
-    asset: "peek-panel-macos-arm64.tar.gz",
+    updater: {
+      target: "darwin-aarch64",
+      asset: "peek-panel-macos-arm64.tar.gz",
+    },
+    installers: ["peek-panel-macos-arm64.dmg"],
   },
 };
 
@@ -44,23 +52,31 @@ function releaseNotesWithoutDownloads(body) {
 }
 
 function releaseDownloadFooter() {
-  const downloadLink = (platform) =>
-    `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(platformFiles[platform].asset)}`;
+  const downloadLink = (asset) =>
+    `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`;
+  const windows = platformFiles["windows-x64"];
+  const macos = platformFiles["macos-arm64"];
   return [
     "<!-- peek-panel-downloads:start -->",
     "---",
     "",
     "### 下载",
     "",
-    `- Windows x64：[peek-panel-windows-x64.exe](${downloadLink("windows-x64")})`,
-    `- macOS arm64：[peek-panel-macos-arm64.tar.gz](${downloadLink("macos-arm64")})`,
+    `- Windows x64 安装包：[${windows.installers[0]}](${downloadLink(windows.installers[0])})`,
+    `- macOS arm64 安装镜像：[${macos.installers[0]}](${downloadLink(macos.installers[0])})`,
+    `- Windows x64 便携单文件：[${windows.updater.asset}](${downloadLink(windows.updater.asset)})`,
+    `- macOS arm64 压缩包：[${macos.updater.asset}](${downloadLink(macos.updater.asset)})`,
     "<!-- peek-panel-downloads:end -->",
   ].join("\n");
 }
 
-function run(command, args) {
+function run(command, args, options = {}) {
   try {
-    return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return execFileSync(command, args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      ...options,
+    }).trim();
   } catch (error) {
     const hint =
       command === "gh" && /workflow.*scope/i.test(String(error.stderr))
@@ -113,16 +129,58 @@ function fileDigest(path) {
   };
 }
 
-function stageWindows(assetPath) {
-  const binary = join("target", "release", "peek-panel.exe");
-  if (!existsSync(binary)) throw new Error("缺少 Windows 发布构建产物 target/release/peek-panel.exe");
-  copyFileSync(binary, assetPath);
+function resolveWix() {
+  try {
+    execFileSync("wix", ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return "wix";
+  } catch {
+    const userProfile = process.env.USERPROFILE ?? process.env.HOME;
+    const fallback = userProfile ? join(userProfile, ".dotnet", "tools", "wix.exe") : "";
+    if (fallback && existsSync(fallback)) return fallback;
+    throw new Error("未找到 wix，请安装 WiX Toolset v5 及 UI/Util 扩展");
+  }
 }
 
-function stageMacos(assetPath, version) {
+function stageWindows(updaterPath, installerPath, version) {
+  const binary = join("target", "release", "peek-panel.exe");
+  if (!existsSync(binary)) throw new Error("缺少 Windows 发布构建产物 target/release/peek-panel.exe");
+  const icon = resolve("assets", "icon.ico");
+  if (!existsSync(icon)) throw new Error("缺少 Windows 应用图标 assets/icon.ico");
+  copyFileSync(binary, updaterPath);
+  run(resolveWix(), [
+    "build",
+    resolve("packaging", "windows", "peek-panel.wxs"),
+    "-arch",
+    "x64",
+    "-d",
+    `ProductVersion=${version}.0`,
+    "-d",
+    `ExePath=${resolve(binary)}`,
+    "-d",
+    `IconPath=${icon}`,
+    "-loc",
+    resolve("packaging", "windows", "zh-CN.wxl"),
+    "-culture",
+    "zh-CN",
+    "-ext",
+    "WixToolset.UI.wixext",
+    "-ext",
+    "WixToolset.Util.wixext",
+    "-pdbtype",
+    "none",
+    "-out",
+    resolve(installerPath),
+  ]);
+}
+
+function stageMacos(updaterPath, installerPath, version) {
   const binary = join("target", "release", "peek-panel");
   if (!existsSync(binary)) throw new Error("缺少 macOS 发布构建产物 target/release/peek-panel");
-  const stagingRoot = join(releaseDirectory, ".stage-macos-arm64");
+  const iconSource = resolve("assets", "icon.png");
+  if (!existsSync(iconSource)) throw new Error("缺少 macOS 应用图标 assets/icon.png");
+  const background = resolve("packaging", "macos", "dmg-background.png");
+  if (!existsSync(background)) throw new Error("缺少 macOS DMG 背景图 packaging/macos/dmg-background.png");
+  const stagingRoot = resolve(releaseDirectory, ".stage-macos-arm64");
   const appDir = join(stagingRoot, "Peek Panel.app");
   const contentsDir = join(appDir, "Contents");
   const macosDir = join(contentsDir, "MacOS");
@@ -133,6 +191,28 @@ function stageMacos(assetPath, version) {
   const appBinary = join(macosDir, "peek-panel");
   copyFileSync(binary, appBinary);
   chmodSync(appBinary, 0o755);
+
+  const iconsetDir = join(stagingRoot, "AppIcon.iconset");
+  mkdirSync(iconsetDir, { recursive: true });
+  const iconSizes = [
+    ["icon_16x16.png", 16],
+    ["icon_16x16@2x.png", 32],
+    ["icon_32x32.png", 32],
+    ["icon_32x32@2x.png", 64],
+    ["icon_128x128.png", 128],
+    ["icon_128x128@2x.png", 256],
+    ["icon_256x256.png", 256],
+    ["icon_256x256@2x.png", 512],
+    ["icon_512x512.png", 512],
+    ["icon_512x512@2x.png", 1024],
+  ];
+  for (const [name, size] of iconSizes) {
+    run("sips", ["-z", String(size), String(size), iconSource, "--out", join(iconsetDir, name)]);
+  }
+  const appIconPath = join(resourcesDir, "AppIcon.icns");
+  run("iconutil", ["-c", "icns", iconsetDir, "-o", appIconPath]);
+  rmSync(iconsetDir, { recursive: true, force: true });
+
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -143,6 +223,8 @@ function stageMacos(assetPath, version) {
     <string>Peek Panel</string>
     <key>CFBundleExecutable</key>
     <string>peek-panel</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.kentxxq.peek-panel</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -166,14 +248,24 @@ function stageMacos(assetPath, version) {
   if (existsSync("assets/icon.svg")) {
     copyFileSync("assets/icon.svg", join(resourcesDir, "icon.svg"));
   }
-  try {
-    execFileSync("tar", ["-czf", assetPath, "-C", stagingRoot, "Peek Panel.app"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch {
-    throw new Error("macOS 应用包打包失败");
-  }
+
+  run("codesign", ["--force", "--deep", "--sign", "-", "Peek Panel.app"], { cwd: stagingRoot });
+  run("tar", ["-czf", resolve(updaterPath), "-C", stagingRoot, "Peek Panel.app"]);
+  run("uvx", [
+    "--from",
+    "dmgbuild",
+    "dmgbuild",
+    "-s",
+    resolve("packaging", "macos", "dmg-settings.py"),
+    "-D",
+    `app=${appDir}`,
+    "-D",
+    `icon=${appIconPath}`,
+    "-D",
+    `background=${background}`,
+    "Peek Panel",
+    resolve(installerPath),
+  ]);
   rmSync(stagingRoot, { recursive: true, force: true });
 }
 
@@ -183,41 +275,49 @@ function stage() {
   if (!config) throw new Error("不支持的发布平台");
   const releasing = process.env.RELEASE_SIGNED === "true" || process.env.RELEASE_OFFICIAL === "true";
   mkdirSync(releaseDirectory, { recursive: true });
-  const assetPath = join(releaseDirectory, config.asset);
-  rmSync(assetPath, { force: true });
+  rmSync(join(releaseDirectory, `${platform}.json`), { force: true });
+  const assetNames = platformAssetNames(config);
+  const assetPaths = assetNames.map((name) => join(releaseDirectory, name));
+  for (const assetPath of assetPaths) rmSync(assetPath, { force: true });
+  for (const installerAsset of config.installers) {
+    if (installerAsset.toLowerCase().endsWith(".msi")) {
+      rmSync(join(releaseDirectory, installerAsset.replace(/\.msi$/i, ".wixpdb")), { force: true });
+    }
+  }
 
+  const version = releasing ? validateVersion() : extractCargoVersion(readFileSync("Cargo.toml", "utf8"));
+  if (!version) throw new Error("无法读取 Cargo.toml 中的 package.version");
+  const [updaterPath, ...installerPaths] = assetPaths;
   if (platform === "windows-x64") {
-    stageWindows(assetPath);
+    stageWindows(updaterPath, installerPaths[0], version);
   } else if (platform === "macos-arm64") {
-    const version = releasing ? validateVersion() : extractCargoVersion(readFileSync("Cargo.toml", "utf8"));
-    stageMacos(assetPath, version);
+    stageMacos(updaterPath, installerPaths[0], version);
   } else {
     throw new Error("不支持的发布平台");
   }
 
-  if (!existsSync(assetPath) || readFileSync(assetPath).length === 0) {
-    throw new Error("发布产物为空");
+  for (const assetPath of assetPaths) {
+    if (!existsSync(assetPath) || readFileSync(assetPath).length === 0) {
+      throw new Error(`发布产物为空：${basename(assetPath)}`);
+    }
   }
   if (!releasing) return;
 
-  const version = validateVersion();
-  const digest = fileDigest(assetPath);
-  writeFileSync(
-    join(releaseDirectory, `${platform}.json`),
-    JSON.stringify(
-      {
-        version,
-        tag,
-        sha,
-        target: config.target,
-        asset: config.asset,
-        sha256: digest.sha256,
-        size: digest.size,
-      },
-      null,
-      2,
-    ),
-  );
+  const metadata = buildPlatformMetadata({
+    version,
+    tag,
+    sha,
+    updater: {
+      target: config.updater.target,
+      asset: config.updater.asset,
+      ...fileDigest(updaterPath),
+    },
+    installers: config.installers.map((asset) => ({
+      asset,
+      ...fileDigest(join(releaseDirectory, asset)),
+    })),
+  });
+  writeFileSync(join(releaseDirectory, `${platform}.json`), JSON.stringify(metadata, null, 2));
 }
 
 function verifyAssets(releaseTag, assets) {
@@ -302,27 +402,49 @@ function publish() {
     const metadataPath = join(releaseDirectory, `${platform}.json`);
     if (!existsSync(metadataPath)) throw new Error(`缺少 ${platform} 平台更新产物元数据`);
     const fragment = JSON.parse(readFileSync(metadataPath, "utf8"));
-    const assetPath = join(releaseDirectory, config.asset);
-    if (!existsSync(assetPath)) throw new Error(`缺少发布产物：${config.asset}`);
-    const actual = fileDigest(assetPath);
-    if (
-      fragment.version !== version ||
-      fragment.tag !== tag ||
-      fragment.sha !== sha ||
-      fragment.target !== config.target ||
-      fragment.asset !== config.asset ||
-      String(fragment.sha256).toLowerCase() !== actual.sha256 ||
-      fragment.size !== actual.size
-    ) {
-      throw new Error("更新产物的版本、平台、提交、大小或 SHA256 不一致");
+    if (fragment.version !== version || fragment.tag !== tag || fragment.sha !== sha) {
+      throw new Error("更新产物的版本或提交不一致");
     }
-    platforms[config.target] = {
-      asset: fragment.asset,
-      url: `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(fragment.asset)}`,
-      sha256: actual.sha256,
-      size: actual.size,
+
+    const updater = fragment.updater;
+    if (!updater || updater.target !== config.updater.target || updater.asset !== config.updater.asset) {
+      throw new Error("更新产物的平台或文件名称不一致");
+    }
+    const updaterPath = join(releaseDirectory, config.updater.asset);
+    if (!existsSync(updaterPath)) throw new Error(`缺少发布产物：${config.updater.asset}`);
+    const actualUpdater = fileDigest(updaterPath);
+    if (String(updater.sha256).toLowerCase() !== actualUpdater.sha256 || updater.size !== actualUpdater.size) {
+      throw new Error("更新产物的大小或 SHA256 不一致");
+    }
+    platforms[config.updater.target] = {
+      asset: updater.asset,
+      url: `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(updater.asset)}`,
+      sha256: actualUpdater.sha256,
+      size: actualUpdater.size,
     };
-    archiveEntries.push({ name: fragment.asset, sha256: actual.sha256 });
+    archiveEntries.push({ name: updater.asset, sha256: actualUpdater.sha256 });
+
+    const installers = Array.isArray(fragment.installers) ? fragment.installers : [];
+    if (
+      installers.length !== config.installers.length ||
+      new Set(installers.map((entry) => entry?.asset)).size !== installers.length
+    ) {
+      throw new Error(`${platform} 平台安装包元数据数量不一致`);
+    }
+    for (const asset of config.installers) {
+      const installer = installers.find((entry) => entry?.asset === asset);
+      if (!installer) throw new Error(`缺少安装包元数据：${asset}`);
+      const installerPath = join(releaseDirectory, asset);
+      if (!existsSync(installerPath)) throw new Error(`缺少发布产物：${asset}`);
+      const actualInstaller = fileDigest(installerPath);
+      if (
+        String(installer.sha256).toLowerCase() !== actualInstaller.sha256 ||
+        installer.size !== actualInstaller.size
+      ) {
+        throw new Error("安装包的大小或 SHA256 不一致");
+      }
+      archiveEntries.push({ name: asset, sha256: actualInstaller.sha256 });
+    }
   }
 
   const existing = listReleases().find((release) => release.tag_name === tag);
@@ -359,7 +481,9 @@ function publish() {
   const sumsPath = join(releaseDirectory, "SHA256SUMS.txt");
   writeFileSync(sumsPath, buildSha256Sums(archiveEntries));
 
-  const archiveAssets = Object.values(platformFiles).map((config) => join(releaseDirectory, config.asset));
+  const archiveAssets = Object.values(platformFiles).flatMap((config) =>
+    platformAssetNames(config).map((asset) => join(releaseDirectory, asset)),
+  );
   const completeAssets = [...archiveAssets, sumsPath, manifestPath];
   for (const path of completeAssets) {
     if (!existsSync(path) || readFileSync(path).length === 0) throw new Error(`发布资产为空：${basename(path)}`);

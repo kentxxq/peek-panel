@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="zh-CN" Codepage="65001" SummaryInformationCodepage="936" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="PeekPanelInstallDirDlg_Title" Value="[ProductName] 安装程序" />
+  <String Id="PeekPanelInstallDirDlgTitle" Value="{\WixUI_Font_Title}选择安装位置" />
+  <String Id="PeekPanelInstallDirDlgDescription" Value="单击“下一步”安装到默认位置，或单击“更改”选择其他文件夹。" />
+  <String Id="PeekPanelInstallDirDlgBannerBitmap" Value="WixUI_Bmp_Banner" />
+  <String Id="PeekPanelInstallDirDlgFolderLabel" Value="[ProductName] 安装位置:" />
+  <String Id="PeekPanelInstallDirDlgChange" Value="更改(&amp;C)..." />
+  <String Id="PeekPanelInstallDirDlgDesktopShortcut" Value="创建桌面快捷方式" />
+  <String Id="PeekPanelInstallDirDlgStartMenuShortcut" Value="创建开始菜单快捷方式" />
+  <String Id="ExitDialogLaunchCheckbox" Value="安装完成后立即启动 Peek Panel" />
+</WixLocalization>
