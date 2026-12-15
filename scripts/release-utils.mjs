@@ -40,6 +40,38 @@ export function extractChangelogSection(markdown, tag) {
   return lines.slice(start, end).join("\n").trim();
 }
 
+export function platformAssetNames(platformConfig) {
+  if (!platformConfig?.updater?.asset || !Array.isArray(platformConfig.installers)) {
+    throw new Error("平台发布产物配置无效");
+  }
+  return [platformConfig.updater.asset, ...platformConfig.installers];
+}
+
+export function buildPlatformMetadata({ version, tag, sha, updater, installers }) {
+  if (!updater?.target || !updater.asset || !updater.sha256 || !Number.isInteger(updater.size)) {
+    throw new Error("更新产物元数据无效");
+  }
+  if (!Array.isArray(installers) || installers.length === 0) {
+    throw new Error("缺少安装包元数据");
+  }
+  return {
+    version,
+    tag,
+    sha,
+    updater: {
+      target: updater.target,
+      asset: updater.asset,
+      sha256: updater.sha256,
+      size: updater.size,
+    },
+    installers: installers.map((installer) => ({
+      asset: installer.asset,
+      sha256: installer.sha256,
+      size: installer.size,
+    })),
+  };
+}
+
 export function buildLatestManifest({ version, tag, notes, pubDate, platforms }) {
   return {
     version,

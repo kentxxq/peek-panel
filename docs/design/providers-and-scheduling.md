@@ -14,7 +14,7 @@
 - 应用配置 `AppConfig` 的默认值定义、磁盘 TOML 持久化及数据源配置热重载。
 - 各数据源的采集、鉴权读取、响应解析、异常归类及单源降级策略。
 - 后台并发调度、429 限流指数退避、手动即时刷新，以及应用内版本检查、流式下载、完整性校验与安全暂存（macOS 含解包）。
-- 提供零第三方 Node 依赖的发布校验、产物打包与 Draft 核验发布脚本。
+- 提供零第三方 Node 依赖的发布校验、应用更新包与用户安装包（Windows MSI / macOS DMG）打包及 Draft 核验发布脚本。
 
 ### 不负责
 
@@ -52,7 +52,7 @@
 
 ### 更新清单与安全下载规则
 
-- **清单地址与契约**：客户端读取 `https://github.com/{repo}/releases/latest/download/latest.json`（超时 20 秒，HTTP 404 归类为 `NoReleaseYet`），避免匿名 GitHub REST API 限流。清单包含 `version`、`tag`、`notes`、`pub_date` 与 `platforms`；平台键为 `windows-x86_64`（Windows）或 `darwin-aarch64`（macOS），条目提供 `asset`、`url`、`sha256`、`size`。
+- **清单地址与契约**：客户端读取 `https://github.com/{repo}/releases/latest/download/latest.json`（超时 20 秒，HTTP 404 归类为 `NoReleaseYet`），避免匿名 GitHub REST API 限流。清单包含 `version`、`tag`、`notes`、`pub_date` 与 `platforms`；平台键为 `windows-x86_64`（Windows）或 `darwin-aarch64`（macOS），条目提供 `asset`、`url`、`sha256`、`size`。`platforms` 始终只指向应用内更新包（`peek-panel-windows-x64.exe` / `peek-panel-macos-arm64.tar.gz`），与用户安装包（`.msi` / `.dmg`）并存以保持 `v0.1.0` 及后续版本更新兼容。
 - **版本与安全校验**：`version` 必须为合法 SemVer，仅当高于当前编译版本时进入 `Available`，否则 `UpToDate`；缺失当前平台返回 `PlatformUnsupported`；`sha256` 必须为 64 位十六进制；`url` 必须以 `https://github.com/{repo}/releases/download/` 开头，拒绝 HTTP、任意外域或仓库前缀不匹配的地址。HTTP 客户端配置自定义重定向策略，生产入口拒绝任何降级为非 `https` 的跳转。
 - **状态机与互斥**：`UpdateManager` 维护 `Idle / Checking / UpToDate / Available / Downloading / Ready / Installing / Error` 状态及 `UpdateErrorCode`，内部以 `tokio::sync::Mutex<()>` 保证检查、下载、安装严格互斥（并发请求返回 `Busy`）；每次状态变化递增 `revision`，操作失败清理临时文件。
 - **缓存保护**：已下载校验并暂存到 `staged_path` 的更新若版本与最新清单一致，后续定时/手动检查不清空或覆盖它；安装失败同样保留已下载包以支持重试，仅当清单出现更新版本时清理旧暂存目录。
@@ -62,9 +62,10 @@
 
 ### 发布与清单生成规则
 
-- `.github/workflows/release.yml` 仅监听 `push v*` 标签与 `workflow_dispatch`，结构为 `validate（校验正式发布）→ build（单轮双平台编译检查、测试、Release 构建与打包）→ release（发布版本及更新清单）`：`build` 在 Windows x64 与 macOS arm64 上原地执行 `cargo check --all-targets --locked`、`cargo test --locked`、`cargo build --release --locked` 与打包；`workflow_dispatch` 留空 `release_run_id` 仅构建双平台 artifacts，填写已有标签构建运行 ID 时跳过构建重试发布。
-- `scripts/release-utils.mjs` 与 `scripts/release.mjs` 仅使用 Node.js 原生模块：`validate` 校验标签 `vX.Y.Z`、与 `Cargo.toml` 版本一致、属于 `origin/main` 祖先、远端标签 SHA 一致且版本严格高于已发布正式版本；`stage` 在 Windows 直接复制单文件 `peek-panel-windows-x64.exe`，在 macOS 生成包含 `Peek Panel.app` 的 `peek-panel-macos-arm64.tar.gz`，并在正式标签构建输出 `${platform}.json`（含 `version/tag/sha/target/asset/sha256/size`）；`publish` 再次校验、核对双平台元数据与产物 SHA256/size、生成 `latest.json` 与 `SHA256SUMS.txt`。
-- `publish` 从 `CHANGELOG.md` 按 `### vX.Y.Z (` 标题截取对应章节（未命中回退 `--generate-notes`），附加固定下载直链页脚；先创建 Draft Release 上传 4 个附件，通过 `gh api` 逐件核验附件数量、字节数与 `sha256` digest 后取消草稿，并同步 `latest (vX.Y.Z)` 标题与 `latest` git tag。
+- `.github/workflows/release.yml` 仅监听 `push v*` 标签与 `workflow_dispatch`，结构为 `validate（校验正式发布）→ build（单轮双平台编译检查、测试、Release 构建与打包）→ release（发布版本及更新清单）`：`build` 在 Windows x64 与 macOS arm64 上原地执行 `cargo check --all-targets --locked`、`cargo test --locked`、`cargo build --release --locked` 与打包；Windows 额外安装锁定版本 `5.0.2` 的 WiX Toolset v5（含 `WixToolset.UI.wixext` / `WixToolset.Util.wixext`），macOS 通过 `astral-sh/setup-uv@v5` 安装 `uv` 并使用 `hdiutil attach -nobrowse -readonly` 挂载校验 DMG 内的可执行文件、`AppIcon.icns`、`/Applications` 符号链接与非空 `.DS_Store`，退出时以 trap 确保卸载；`workflow_dispatch` 留空 `release_run_id` 仅构建双平台 artifacts，填写已有标签构建运行 ID 时跳过构建重试发布。
+- 发布产物按平台同时包含应用内更新包（`updater`）与用户安装包（`installers`）：`windows-x64` 输出 `peek-panel-windows-x64.exe` 与由 `packaging/windows/peek-panel.wxs` + `zh-CN.wxl` 生成的每用户 MSI 安装包 `peek-panel-windows-x64.msi`（默认安装到 `%LOCALAPPDATA%\Programs\Peek Panel\`，中文精简向导跳过许可协议，支持选择安装目录与桌面/开始菜单快捷方式、安装后立即启动，升级/卸载通过 `util:CloseApplication` 优雅关闭运行实例，各 Per-User 组件以 `HKCU` 注册表值作为 KeyPath）；`macos-arm64` 输出 `peek-panel-macos-arm64.tar.gz` 与由 `sips` + `iconutil` 生成 `AppIcon.icns`、ad-hoc `codesign --force --deep --sign -` 后经 `uvx --from dmgbuild dmgbuild` 与 `packaging/macos/dmg-settings.py` / `dmg-background.png` 制作的拖拽式 `peek-panel-macos-arm64.dmg`（`UDZO`、600×380 窗口、`Peek Panel.app` 与 `Applications` 符号链接，通过 `icon` 参数将 `AppIcon.icns` 设为卷图标 `.VolumeIcon.icns`，不依赖 PyObjC/Quartz）。
+- `scripts/release-utils.mjs` 与 `scripts/release.mjs` 仅使用 Node.js 原生模块：`validate` 校验标签 `vX.Y.Z`、与 `Cargo.toml` 版本一致、属于 `origin/main` 祖先、远端标签 SHA 一致且版本严格高于已发布正式版本；`stage` 在 Windows 复制单文件 `peek-panel-windows-x64.exe` 并调用 `wix build`（从 `PATH` 或 `%USERPROFILE%\.dotnet\tools\wix.exe` 定位，传入 `ProductVersion=${version}.0`、`ExePath`、`IconPath`、`zh-CN.wxl`、`-culture zh-CN` 与 UI/Util 扩展）生成 `.msi`，在 macOS 生成含 `AppIcon.icns` 与 `CFBundleIconFile` 的 `Peek Panel.app`、完成 ad-hoc 签名后打 `.tar.gz` 与 `.dmg`，并在正式标签构建输出 `${platform}.json`（`version/tag/sha` 及 `updater`、`installers` 各自的 `asset/sha256/size`，`updater` 含 `target`）；`publish` 再次校验、核对双平台元数据与全部 4 个产物的 SHA256/size、生成仅指向 `updater` 的 `latest.json` 与包含 4 个产物校验和的 `SHA256SUMS.txt`。
+- `publish` 从 `CHANGELOG.md` 按 `### vX.Y.Z (` 标题截取对应章节（未命中回退 `--generate-notes`），附加固定下载直链页脚（主推 `.msi` 与 `.dmg`，同时列出便携 `.exe` 与 `.tar.gz`）；先创建 Draft Release 上传 4 个产物、`latest.json` 与 `SHA256SUMS.txt`，通过 `gh api` 逐件核验附件数量、字节数与 `sha256` digest 后取消草稿，并同步 `latest (vX.Y.Z)` 标题与 `latest` git tag。
 
 ## 模块职责
 

@@ -14,9 +14,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON, KillTimer, MF_GRAYED,
     MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSMICON, SM_CYSMICON,
     SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_OVERLAPPED,
+    TPM_RETURNCMD, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{HRESULT, PCWSTR, w};
 
@@ -315,6 +315,21 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TRAY_QUIT => {
             unsafe {
                 let _ = DestroyWindow(hwnd);
+            }
+            return LRESULT(0);
+        }
+        WM_CLOSE => {
+            if let Some(ctx) = TRAY_CTX.get() {
+                ctx.ui_state.request_quit();
+            }
+            return LRESULT(0);
+        }
+        WM_QUERYENDSESSION => return LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0
+                && let Some(ctx) = TRAY_CTX.get()
+            {
+                ctx.ui_state.request_quit();
             }
             return LRESULT(0);
         }

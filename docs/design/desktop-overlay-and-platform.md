@@ -61,6 +61,12 @@
 - **真实悬停确认**：托盘图标矩形由 `Shell_NotifyIconGetRect` 查询，仅接受 `S_OK` 且宽高有效的矩形（`S_FALSE` 表示图标已隐藏）。针对 Windows 11 在图标隐藏于溢出区且浮层未展开时仍可能返回 `S_OK` 及任务栏 `^` 按钮矩形的情况，观察循环还必须先收到 Shell 投递到本托盘回调窗口的 `WM_MOUSEMOVE`（`TrayHandle::hover_seq` 递增）才确认矩形命中；光标离开该矩形或矩形发生变化时立即清除确认状态。
 - **溢出浮层展开态**：用户点击 `^` 展开隐藏图标浮层并将光标移动到其中真正的 `peek-panel` 图标上时，Shell 投递本图标鼠标移动事件且 `Shell_NotifyIconGetRect` 返回浮层内的真实图标矩形，按正常悬停显示卡片；浮层收起后恢复为拒绝 `^` 按钮矩形。
 
+### Windows 托盘优雅关闭规则
+
+- 托盘消息窗口收到 `WM_CLOSE` 时调用 `UiRuntimeState::request_quit()` 并返回 `0`，交由主退出流程销毁托盘图标、任务栏状态条并退出，不直接销毁窗口或结束进程。
+- 收到 `WM_QUERYENDSESSION` 时返回 `1` 允许系统继续注销/关机；收到 `WM_ENDSESSION` 时仅当 `wParam != 0`（会话确实结束）调用 `UiRuntimeState::request_quit()` 并返回 `0`。
+- 该规则保证 MSI 升级/卸载通过 `util:CloseApplication` 投递的关闭消息以及系统关机时均能优雅退出并清理托盘与任务栏资源。
+
 ### 任务栏状态条避让与稳定性规则
 
 - **双通道第三方插件识别**：开启「自动避让其他任务栏插件」后，以约 `600ms` 为周期扫描主任务栏占用区间：
@@ -93,7 +99,7 @@
   - 深色字色板下状态色同步采用适配浅色桌面的高对比度色阶。
   - 主展板紧凑行、贴边色条、任务栏状态条、托盘悬浮提示峰值及 macOS 菜单栏摘要统一遵循全局 `primary_metric` 策略（`Highest` / `FiveHour`）选取各数据源代表窗口；切换模式后通过 `UiRuntimeState` 版本递增即时同步全端渲染，无需等待网络重抓。
 - **结构指纹与实测高度缓存**：托盘卡片通过 `platform::snapshots_layout_signature` 校验数据源结构（数量、窗口行数——数据源状态正常但无可用窗口时按 1 行空态提示计入、状态类型、时间戳有无），主展板通过 `platform::board_layout_signature` 额外纳入外观结构（`show_header`、`text_only`）校验实测高度缓存，避免周期性数值刷新引起高度抖动，并在外观切换后自动失效旧缓存。`BoardView`（仅在非动画且非贴边态）与 `TrayCardView` 均在稳态通过 `on_children_prepainted` 上报实测逻辑高度；无实测值时回退到 `estimate_board_logical_height` / `estimate_tray_card_logical_height` 估算值，并受当前显示器工作区可用高度钳制。高度估算在存在有效 `updated_at > 0` 时统一追加底部时间戳行高度（普通模式 `+24`、纯文字模式 `+20`），主展板与悬停卡片共用同一逻辑，不重复叠加。
-- **全局图标统一（Windows）**：应用唯一图标源位于 `assets/icon.svg` 与多分辨率 `assets/icon.ico`，构建期通过 `build.rs`（`winresource`）以固定资源 ID `1` 嵌入可执行文件，Windows 托盘图标与设置主窗口标题栏/任务栏图标均直接加载该内嵌资源（`LR_SHARED`），保证托盘、设置窗口、可执行文件与快捷方式视觉一致；托盘数据更新仅刷新悬浮提示文本。DEV 构建下 `build.rs` 读取 `assets/icon.ico` 全部 PNG 帧（`16/24/32/48/64/256` 六档），解码为 RGBA8 后在每帧右下角按 `scale = max(min(w, h) / 16, 1)` 绘制 `#F59E0B` 底色 `#111827` 像素字样的 `3×5` `DEV` 角标，重新编码为标准 ICO 写入 `OUT_DIR/icon-dev.ico` 并仍以资源 ID `1` 嵌入；正式版直接嵌入原始 `assets/icon.ico` 保持不变。
+- **全局图标统一（Windows）**：应用唯一图标源位于 `assets/icon.svg` 与多分辨率 `assets/icon.ico`，构建期通过 `build.rs`（`winresource`）以固定资源 ID `1` 嵌入可执行文件，Windows 托盘图标与设置主窗口标题栏/任务栏图标均直接加载该内嵌资源（`LR_SHARED`），保证托盘、设置窗口、可执行文件与快捷方式视觉一致；托盘数据更新仅刷新悬浮提示文本。DEV 构建下 `build.rs` 读取 `assets/icon.ico` 全部 PNG 帧（`16/24/32/48/64/256` 六档），解码为 RGBA8 后在每帧右下角按 `scale = max(min(w, h) / 16, 1)` 绘制 `#F59E0B` 底色 `#111827` 像素字样的 `3×5` `DEV` 角标，重新编码为标准 ICO 写入 `OUT_DIR/icon-dev.ico` 并仍以资源 ID `1` 嵌入；正式版直接嵌入原始 `assets/icon.ico` 保持不变。macOS 安装包使用由同一 SVG 图形精确生成的 1024×1024 RGBA `assets/icon.png`，发布时经 `sips` + `iconutil` 转换为 `AppIcon.icns` 并作为 DMG 卷图标（`.VolumeIcon.icns`）。
 
 ### DEV 与正式版视觉标识及壳层隔离规则
 
@@ -115,7 +121,7 @@
 | `platform::windows::desk` | 从 GPUI 窗口提取 `HWND`，配置无边框置顶/透明/DWM 外观，按 `overlay_enabled` 初始化主展板可见性，管理动态 `WS_EX_TRANSPARENT` 切换、主展板拖拽与安全取消/松手贴边收敛，并为设置主窗口绑定统一内嵌应用图标 |
 | `platform::windows::dock` | 计算 DPI 缩放、显示器工作区、固定透明画布矩形（`canvas_rect`）、可见面板矩形（`visible_rect`）、三边吸附判定与悬停卡片锚点定位 |
 | `platform::windows::observer` | 统一观察循环：按版本号增量同步快照与配置，按当前主指标策略联动托盘提示/任务栏/UI 刷新，跟踪桌面展板显隐切换（关闭时取消拖拽、隐藏并设置穿透、跳过展板修饰键与悬停逻辑，开启时重算并同步画布后无焦点显示），探测修饰键与光标位置，驱动主展板三态延时流转与独立于展板开关的悬停卡片显隐，并消费卡片立即收起请求；通过 Shell 鼠标回调序号确认托盘图标真实悬停，避免隐藏图标时误命中 `^` 按钮 |
-| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 的额度悬浮提示、通过定时防抖区分单击（仅在桌面展板开启时切展开/紧凑）与双击（打开设置）、提供右键快捷菜单（含「隐藏/显示桌面展板」与按 `IS_DEV` 区分的窗口类名/标题/设置与退出文案，DEV 或无自启能力时置灰禁用自启项），并以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号 |
+| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 的额度悬浮提示、通过定时防抖区分单击（仅在桌面展板开启时切展开/紧凑）与双击（打开设置）、提供右键快捷菜单（含「隐藏/显示桌面展板」与按 `IS_DEV` 区分的窗口类名/标题/设置与退出文案，DEV 或无自启能力时置灰禁用自启项），以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号，并处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 触发优雅退出 |
 | `platform::windows::taskbar` / `taskbar_avoid` | 独立 Win32 线程：在 `Shell_TrayWnd` 内创建分层子窗口（DEV 使用独立类名与标题）、锚定于 `TrayNotifyWnd` 左侧并避让其他任务栏插件与图标区，按全局主指标策略在线程内复用 WIC + Direct2D + DirectWrite 将 `assets/providers/` 官方内嵌图标位图、百分比与细进度条渲染至 32bpp 预乘 DIB 并通过 `UpdateLayeredWindow` 提交，监听 `TaskbarCreated` 应对 Explorer 重启；左键单击切换展板形态受桌面展板开启状态守卫；DEV 版通过 `LayoutQuery::extra_width` 预留左下 `DEV` 徽标槽位并叠加琥珀描边与橙底加粗 `DEV` 徽标，正式版 `extra_width == 0` 行为不变；另按需启动后台低频 UIA 线程缓存图标区右界 |
 | `platform::windows::autostart` | 正式版读写 `HKCU\...\Run\PeekPanel` 登录自启注册表项；DEV 构建查询固定返回 `false` 且写入为空操作，绝不触碰正式版注册表项；同步查询 `SystemUsesLightTheme` 任务栏主题与 `AppsUseLightTheme` 应用深浅主题 |
 | `platform::macos` | 通过 `objc2` / `objc2-app-kit` 在 GPUI 主线程协程内按全局主指标策略更新 `NSStatusItem` 文本（DEV 版初始为 `Peek DEV`、摘要带 `DEV · ` 前缀）、检测系统外观主题并维护主展板/菜单栏卡片 `NSWindow` 属性、按钮热区与位置；同步维护桌面展板总开关显隐（隐藏时 `orderOut` 并跳过展板悬停，恢复时同步尺寸位置并 `orderFrontRegardless`）与悬停卡片收起请求 |
