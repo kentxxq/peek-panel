@@ -15,6 +15,7 @@ use crate::core::config::{
     AnimationStyle, DragModifier, OverlayTextTheme, ProviderConfig, TASKBAR_OFFSET_X_MAX,
     TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
 };
+use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
 use crate::core::scheduler::SnapshotStore;
 use crate::core::updater::{
@@ -1135,6 +1136,21 @@ impl SettingsView {
                     .text_color(rgb(theme::TEXT_SECONDARY))
                     .child(repo_display)
                     .into_any_element(),
+            ))
+            .child(row_divider())
+            .child(setting_row(
+                "运行日志",
+                action_button(
+                    "btn-open-logs-dir",
+                    "打开日志目录",
+                    false,
+                    cx.listener(|_, _, _, _| {
+                        let dir = logging::logs_dir();
+                        if let Err(err) = platform::open_directory(&dir) {
+                            logging::error(format!("打开日志目录失败: {err}"));
+                        }
+                    }),
+                ),
             ));
 
         let busy = matches!(

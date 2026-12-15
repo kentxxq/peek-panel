@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 use crate::core::config::AppConfig;
+use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
 use crate::providers::{QuotaProvider, build_providers};
 
@@ -70,8 +71,20 @@ impl SnapshotStore {
         self.version.fetch_add(1, Ordering::Release);
     }
 
-    pub fn update(&self, snapshot: QuotaSnapshot) {
+    pub fn update(&self, mut snapshot: QuotaSnapshot) {
         if let Ok(mut guard) = self.snapshots.write() {
+            // 失败且本次无数据时保留同源上一份可展示数据与更新时间，仅更新失败状态
+            if !matches!(snapshot.status, ProviderStatus::Ok)
+                && snapshot.windows.is_empty()
+                && snapshot.primary.is_none()
+                && let Some(prev) = guard.get(&snapshot.provider_id)
+                && (!prev.windows.is_empty() || prev.primary.is_some())
+            {
+                snapshot.primary = prev.primary.clone();
+                snapshot.windows = prev.windows.clone();
+                snapshot.plan = prev.plan.clone();
+                snapshot.updated_at = prev.updated_at;
+            }
             guard.insert(snapshot.provider_id.clone(), snapshot);
         }
         self.version.fetch_add(1, Ordering::Release);
@@ -179,6 +192,16 @@ pub fn start_scheduler(config: AppConfig) -> Arc<SnapshotStore> {
 
                     let reloaded = AppConfig::load_or_create();
                     current_providers = build_providers(&reloaded.providers);
+                    let enabled_ids = current_providers
+                        .iter()
+                        .map(|p| p.id().to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    logging::info(format!(
+                        "config reload file={} providers=[{}]",
+                        config_path.display(),
+                        enabled_ids
+                    ));
                     store_bg.reset_providers(&current_providers);
                 }
             });
@@ -193,8 +216,11 @@ async fn run_provider_loop(provider: Box<dyn QuotaProvider>, store: Arc<Snapshot
     let mut backoff_factor: u32 = 1;
 
     loop {
+        let provider_id = provider.id().to_string();
         let start = Instant::now();
         let snapshot = provider.fetch().await;
+        let elapsed_ms = start.elapsed().as_millis();
+        log_poll_result(&provider_id, &snapshot, elapsed_ms);
         let is_rate_limited = matches!(snapshot.status, ProviderStatus::RateLimited);
         store.update(snapshot);
 
@@ -212,5 +238,46 @@ async fn run_provider_loop(provider: Box<dyn QuotaProvider>, store: Arc<Snapshot
             _ = tokio::time::sleep(wait) => {}
             _ = store.refresh_notify.notified() => {}
         }
+    }
+}
+
+/// 单行记录每次轮询结果：成功附主指标与窗口摘要，失败附完整错误原因
+fn log_poll_result(provider_id: &str, snapshot: &QuotaSnapshot, elapsed_ms: u128) {
+    let status_label = match &snapshot.status {
+        ProviderStatus::Ok => "ok",
+        ProviderStatus::AuthMissing => "auth_missing",
+        ProviderStatus::RateLimited => "rate_limited",
+        ProviderStatus::Error(_) => "error",
+    };
+    let mut line = format!(
+        "poll provider={provider_id} status={status_label} elapsed_ms={elapsed_ms}"
+    );
+
+    if matches!(snapshot.status, ProviderStatus::Ok) {
+        let primary_pct = snapshot
+            .primary
+            .as_ref()
+            .map(|w| w.used_percent)
+            .map(|p| format!("{p:.1}"))
+            .unwrap_or_else(|| "none".to_string());
+        let windows_summary = snapshot
+            .windows
+            .iter()
+            .map(|w| format!("{}={:.1}%", w.id, w.used_percent))
+            .collect::<Vec<_>>()
+            .join(",");
+        line.push_str(&format!(
+            " primary_used_percent={primary_pct} windows={}",
+            snapshot.windows.len()
+        ));
+        if !snapshot.windows.is_empty() {
+            line.push_str(&format!(" [{windows_summary}]"));
+        }
+        logging::info(line);
+    } else {
+        if let ProviderStatus::Error(reason) = &snapshot.status {
+            line.push_str(&format!(" error={reason}"));
+        }
+        logging::warn(line);
     }
 }

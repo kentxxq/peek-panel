@@ -5,7 +5,9 @@ use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::command::{self, CommandError};
-use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
+use crate::providers::{
+    BoxFuture, QuotaProvider, format_error_chain, parse_timestamp, summarize_stderr,
+};
 
 /// 通用命令行脚本数据源（支持零代码接入自定义指标）
 pub struct CommandProvider {
@@ -60,10 +62,16 @@ impl CommandProvider {
         };
 
         if !output.success() {
+            let stderr_summary = summarize_stderr(&output.stderr);
+            let reason = if stderr_summary.is_empty() {
+                format!("退出码 {:?}", output.exit_code)
+            } else {
+                format!("退出码 {:?}: {stderr_summary}", output.exit_code)
+            };
             return QuotaSnapshot::error(
                 &self.id,
                 &self.display_name,
-                ProviderStatus::Error(format!("退出码 {:?}", output.exit_code)),
+                ProviderStatus::Error(reason),
             );
         }
 
@@ -187,17 +195,26 @@ impl HttpProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!("HTTP 失败: {err}")),
+                    ProviderStatus::Error(format!(
+                        "HTTP 失败: {}",
+                        format_error_chain(&err)
+                    )),
                 );
             }
         };
 
-        let Ok(body) = resp.json::<Value>().await else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::Error("响应 JSON 解析失败".to_string()),
-            );
+        let body = match resp.json::<Value>().await {
+            Ok(body) => body,
+            Err(err) => {
+                return QuotaSnapshot::error(
+                    &self.id,
+                    &self.display_name,
+                    ProviderStatus::Error(format!(
+                        "响应 JSON 解析失败: {}",
+                        format_error_chain(&err)
+                    )),
+                );
+            }
         };
 
         let Some(used) = lookup_dot_path(&body, &self.used_percent_path).and_then(Value::as_f64)

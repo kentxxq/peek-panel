@@ -13,7 +13,7 @@
 - 标准化额度数据模型（`QuotaSnapshot`、`QuotaWindow`、`ProviderStatus`）与重置倒计时格式化。
 - 应用配置 `AppConfig` 的默认值定义、磁盘 TOML 持久化及数据源配置热重载。
 - 各数据源的采集、鉴权读取、响应解析、异常归类及单源降级策略。
-- 后台并发调度、429 限流指数退避、手动即时刷新，以及应用内版本检查、流式下载、完整性校验与安全暂存（macOS 含解包）。
+- 后台并发调度、429 限流指数退避、手动即时刷新、轮询日志落盘与失败旧值保留策略，以及应用内版本检查、流式下载、完整性校验与安全暂存（macOS 含解包）。
 - 提供零第三方 Node 依赖的发布校验、应用更新包与用户安装包（Windows MSI / macOS DMG）打包及 Draft 核验发布脚本。
 
 ### 不负责
@@ -40,6 +40,8 @@
   - 通用扩展：`CommandProvider` 完整快照 JSON 自动兼容 `plan`，简版 JSON 兼容可选 `plan` / `plan_type`；`HttpProvider` 固定为 `None`。
 - **时间戳归一化**：外部来源的秒级/毫秒级 Unix 时间戳及 RFC3339 时间字符串统一归一化为 Unix 秒级时间戳。
 - **顺序稳定性**：`SnapshotStore` 独立维护数据源展示顺序列表（按配置文件顺序），快照更新不改变数据源排列顺序；重载数据源列表时保留已有同 `id` 的历史快照，避免短时间闪空。
+- **失败保留旧值**：`SnapshotStore::update` 在新快照状态非 `Ok` 且自身无数据（`windows` 为空且 `primary` 为 `None`）时，若同 `id` 已有含可展示数据的快照，则保留上一份 `primary`、`windows`、`plan` 与 `updated_at`，仅将 `status` 更新为本次失败状态并照常递增 `version`；首次启动即失败（无旧值）仍保持原错误徽标，`RateLimited` 仍照常触发指数退避。
+- **保留旧值展示与黄色警示**：主展板与托盘悬停卡片共用的 `ui::theme`（`provider_status_badge` / `detailed_provider_card` / `detailed_provider_text_block`）对“非 `Ok` 且含可展示数据”的快照，正常渲染保留的 `windows`/`primary`/`plan` 数值、进度条与套餐标签，不再显示右侧错误文本，而是在数据源名称与套餐标签之后显示紧凑黄色警示三角图标（颜色跟随 `palette.color_warn`，约 11px）；底部“更新于”沿用保留的 `updated_at`，下次刷新成功后警示自动消失并更新数值，峰值与贴边色条按保留旧值继续计算。设置页数据源状态行仍按 `status` 展示，维持现状。
 
 ### 配置与热重载规则
 
@@ -56,6 +58,15 @@
 - 所有外部 CLI 数据源（`agy`、`opencode` CLI 回退、`CommandProvider`）统一经 `providers::command::run_silent_command` 执行，禁止各自直接创建子进程；该接口返回退出码与 stdout/stderr 字节，超时统一归类为 `CommandError::Timeout`。
 - **Windows 静默执行规则**：GUI 进程无附着控制台，`CREATE_NO_WINDOW` 仅作用于直接子进程，无法约束多层 MCP 孙进程或 `.cmd`/`.bat` 壳脚本，因此统一使用无头 ConPTY（`CreatePseudoConsole`，80×24）承载子进程控制台，并以 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 与仅含 `[stdin_r, stdout_w, stderr_w]` 的 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 限制继承句柄；同时创建带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object，在子进程挂起创建后立即 `AssignProcessToJobObject` 再恢复执行。后台线程持续读取并丢弃 ConPTY 输出、并发收集 stdout/stderr；`CreateProcessW` 不附加 `CREATE_NO_WINDOW` 或 `DETACHED_PROCESS`。等待循环以 50ms 步长在 `spawn_blocking` 中轮询退出、超时截止时间与取消标志（外层异步 Drop 守卫保证调度器热重载 `abort()` 时立即触发清理）；退出、超时或取消后严格按序关闭 Job Object（原子终结整棵进程树）→ 关闭 `HPCON` 与 `pty_in_w` → `join` 三个读取线程。仅当 `CreatePseudoConsole` 本身失败时降级为 `tokio::process::Command` + `CREATE_NO_WINDOW` + `kill_on_drop(true)` + `tokio::time::timeout`。命令解析支持绝对/相对路径及 `PATH` + `PATHEXT` 查找（`.exe` / `.com` / `.cmd` / `.bat`），`.cmd`/`.bat` 经 `COMSPEC`（缺省 `cmd.exe`）`/d /s /c` 包装调用，`.exe` 参数按 `CommandLineToArgvW` 规则精确转义并拒绝含 `\0` 的非法参数。
 - **非 Windows 执行规则**：使用 `tokio::process::Command` 并将 stdin 置空、stdout/stderr 管道读取、`kill_on_drop(true)`，外层配合 `tokio::time::timeout` 保持 macOS 兼容。
+
+### 日志落盘与诊断规则
+
+- **路径与降级**：`core::logging::logs_dir()` 基于 `directories::ProjectDirs::from("", "", app_identity::APP_SLUG)` 的 `data_local_dir().join("logs")` 定位日志目录（Windows 为 `%LOCALAPPDATA%\peek-panel\data\logs\`，DEV 构建隔离为 `peek-panel-dev`，定位失败回退临时目录下的同名目录）并尽力确保目录存在；日志目录不可用或写盘失败时静默降级，不影响主流程。
+- **命名与滚动**：按本地日期写入 `peek-panel-YYYY-MM-DD.log`，每行单行可 grep，包含本地时间（含毫秒与时区）与级别（`INFO` / `WARN` / `ERROR`）；启动及跨天滚动时清理早于 7 天前的旧日志文件。
+- **记录内容**：`main()` 启动早期初始化日志并记录版本、系统与日志路径；调度器配置重载记录一行配置文件路径与启用数据源列表；`run_provider_loop` 在每次 `provider.fetch().await` 后记录一条轮询日志，包含 provider id、结果（`ok` / `auth_missing` / `rate_limited` / `error`）与耗时 ms，成功附主指标 `used_percent` 与窗口摘要，失败附完整错误原因。
+- **错误原因增强**：HTTP 错误（Codex / OpenCode 直连 / 通用 `HttpProvider`）统一展开 `std::error::Error::source()` 链，以在日志中暴露 `error sending request` 背后的 DNS / 连接 / TLS / 代理 / 超时等底层原因；OpenCode 直连失败与 CLI 回退失败两段原因合并进入最终错误；CLI 型数据源（`agy`、`opencode` CLI 回退、`CommandProvider`）失败时保留退出码与 stderr 单行摘要。
+- **安全边界**：日志绝不记录凭据、token（包括 `auth.json` 中的 access token）、请求头或请求/响应 body；stderr 摘要折叠空白并截断，同时对 `Bearer` 与常见 `token=` / `key=` 形式做基础脱敏。
+- **日志目录入口**：设置页「关于与更新」的 `info_card` 增加“运行日志”行与“打开日志目录”按钮，点击经 `platform::open_directory`（Windows `ShellExecuteW`、macOS `open`）打开 `logging::logs_dir()`，失败仅写日志不崩溃。
 
 ### 更新清单与安全下载规则
 
@@ -81,9 +92,10 @@
 | `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离及全端 DEV 标识的唯一来源 |
 | `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h 识别）、`QuotaSnapshot`（含策略化主指标选取与可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
 | `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`/`[update]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
-| `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询与配置重载循环 |
+| `core::logging` | 轻量线程安全文件日志：定位并确保日志目录、按本地日期滚动写入带毫秒时区与级别的单行日志、启动/跨天清理 7 天前旧日志，目录不可用或写盘失败时静默降级 |
+| `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值、失败时保留同源旧数据与 `updated_at`，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询、轮询日志记录与配置重载循环 |
 | `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，并启动 Release 后台静默检查线程 |
-| `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂与通用时间戳解析 |
+| `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂、通用时间戳解析、错误 `source()` 链展开与 stderr 单行脱敏摘要辅助 |
 | `providers::command` | 统一异步静默命令执行层：暴露 `CommandOutput` / `CommandError` 与 `run_silent_command`，负责超时分类、Windows 路径与 `PATHEXT` 解析、`.cmd`/`.bat` 包装、`CommandLineToArgvW` 参数转义以及 Windows 无头 ConPTY + `HANDLE_LIST` + `KILL_ON_JOB_CLOSE` Job Object（旧系统降级 `CREATE_NO_WINDOW`）的进程树生命周期管理 |
 | `providers::codex` | 读取本地 Codex 凭据（默认 `~/.codex/auth.json`）请求 ChatGPT usage 接口，提取并标注 5h/7d/Code Review 窗口，从 `plan_type` 提取套餐标签；若仅配置 `OPENAI_API_KEY` 则回退展示“API Key 模式”提示（`plan` 为 `None`） |
 | `providers::agy` | 调用本地 `agy usage --json`（可自定义二进制路径），解析分组模型桶及扁平兼容格式，标注周期时长并按 `show_claude_pool` 过滤 `Claude/GPT` 共享池（全被过滤时输出空窗口集且不污染峰值）；按常见路径提取可选套餐标签 |
@@ -101,7 +113,8 @@ flowchart TD
     Reset --> Spawn["为每个 Provider 启动独立轮询任务"]
 
     Spawn --> Fetch["provider.fetch()"]
-    Fetch --> Update["SnapshotStore.update() 并递增 version"]
+    Fetch --> Log["记录单行轮询日志（结果 / 耗时 / 错误原因）"]
+    Log --> Update["SnapshotStore.update()（失败保留旧值）并递增 version"]
     Update --> CheckRL{"status == RateLimited?"}
     CheckRL -- 是 --> BackoffUp["退避倍数 x2 (上限 8x)"]
     CheckRL -- 否 --> BackoffReset["退避倍数重置为 1x"]

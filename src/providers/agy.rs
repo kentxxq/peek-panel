@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::command::{self, CommandError};
-use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
+use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp, summarize_stderr};
 
 pub struct AgyProvider {
     id: String,
@@ -57,16 +57,15 @@ impl AgyProvider {
         };
 
         if !output.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let status = if stderr.to_lowercase().contains("login")
-                || stderr.to_lowercase().contains("auth")
-            {
+            let stderr_lower = String::from_utf8_lossy(&output.stderr).to_lowercase();
+            let status = if stderr_lower.contains("login") || stderr_lower.contains("auth") {
                 ProviderStatus::AuthMissing
             } else {
-                ProviderStatus::Error(if stderr.is_empty() {
+                let stderr_summary = summarize_stderr(&output.stderr);
+                ProviderStatus::Error(if stderr_summary.is_empty() {
                     format!("退出码 {:?}", output.exit_code)
                 } else {
-                    stderr.chars().take(80).collect()
+                    format!("退出码 {:?}: {stderr_summary}", output.exit_code)
                 })
             };
             return QuotaSnapshot::error(&self.id, &self.display_name, status);

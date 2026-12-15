@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use crate::core::config::AppConfig;
+use crate::core::logging;
 use crate::core::scheduler::{SnapshotStore, start_scheduler};
 use crate::core::updater::{self, UpdateManager};
 use crate::platform::UiRuntimeState;
@@ -23,6 +24,16 @@ use crate::ui::settings::SettingsView;
 use crate::ui::tray_card::TrayCardView;
 
 fn main() {
+    logging::init();
+    logging::info(format!(
+        "startup app={} version={} os={} arch={} log_file={}",
+        crate::core::app_identity::APP_NAME,
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        logging::current_log_path().display()
+    ));
+
     let config = AppConfig::load_or_create();
 
     // 命令行诊断模式：单次拉取全部已启用数据源并输出标准化 JSON 后退出

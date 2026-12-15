@@ -5,7 +5,7 @@ use reqwest::StatusCode;
 use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
-use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
+use crate::providers::{BoxFuture, QuotaProvider, format_error_chain, parse_timestamp};
 
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 
@@ -53,12 +53,15 @@ impl CodexProvider {
         let Ok(raw) = tokio::fs::read_to_string(&path).await else {
             return QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::AuthMissing);
         };
-        let Ok(json) = serde_json::from_str::<Value>(&raw) else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::Error("auth.json 解析失败".to_string()),
-            );
+        let json = match serde_json::from_str::<Value>(&raw) {
+            Ok(json) => json,
+            Err(err) => {
+                return QuotaSnapshot::error(
+                    &self.id,
+                    &self.display_name,
+                    ProviderStatus::Error(format!("auth.json 解析失败: {err}")),
+                );
+            }
         };
 
         // 兼容不同版本 ~/.codex/auth.json 的字段结构
@@ -109,7 +112,10 @@ impl CodexProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!("请求失败: {err}")),
+                    ProviderStatus::Error(format!(
+                        "请求失败: {}",
+                        format_error_chain(&err)
+                    )),
                 );
             }
         };
@@ -128,12 +134,18 @@ impl CodexProvider {
             );
         }
 
-        let Ok(body) = resp.json::<Value>().await else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::Error("响应 JSON 解析失败".to_string()),
-            );
+        let body = match resp.json::<Value>().await {
+            Ok(body) => body,
+            Err(err) => {
+                return QuotaSnapshot::error(
+                    &self.id,
+                    &self.display_name,
+                    ProviderStatus::Error(format!(
+                        "响应 JSON 解析失败: {}",
+                        format_error_chain(&err)
+                    )),
+                );
+            }
         };
 
         parse_codex_usage(&self.id, &self.display_name, &body)
