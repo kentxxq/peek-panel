@@ -26,9 +26,9 @@ use crate::ui::theme;
 
 const BG_WINDOW: u32 = 0x0F121B;
 const BG_SIDEBAR: u32 = 0x141824;
-const BG_CONTROL: u32 = 0x23293D_FF;
-const BG_CONTROL_HOVER: u32 = 0x2F3752_FF;
-const BG_ACCENT_SOFT: u32 = 0x60A5FA_26;
+const BG_CONTROL: u32 = 0x2329_3DFF;
+const BG_CONTROL_HOVER: u32 = 0x2F37_52FF;
+const BG_ACCENT_SOFT: u32 = 0x60A5_FA26;
 const TEXT_ON_ACCENT: u32 = 0x0B1020;
 
 const POLL_PRESETS: &[u64] = &[30, 60, 120, 180, 300, 600];
@@ -1741,7 +1741,7 @@ fn snap_slider_ms(bounds: Bounds<Pixels>, cursor_x: Pixels, max_ms: u64, step_ms
 }
 
 fn format_interval(secs: u64) -> String {
-    if secs >= 60 && secs % 60 == 0 {
+    if secs >= 60 && secs.is_multiple_of(60) {
         format!("{}m", secs / 60)
     } else {
         format!("{secs}s")

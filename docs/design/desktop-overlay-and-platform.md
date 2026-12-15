@@ -68,6 +68,17 @@
 - 收到 `WM_QUERYENDSESSION` 时返回 `1` 允许系统继续注销/关机；收到 `WM_ENDSESSION` 时仅当 `wParam != 0`（会话确实结束）调用 `UiRuntimeState::request_quit()` 并返回 `0`。
 - 该规则保证 MSI 升级/卸载通过 `util:CloseApplication` 投递的关闭消息以及系统关机时均能优雅退出并清理托盘与任务栏资源。
 
+### Windows 托盘菜单与更新通知规则
+
+- **托盘右键菜单分组顺序**：由纯函数 `build_tray_menu_entries` 组装固定 4 组、组间以 `MF_SEPARATOR` 分隔（共 3 条分隔线）：
+  1. 快捷操作组：`立即刷新额度`；
+  2. UI 设置组：`隐藏桌面展板` / `显示桌面展板`、`靠边自动隐藏 ✓` / `靠边自动隐藏`、`临时关闭点击穿透` / `开启点击穿透`、`隐藏任务栏状态条` / `显示任务栏状态条`；
+  3. 功能设置组：`开机自启 ✓` / `开机自启`（`!is_autostart_available()` 时置灰禁用）与常驻更新项；
+  4. 退出组：`退出`（DEV 构建为 `退出 Peek Panel DEV`，来自 `app_identity::TRAY_QUIT_LABEL`）。
+- **常驻更新菜单项**：不再提供「打开设置」菜单项与默认菜单项（托盘左键双击仍打开设置）。更新项文案随 `UpdateManager` 状态变化：`Ready` 显示 `安装新版本 v{ver}`、`Available` 显示 `发现新版本 v{ver}`、`Downloading` 显示 `正在下载更新 v{ver}...`（无版本号时省略版本）、`Checking` 显示 `正在检查更新...`、`Installing` 显示 `正在安装更新...`，其余（`Idle` / `UpToDate` / `Error`）显示 `检查更新`；版本号展示统一去除已有 `v` 前缀避免重复 `vv`。点击该菜单项始终请求打开/切换设置窗到「关于与更新」，且当 phase 为 `Idle` / `UpToDate` / `Error` 且 `!update_manager.is_busy()` 时同步调用 `spawn_check` 立即开始检查。
+- **托盘 tooltip 就绪后缀**：`format_tray_tooltip` 在基础 `{APP_NAME} ({pct}%)` 之外，仅当 phase 为 `Ready` 时追加 ` · 新版本 v{ver} 已就绪`。
+- **系统通知与点击直达**：观察线程监听 `UpdateManager::revision()` 变化刷新托盘 tooltip，并检测 `has_pending_ready_notification()` 后通过 `TrayHandle::request_update_notification()` 投递 `WM_TRAY_NOTIFY_UPDATE`（宿主 `HWND` 尚未就绪时返回 `false` 并在后续 tick 重试，避免启动瞬间丢失通知）；托盘线程消费 `take_ready_notification()` 后以 `NIF_INFO` 修改托盘图标，标题为 `{APP_NAME} 更新已就绪`，正文为 `新版本 v{version} 已下载完成，点击前往更新页面安装。`，优先加载内嵌大图标并设置 `NIIF_USER | NIIF_LARGE_ICON`，加载失败回退 `NIIF_INFO`。收到 `NIN_BALLOONUSERCLICK` 时调用 `AllowSetForegroundWindow(当前进程 PID)` 并请求 `request_open_settings_about()`，直接打开/置顶设置窗口的「关于与更新」页以便点击「安装并重启」。
+
 ### 任务栏状态条避让与稳定性规则
 
 - **双通道第三方插件识别**：开启「自动避让其他任务栏插件」后，以约 `600ms` 为周期扫描主任务栏占用区间：
@@ -109,24 +120,24 @@
 ### DEV 与正式版视觉标识及壳层隔离规则
 
 - **统一身份与目录隔离**：`core::app_identity::IS_DEV` 以 Debug 构建为真；DEV 版设置窗口标题使用 `Peek Panel DEV 设置`，托盘提示使用 `Peek Panel DEV` / `Peek Panel DEV ({pct}%)`，配置与更新缓存目录隔离至 `peek-panel-dev`，后台自动更新与开机自启在 Debug 构建禁用（自启查询固定 `false`、写入空操作，托盘菜单项置灰且不读写 `HKCU\...\Run\PeekPanel`）。
-- **Windows 原生壳层标识**：DEV 构建下托盘回调窗口类名/标题改为 `PeekPanelDevTrayHost` / `PeekPanelDevTray`，任务栏状态条子窗口类名/标题改为 `PeekPanelDevTaskbarStrip` / `PeekPanelDevTaskbar`，托盘右键菜单打开设置项与退出项分别使用 `打开 Peek Panel DEV 设置`、`退出 Peek Panel DEV`；正式版类名、标题与菜单文案保持不变。任务栏状态条在 DEV 版额外以 `extra_width = round(28 * scale)` 预留紧凑 `DEV` 徽标槽位参与避让与总宽计算，胶囊背景外叠加琥珀色圆角描边（`rgba(245, 158, 11, 210)`、向内缩半个线宽），并在胶囊最左侧垂直居中绘制 `#F59E0B` 橙底 `#111827` 加粗小号 `DEV` 圆角徽标，数据源格统一从徽标右侧起始排列，避免与图标或百分比重叠；正式版 `extra_width == 0`，布局与绘制保持不变。
+- **Windows 原生壳层标识**：DEV 构建下托盘回调窗口类名/标题改为 `PeekPanelDevTrayHost` / `PeekPanelDevTray`，任务栏状态条子窗口类名/标题改为 `PeekPanelDevTaskbarStrip` / `PeekPanelDevTaskbar`，托盘右键菜单退出项使用 `退出 Peek Panel DEV`（正式版为 `退出`）；正式版类名、标题与菜单文案保持不变。任务栏状态条在 DEV 版额外以 `extra_width = round(28 * scale)` 预留紧凑 `DEV` 徽标槽位参与避让与总宽计算，胶囊背景外叠加琥珀色圆角描边（`rgba(245, 158, 11, 210)`、向内缩半个线宽），并在胶囊最左侧垂直居中绘制 `#F59E0B` 橙底 `#111827` 加粗小号 `DEV` 圆角徽标，数据源格统一从徽标右侧起始排列，避免与图标或百分比重叠；正式版 `extra_width == 0`，布局与绘制保持不变。
 - **macOS 菜单栏前缀**：初始标题在 DEV 版为 `Peek DEV`（正式版 `Peek`）；`format_menubar_summary` 在 DEV 版空态返回 `Peek DEV`，非空时统一添加 `DEV · ` 前缀，正式版摘要格式保持不变。
 - **全端 GPUI `DEV` 徽标**：`ui::theme::dev_badge(palette)` 渲染半透明琥珀底（`rgba(0xF59E0B_33)`）的 `9.5px` 加粗 `DEV` 徽标（`px(4.5)` / `py(1.5)` / `rounded(4px)` / 行高 `10px`），浅色字色板下文字为 `#FBBF24`，深色字色板下为 `#B45309`；主展板顶栏（标题后、拖动模式前）、主展板关闭标题栏时的底部时间戳行、托盘悬停卡片顶栏左侧、设置侧栏 DEV 双行品牌区版本号右侧、设置「关于与更新」当前版本号右侧均按 `IS_DEV` 条件展示。设置侧栏 DEV 品牌区采用紧凑双行（首行 `Peek Panel`，次行 `v{CURRENT_VERSION}` + `DEV` 徽标）避免在 `164px` 宽度内截断；常规页「开机自启」在 `platform::is_autostart_available() == false` 时渲染不可点击的弱化禁用开关且不添加额外说明文案。
 
 ### 跨平台能力现状边界
 
-- **Windows（完整支持）**：支持固定透明画布主展板、修饰键自定义拖拽与松手贴边吸附、统一内嵌应用图标的系统托盘（动态刷新悬浮提示）与右键菜单、托盘/任务栏双锚点悬停卡片、`Shell_TrayWnd` 任务栏内联状态条（含 Explorer 重启重建与深浅主题适配）、注册表登录自启、单例设置窗口唤起与深色标题栏。
+- **Windows（完整支持）**：支持固定透明画布主展板、修饰键自定义拖拽与松手贴边吸附、统一内嵌应用图标的系统托盘（动态刷新含更新就绪后缀的悬浮提示、4 组右键菜单与更新就绪原生系统通知点击直达更新页）、托盘/任务栏双锚点悬停卡片、`Shell_TrayWnd` 任务栏内联状态条（含 Explorer 重启重建与深浅主题适配）、注册表登录自启、单例设置窗口唤起与深色标题栏。
 - **macOS（基础支持）**：支持 `NSStatusItem` 菜单栏摘要文本、菜单栏悬停毛玻璃卡片、桌面悬浮主展板穿透/拖拽与 `DockedEdge <-> Expanded` 两态切换；当前尚未接入菜单栏右键/设置窗唤起入口、拖拽后自动贴边吸附落盘及登录自启实现。
 
 ## 模块职责
 
 | 模块 | 职责 |
 | --- | --- |
-| `platform::mod` | 定义 `UiRuntimeState`（含 `overlay_enabled` 总开关、`tray_card_hide_requested` 一次性收起请求、`animation_style`、`primary_metric`、`taskbar_avoid_overlap`、`taskbar_bounds_mode`、`taskbar_offset_x` 与 Antigravity 池开关状态同步）、精简后的 `BoardLayoutMetrics`（仅展开态尺寸）与 `BoardMeasuredHeights`（仅展开态实测高度）、结构指纹与展开态逻辑高度估算函数（统一包含底部时间戳高度），以及跨平台自启能力判定 `is_autostart_available()`（仅 Windows 正式版可用）与外部链接入口 |
+| `platform::mod` | 定义 `UiRuntimeState`（含 `overlay_enabled` 总开关、`tray_card_hide_requested` 一次性收起请求、`animation_style`、`primary_metric`、`taskbar_avoid_overlap`、`taskbar_bounds_mode`、`taskbar_offset_x` 与 Antigravity 池开关状态同步）、精简后的 `BoardLayoutMetrics`（仅展开态尺寸）与 `BoardMeasuredHeights`（仅展开态实测高度）、结构指纹与展开态逻辑高度估算函数（统一包含底部时间戳高度），以及跨平台自启能力判定 `is_autostart_available()`（仅 Windows 正式版可用）与外部链接/目录打开入口（Windows 在独立后台线程内执行 `ShellExecuteW` 并带 `explorer.exe` 回退） |
 | `platform::windows::desk` | 从 GPUI 窗口提取 `HWND`，配置无边框置顶/透明/DWM 外观，按 `overlay_enabled` 初始化主展板可见性，管理动态 `WS_EX_TRANSPARENT` 切换、主展板拖拽（开始处于 `DockedEdge` 直接切至 `Expanded`，松手未贴边落定 `Expanded`）与安全取消/松手贴边收敛，并为设置主窗口绑定统一内嵌应用图标 |
 | `platform::windows::dock` | 计算 DPI 缩放、显示器工作区、固定透明画布矩形（`canvas_rect`）、可见面板矩形（`visible_rect`）、三边吸附判定与悬停卡片锚点定位；统一以展开态尺寸计算画布与贴边单轴尺寸，并简化自由悬浮靠右/靠底钳制逻辑 |
-| `platform::windows::observer` | 统一观察循环：按版本号增量同步快照与配置，按当前主指标策略联动托盘提示/任务栏/UI 刷新，跟踪桌面展板显隐切换（关闭时取消拖拽、隐藏并设置穿透、跳过展板修饰键与悬停逻辑，开启时重算并同步画布后无焦点显示），探测修饰键与光标位置，仅驱动贴边态 `DockedEdge <-> Expanded` 延时滑出/收回与独立于展板开关的悬停卡片显隐，并消费卡片立即收起请求；通过 Shell 鼠标回调序号确认托盘图标真实悬停，避免隐藏图标时误命中 `^` 按钮 |
-| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 的额度悬浮提示、通过定时防抖区分单击（仅桌面展板开启且 `dock_edge() != DockEdge::None` 时在 `DockedEdge <-> Expanded` 间切换）与双击（打开设置）、提供右键快捷菜单（含「隐藏/显示桌面展板」与按 `IS_DEV` 区分的窗口类名/标题/设置与退出文案，DEV 或无自启能力时置灰禁用自启项），以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号，并处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 触发优雅退出 |
+| `platform::windows::observer` | 统一观察循环：按版本号增量同步快照与配置，按当前主指标策略联动托盘提示/任务栏/UI 刷新，监听 `UpdateManager::revision()` 变化刷新托盘 tooltip 并在存在待发就绪通知时投递（`host_hwnd` 未就绪时后续 tick 重试），跟踪桌面展板显隐切换（关闭时取消拖拽、隐藏并设置穿透、跳过展板修饰键与悬停逻辑，开启时重算并同步画布后无焦点显示），探测修饰键与光标位置，仅驱动贴边态 `DockedEdge <-> Expanded` 延时滑出/收回与独立于展板开关的悬停卡片显隐，并消费卡片立即收起请求；通过 Shell 鼠标回调序号确认托盘图标真实悬停，避免隐藏图标时误命中 `^` 按钮 |
+| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 与就绪版本后缀的额度悬浮提示、通过定时防抖区分单击（仅桌面展板开启且 `dock_edge() != DockEdge::None` 时在 `DockedEdge <-> Expanded` 间切换）与双击（打开设置）、提供固定 4 组右键菜单（快捷操作 / UI 设置 / 含自启与常驻更新项的功能设置 / 退出，无「打开设置」项，按 `IS_DEV` 区分窗口类名/标题/退出文案，DEV 或无自启能力时置灰禁用自启项，点击更新项打开/切换「关于与更新」并在空闲/已是最新/错误且不忙碌时触发立即检查）、通过 `WM_TRAY_NOTIFY_UPDATE` 投递带内嵌大图标回退的 `NIF_INFO` 更新就绪系统通知并处理 `NIN_BALLOONUSERCLICK` 直达更新页，以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号，并处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 触发优雅退出 |
 | `platform::windows::taskbar` / `taskbar_avoid` | 独立 Win32 线程：在 `Shell_TrayWnd` 内创建分层子窗口（DEV 使用独立类名与标题）、锚定于 `TrayNotifyWnd` 左侧并避让其他任务栏插件与图标区，按全局主指标策略在线程内复用 WIC + Direct2D + DirectWrite 将 `assets/providers/` 官方内嵌图标位图、百分比与细进度条渲染至 32bpp 预乘 DIB 并通过 `UpdateLayeredWindow` 提交，监听 `TaskbarCreated` 应对 Explorer 重启；左键单击仅在桌面展板开启且处于贴边态时在 `DockedEdge <-> Expanded` 间切换；DEV 版通过 `LayoutQuery::extra_width` 预留左下 `DEV` 徽标槽位并叠加琥珀描边与橙底加粗 `DEV` 徽标，正式版 `extra_width == 0` 行为不变；另按需启动后台低频 UIA 线程缓存图标区右界 |
 | `platform::windows::autostart` | 正式版读写 `HKCU\...\Run\PeekPanel` 登录自启注册表项；DEV 构建查询固定返回 `false` 且写入为空操作，绝不触碰正式版注册表项；同步查询 `SystemUsesLightTheme` 任务栏主题与 `AppsUseLightTheme` 应用深浅主题 |
 | `platform::macos` | 通过 `objc2` / `objc2-app-kit` 在 GPUI 主线程协程内按全局主指标策略更新 `NSStatusItem` 文本（DEV 版初始为 `Peek DEV`、摘要带 `DEV · ` 前缀）、检测系统外观主题并维护主展板/菜单栏卡片 `NSWindow` 属性、按钮热区与位置；同步维护桌面展板总开关显隐（隐藏时 `orderOut` 并跳过展板悬停，恢复时同步尺寸位置并 `orderFrontRegardless`）、仅贴边态 `DockedEdge <-> Expanded` 两态切换与悬停卡片收起请求 |

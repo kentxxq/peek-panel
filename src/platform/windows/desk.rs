@@ -415,15 +415,13 @@ unsafe extern "system" fn board_subclass_proc(
                 return LRESULT(0);
             }
         }
-        WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            if IS_DRAGGING.swap(false, Ordering::AcqRel) {
-                let anchor = DRAG_ANCHOR.lock().ok().and_then(|mut guard| guard.take());
-                unsafe {
-                    let _ = ReleaseCapture();
-                }
-                finish_drag(hwnd, anchor.map(|a| a.panel));
-                return LRESULT(0);
+        WM_LBUTTONUP | WM_CAPTURECHANGED if IS_DRAGGING.swap(false, Ordering::AcqRel) => {
+            let anchor = DRAG_ANCHOR.lock().ok().and_then(|mut guard| guard.take());
+            unsafe {
+                let _ = ReleaseCapture();
             }
+            finish_drag(hwnd, anchor.map(|a| a.panel));
+            return LRESULT(0);
         }
         _ => {}
     }

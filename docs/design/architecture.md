@@ -74,7 +74,7 @@ flowchart TB
 | `main.rs` | 启动配置加载、`--probe-providers` 诊断模式、创建常驻窗口并交给平台层挂载、维护单例设置窗口监听 | 装配全部子系统，不承载具体业务或绘制逻辑 | 本文档 |
 | `core` | 通过 `core::app_identity` 提供统一应用身份与 DEV/正式版隔离常量，定义标准额度模型、配置结构与持久化、快照存储与后台轮询调度、运行日志落盘、常驻 `UpdateManager` 更新引擎 | 仅 `scheduler` 依赖 `providers` 抽象与工厂；`logging` 仅依赖 `app_identity` 与本机文件系统；`updater` 不依赖 `platform` 与 `ui` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `providers` | 实现 `QuotaProvider` 接口，将不同上游来源归一化为 `QuotaSnapshot` | 仅依赖 `core::model` 与 `core::config` | [providers-and-scheduling.md](providers-and-scheduling.md) |
-| `platform` | 维护跨线程交互状态 `UiRuntimeState`、布局尺寸估算/实测缓存，封装 Windows/macOS 原生窗口、托盘、任务栏、自启能力、外部链接/目录打开能力，以及更新可写性探测与替换重启助手 | 依赖 `core`；通过 `raw-window-handle` 绑定窗口，不反向依赖 `ui` 视图 | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
+| `platform` | 维护跨线程交互状态 `UiRuntimeState`、布局尺寸估算/实测缓存，封装 Windows/macOS 原生窗口、托盘、任务栏、自启能力、外部链接/目录打开能力（Windows 在独立短生命周期线程内调用 `ShellExecuteW` 避免重入 GPUI 消息循环），以及更新可写性探测与替换重启助手 | 依赖 `core`；通过 `raw-window-handle` 绑定窗口，不反向依赖 `ui` 视图 | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
 | `ui` | 基于 GPUI 渲染主展板、托盘悬停卡片与设置主窗口（含「关于与更新」状态卡片），驱动弹簧过渡动画 | 依赖 `core` 与 `platform` 跨平台接口，不直接调用 OS 原生 API | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
 
 ## 核心数据流
@@ -101,7 +101,7 @@ flowchart LR
     Shell -->|手动刷新| Store
 ```
 
-应用内更新为独立闭环：`UpdateManager`（`core`）拉取 `latest.json`、流式下载并校验暂存后写入自身状态快照与 `revision`；`SettingsView` 与 Windows 托盘菜单读取该快照展示状态/菜单项；用户点击「安装并重启」后，`ui` 通过 `platform` 检查可写性并拉起平台替换助手，随后请求优雅退出，由助手完成备份覆盖、回滚与重启。
+应用内更新为独立闭环：`UpdateManager`（`core`）拉取 `latest.json`、流式下载并校验暂存后写入自身状态快照与 `revision`；Release 构建的后台检查周期会自动检查并在发现新版本时下载暂存，将「更新已就绪」通知载荷入队等待平台壳层消费；`SettingsView` 与 Windows 托盘菜单 / tooltip 读取该快照展示状态与菜单文案，观察线程在 `revision` 变化时刷新托盘提示并投递待发通知；用户点击 Windows 更新就绪系统通知或托盘更新菜单项可直达设置窗「关于与更新」页；用户点击「安装并重启」后，`ui` 通过 `platform` 检查可写性并拉起平台替换助手，随后请求优雅退出，由助手完成备份覆盖、回滚与重启。
 
 ## 线程与并发模型
 
@@ -113,7 +113,7 @@ flowchart LR
 | 后台调度运行时 | `core::scheduler` | 独立 OS 线程承载多线程 Tokio 运行时，为每个已启用数据源并发调度抓取并监听配置变更 | 写入 `SnapshotStore` 并递增 `version`；通过 `Notify` 接收立即刷新与配置重载信号 |
 | Windows 原生宿主线程组 | `platform::windows` | 拆分为 3 个专用线程：`tray`（Win32 托盘消息循环，处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 时请求优雅退出）、`taskbar`（任务栏分层子窗口消息与重绘）、`observer`（光标/修饰键探测、状态流转与版本同步） | 读写 `UiRuntimeState` 与 `SnapshotStore`，线程间通过 `PostMessageW` 投递自定义 `WM_APP` 消息 |
 | macOS 原生宿主协程 | `platform::macos` | 运行在 GPUI 主线程异步循环中，确保所有 AppKit API 严格在主线程执行 | 读写 `UiRuntimeState` 与 `SnapshotStore` |
-| 更新管理与后台检查 | `core::updater` | 常驻 `Arc<UpdateManager>` 维护状态机与操作互斥；Release 构建在独立线程中执行后台静默检查（启动 15 秒后首次、随后每 6 小时），Debug 构建关闭自动检查；手动检查/下载在一次性后台线程执行 | 通过互斥锁保护状态快照与递增 `revision`，供 `SettingsView` 120ms 轮询及托盘菜单读取；`spawn_check` / `spawn_download` 避免阻塞 GPUI 渲染线程 |
+| 更新管理与后台检查 | `core::updater` | 常驻 `Arc<UpdateManager>` 维护状态机与操作互斥；Release 构建在独立线程中执行后台静默检查（启动 15 秒后首次、随后每 1 小时）并在发现新版本时自动下载校验暂存、按版本去重入队就绪通知，Debug 构建关闭自动检查；手动检查/下载在一次性后台线程执行 | 通过互斥锁保护状态快照、递增 `revision` 与一次性通知载荷，供 `SettingsView` 120ms 轮询、Windows 托盘菜单/tooltip 及观察线程读取；`spawn_check` / `spawn_download` 避免阻塞 GPUI 渲染线程 |
 | 更新替换助手子进程 | `platform::windows::updater` / `platform::macos` | 用户确认安装后拉起独立 PowerShell / `/bin/sh` 助手，等待原进程退出、备份替换（失败回滚）并重启新版 | 路径等参数通过命令行传递而非脚本拼接；主进程调用 `UiRuntimeState::request_quit()` 优雅退出 |
 
 ## 关键架构决策
