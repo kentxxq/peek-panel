@@ -66,17 +66,17 @@
 - **记录内容**：`main()` 启动早期初始化日志并记录版本、系统与日志路径；调度器配置重载记录一行配置文件路径与启用数据源列表；`run_provider_loop` 在每次 `provider.fetch().await` 后记录一条轮询日志，包含 provider id、结果（`ok` / `auth_missing` / `rate_limited` / `error`）与耗时 ms，成功附主指标 `used_percent` 与窗口摘要，失败附完整错误原因。
 - **错误原因增强**：HTTP 错误（Codex / OpenCode 直连 / 通用 `HttpProvider`）统一展开 `std::error::Error::source()` 链，以在日志中暴露 `error sending request` 背后的 DNS / 连接 / TLS / 代理 / 超时等底层原因；OpenCode 直连失败与 CLI 回退失败两段原因合并进入最终错误；CLI 型数据源（`agy`、`opencode` CLI 回退、`CommandProvider`）失败时保留退出码与 stderr 单行摘要。
 - **安全边界**：日志绝不记录凭据、token（包括 `auth.json` 中的 access token）、请求头或请求/响应 body；stderr 摘要折叠空白并截断，同时对 `Bearer` 与常见 `token=` / `key=` 形式做基础脱敏。
-- **日志目录入口**：设置页「关于与更新」的 `info_card` 增加“运行日志”行与“打开日志目录”按钮，点击经 `platform::open_directory`（Windows `ShellExecuteW`、macOS `open`）打开 `logging::logs_dir()`，失败仅写日志不崩溃。
+- **日志目录入口**：设置页「关于与更新」的 `info_card` 增加“运行日志”行与“打开日志目录”按钮，点击经 `platform::open_directory` 打开 `logging::logs_dir()`，失败仅写日志不崩溃。`open_directory` 会先 `create_dir_all` 确保目录存在；Windows 在名为 `peek-panel-open-dir` 的独立短生命周期线程中执行 `CoInitializeEx`（仅初始化成功时退出前配对 `CoUninitialize`）与 `ShellExecuteW`，返回码 `<= 32` 时回退 `explorer.exe` 并在仍失败时记录错误日志，macOS 保持 `open`；`open_external_url` 校验 `https://` / `http://` 前缀后，Windows 同样在 `peek-panel-open-url` 后台线程中执行 `CoInitializeEx` + `ShellExecuteW` 并记录失败日志，避免同步系统调用重入 GPUI 主线程导致闪退。
 
 ### 更新清单与安全下载规则
 
 - **清单地址与契约**：客户端读取 `https://github.com/{repo}/releases/latest/download/latest.json`（超时 20 秒，HTTP 404 归类为 `NoReleaseYet`），避免匿名 GitHub REST API 限流。清单包含 `version`、`tag`、`notes`、`pub_date` 与 `platforms`；平台键为 `windows-x86_64`（Windows）或 `darwin-aarch64`（macOS），条目提供 `asset`、`url`、`sha256`、`size`。`platforms` 始终只指向应用内更新包（`peek-panel-windows-x64.exe` / `peek-panel-macos-arm64.tar.gz`），与用户安装包（`.msi` / `.dmg`）并存以保持 `v0.1.0` 及后续版本更新兼容。
 - **版本与安全校验**：`version` 必须为合法 SemVer，仅当高于当前编译版本时进入 `Available`，否则 `UpToDate`；缺失当前平台返回 `PlatformUnsupported`；`sha256` 必须为 64 位十六进制；`url` 必须以 `https://github.com/{repo}/releases/download/` 开头，拒绝 HTTP、任意外域或仓库前缀不匹配的地址。HTTP 客户端配置自定义重定向策略，生产入口拒绝任何降级为非 `https` 的跳转。
-- **状态机与互斥**：`UpdateManager` 维护 `Idle / Checking / UpToDate / Available / Downloading / Ready / Installing / Error` 状态及 `UpdateErrorCode`，内部以 `tokio::sync::Mutex<()>` 保证检查、下载、安装严格互斥（并发请求返回 `Busy`）；每次状态变化递增 `revision`，操作失败清理临时文件。
+- **状态机与互斥**：`UpdateManager` 维护 `Idle / Checking / UpToDate / Available / Downloading / Ready / Installing / Error` 状态及 `UpdateErrorCode`，内部以 `tokio::sync::Mutex<()>` 保证检查、下载、安装严格互斥（并发请求返回 `Busy`）；每次状态变化递增 `revision`，操作失败清理临时文件。就绪通知队列维护 `pending_ready_notification: Option<UpdateReadyNotification { version, tag }>` 与 `last_notified_version`：仅当 `Ready` 版本与上次已通知版本不同才入队并递增 `revision`，由平台壳层通过 `has_pending_ready_notification` / `take_ready_notification` 一次性消费。
 - **缓存保护**：已下载校验并暂存到 `staged_path` 的更新若版本与最新清单一致，后续定时/手动检查不清空或覆盖它；安装失败同样保留已下载包以支持重试，仅当清单出现更新版本时清理旧暂存目录。
 - **流式下载与校验**：缓存目录为 `directories::ProjectDirs::from("", "", app_identity::APP_SLUG)` 的 `cache_dir()/updates/<tag>`（正式版为 `peek-panel`，DEV 构建隔离至 `peek-panel-dev`，定位失败回退临时目录下的同名目录）；分块下载写入 `download.tmp` 并增量计算 SHA256，按 150ms 节流更新 `downloaded_bytes` 与 `revision`；结束后核对 `size`（若提供）与 `sha256`（大小写不敏感严格一致），不匹配立即删除临时文件并报 `HashMismatch`。
 - **安全暂存与解包**：Windows 直接发布单文件 `peek-panel-windows-x64.exe`，下载校验后将该文件暂存为 `peek-panel.exe`（检查非空且不超过大小上限，无 zip 解包）；macOS 从 `peek-panel-macos-arm64.tar.gz` 提取 `Peek Panel.app` 到暂存目录，校验所有条目路径并拒绝 `..`、绝对路径、盘符/流路径、符号链接/硬链接等逃逸条目，且限制解压文件大小并验证目标二进制非空。
-- **后台检查与清理**：Release 构建启动后延迟 15 秒静默检查一次，随后每 6 小时执行一次；Debug 构建不自动联网检查（仍支持手动检查）。启动时清理缓存目录中早于当前版本的遗留更新目录。
+- **后台检查与清理**：Release 构建启动后延迟 15 秒静默执行 `auto_check_and_download`，随后每 1 小时执行一次：检查发现 `Available` 时记录日志并立即下载暂存，下载进入 `Ready` 且该版本尚未通知过则写入待发就绪通知并更新 `last_notified_version`（下载失败记录警告且不通知，下轮检查可恢复重试）；检查结果已是 `Ready`（同版本已暂存）时直接返回，不重复下载也不重复提示；检查失败且非 `Busy` / `NoReleaseYet` 时记录警告。Debug 构建不自动联网检查（仍支持手动检查）。启动时清理缓存目录中早于当前版本的遗留更新目录。
 
 ### 发布与清单生成规则
 
@@ -94,7 +94,7 @@
 | `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`/`[update]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
 | `core::logging` | 轻量线程安全文件日志：定位并确保日志目录、按本地日期滚动写入带毫秒时区与级别的单行日志、启动/跨天清理 7 天前旧日志，目录不可用或写盘失败时静默降级 |
 | `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值、失败时保留同源旧数据与 `updated_at`，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询、轮询日志记录与配置重载循环 |
-| `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，并启动 Release 后台静默检查线程 |
+| `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，提供就绪通知去重入队与一次性消费接口，并启动 Release 后台每 1 小时自动检查/下载线程 |
 | `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂、通用时间戳解析、错误 `source()` 链展开与 stderr 单行脱敏摘要辅助 |
 | `providers::command` | 统一异步静默命令执行层：暴露 `CommandOutput` / `CommandError` 与 `run_silent_command`，负责超时分类、Windows 路径与 `PATHEXT` 解析、`.cmd`/`.bat` 包装、`CommandLineToArgvW` 参数转义以及 Windows 无头 ConPTY + `HANDLE_LIST` + `KILL_ON_JOB_CLOSE` Job Object（旧系统降级 `CREATE_NO_WINDOW`）的进程树生命周期管理 |
 | `providers::codex` | 读取本地 Codex 凭据（默认 `~/.codex/auth.json`）请求 ChatGPT usage 接口，提取并标注 5h/7d/Code Review 窗口，从 `plan_type` 提取套餐标签；若仅配置 `OPENAI_API_KEY` 则回退展示“API Key 模式”提示（`plan` 为 `None`） |
@@ -158,7 +158,7 @@ flowchart TD
 2. **OpenCode 采用“直连 API -> 官方 CLI -> 本地只读 SQLite”三级降级**
    - 优先使用本地数据库中已存在的有效凭据直连官方接口（无子进程开销）；当凭据过期或直连失败时回退官方 CLI 以复用其自身的令牌刷新逻辑；对非 Go 订阅用户或离线场景，进一步降级到只读 SQLite 聚合（使用 `SQLITE_OPEN_READ_ONLY` 与 `busy_timeout` 避免与运行中的 OpenCode 产生写锁冲突），保证免费/按量用户也能获得有参考意义的进度条。
 3. **更新检查采用常驻 `UpdateManager` 与清单直链**
-   - 更新状态需在设置窗口关闭重开后保留下载进度与待安装包，且托盘菜单需轻量读取发现新版本状态，因此使用跨 `core`/`ui`/`platform` 共享的常驻 `Arc<UpdateManager>` 与递增 `revision` 快照；下载与校验操作在独立线程运行时执行，不阻塞调度器或 GPUI 渲染线程。
+   - 更新状态需在设置窗口关闭重开后保留下载进度与待安装包，且托盘菜单与 tooltip 需轻量读取发现新版本/已就绪状态，因此使用跨 `core`/`ui`/`platform` 共享的常驻 `Arc<UpdateManager>` 与递增 `revision` 快照；Release 后台检查每 1 小时自动检查并下载暂存新版本，按版本去重入队就绪通知由平台壳层投递系统通知；下载与校验操作在独立线程运行时执行，不阻塞调度器或 GPUI 渲染线程。
 4. **保留 `--probe-providers` 无 GUI 诊断入口**
    - 桌面常驻程序在 Windows Release 下无控制台窗口，提供独立 CLI 探针模式可直接验证各数据源的凭据、网络与 JSON 标准化输出，便于排障而不依赖图形界面。
 5. **发布采用 Draft 上传后逐件核验再公开**

@@ -1133,20 +1133,52 @@ pub fn open_external_url(url: &str) {
 
     #[cfg(target_os = "windows")]
     {
+        use ::windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
         use ::windows::Win32::UI::Shell::ShellExecuteW;
         use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         use ::windows::core::{PCWSTR, w};
 
-        let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe {
-            let _ = ShellExecuteW(
-                None,
-                w!("open"),
-                PCWSTR(wide.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            );
+        // 在独立短生命周期线程内调用 ShellExecuteW，避免 Win32 同步消息重入 GPUI 主线程
+        let url_owned = url.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("peek-panel-open-url".to_string())
+            .spawn(move || {
+                let wide: Vec<u16> = url_owned.encode_utf16().chain(std::iter::once(0)).collect();
+                let com_initialized = unsafe {
+                    CoInitializeEx(
+                        None,
+                        COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+                    )
+                    .is_ok()
+                };
+                let result = unsafe {
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        PCWSTR(wide.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if com_initialized {
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+                let code = result.0 as isize;
+                if code <= 32 {
+                    crate::core::logging::error(format!(
+                        "打开外部链接失败 url={url_owned} ShellExecuteW(code={code})"
+                    ));
+                }
+            });
+        if let Err(err) = spawned {
+            crate::core::logging::error(format!(
+                "启动打开外部链接线程失败 url={url}: {err}"
+            ));
         }
     }
 
@@ -1158,33 +1190,69 @@ pub fn open_external_url(url: &str) {
 
 /// 使用系统文件管理器打开指定目录
 pub fn open_directory(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path)
+        .map_err(|err| format!("创建目录失败（{}）: {err}", path.display()))?;
+
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::ffi::OsStrExt;
 
+        use ::windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
         use ::windows::Win32::UI::Shell::ShellExecuteW;
         use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         use ::windows::core::{PCWSTR, w};
 
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let result = unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                PCWSTR(wide.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        let code = result.0 as isize;
-        if code <= 32 {
-            return Err(format!("ShellExecuteW 打开目录失败 (code={code})"));
-        }
+        // 在独立短生命周期线程内调用 ShellExecuteW，避免 Win32 同步消息重入 GPUI 主线程
+        let path_owned = path.to_path_buf();
+        let spawned = std::thread::Builder::new()
+            .name("peek-panel-open-dir".to_string())
+            .spawn(move || {
+                let wide: Vec<u16> = path_owned
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let com_initialized = unsafe {
+                    CoInitializeEx(
+                        None,
+                        COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+                    )
+                    .is_ok()
+                };
+                let result = unsafe {
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        PCWSTR(wide.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if com_initialized {
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+                let code = result.0 as isize;
+                if code <= 32 {
+                    match std::process::Command::new("explorer.exe")
+                        .arg(&path_owned)
+                        .spawn()
+                    {
+                        Ok(_) => {}
+                        Err(err) => {
+                            crate::core::logging::error(format!(
+                                "打开目录失败 path={} ShellExecuteW(code={code}) explorer={err}",
+                                path_owned.display()
+                            ));
+                        }
+                    }
+                }
+            });
+        spawned.map_err(|err| format!("启动打开目录线程失败: {err}"))?;
         Ok(())
     }
 

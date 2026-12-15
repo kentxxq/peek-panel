@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::core::logging;
+
 /// 当前编译版本（来自 Cargo.toml）
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -18,7 +20,7 @@ const PROGRESS_REPORT_INTERVAL: Duration = Duration::from_millis(150);
 #[cfg(not(debug_assertions))]
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
 #[cfg(not(debug_assertions))]
-const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const MAX_EXTRACTED_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// 更新状态机阶段
@@ -47,6 +49,16 @@ pub enum UpdateErrorCode {
     ExtractFailed,
     InstallFailed,
     Busy,
+}
+
+/// 待投递的“更新已就绪”系统通知载荷（由平台壳层一次性消费）
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateReadyNotification {
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub version: String,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub tag: String,
 }
 
 /// 更新器状态快照（供设置页与托盘轮询渲染）
@@ -287,6 +299,8 @@ struct UpdateData {
     status: UpdateStatus,
     pending: Option<PendingRelease>,
     staged: Option<StagedUpdate>,
+    pending_ready_notification: Option<UpdateReadyNotification>,
+    last_notified_version: Option<String>,
 }
 
 fn refresh_can_download(data: &mut UpdateData) {
@@ -333,6 +347,8 @@ impl UpdateManager {
                 },
                 pending: None,
                 staged: None,
+                pending_ready_notification: None,
+                last_notified_version: None,
             }),
             operation: tokio::sync::Mutex::new(()),
             cache_root,
@@ -357,6 +373,76 @@ impl UpdateManager {
             return true;
         }
         self.data().status.phase == UpdatePhase::Installing
+    }
+
+    /// 是否存在等待平台壳层投递的“更新已就绪”通知
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn has_pending_ready_notification(&self) -> bool {
+        self.data().pending_ready_notification.is_some()
+    }
+
+    /// 取出并清除待投递的“更新已就绪”通知（一次性消费）
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn take_ready_notification(&self) -> Option<UpdateReadyNotification> {
+        self.data().pending_ready_notification.take()
+    }
+
+    /// 后台定时入口：检查更新，发现新版本时自动下载暂存并入队就绪通知
+    pub async fn auto_check_and_download(&self, repo_input: &str) -> UpdateStatus {
+        let checked = self.check(repo_input).await;
+        match checked.phase {
+            UpdatePhase::Available => {
+                logging::info("自动检查发现新版本，开始后台下载更新包。");
+                let downloaded = self.download_update().await;
+                if downloaded.phase != UpdatePhase::Ready {
+                    logging::warn(format!(
+                        "自动下载更新失败 phase={:?} code={:?} message={:?}",
+                        downloaded.phase, downloaded.error_code, downloaded.error_message
+                    ));
+                    return downloaded;
+                }
+                let Some(version) = downloaded.latest_version.clone() else {
+                    return downloaded;
+                };
+                let tag = downloaded
+                    .release_tag
+                    .clone()
+                    .unwrap_or_else(|| format!("v{version}"));
+                let mut data = self.data();
+                if data.last_notified_version.as_deref() == Some(version.as_str()) {
+                    return downloaded;
+                }
+                data.pending_ready_notification = Some(UpdateReadyNotification {
+                    version: version.clone(),
+                    tag,
+                });
+                data.last_notified_version = Some(version.clone());
+                data.status.revision += 1;
+                let status = data.status.clone();
+                drop(data);
+                logging::info(format!(
+                    "新版本 v{version} 已下载完成并暂存，已入队就绪通知。"
+                ));
+                status
+            }
+            UpdatePhase::Ready => checked,
+            UpdatePhase::Error
+                if matches!(
+                    checked.error_code,
+                    Some(UpdateErrorCode::Busy) | Some(UpdateErrorCode::NoReleaseYet)
+                ) =>
+            {
+                checked
+            }
+            UpdatePhase::Error => {
+                logging::warn(format!(
+                    "自动检查更新失败 code={:?} message={:?}",
+                    checked.error_code, checked.error_message
+                ));
+                checked
+            }
+            _ => checked,
+        }
     }
 
     fn busy_status(&self) -> UpdateStatus {
@@ -809,6 +895,7 @@ impl UpdateManager {
     }
 
     /// 标记进入安装阶段；失败返回当前错误状态快照
+    #[allow(clippy::result_large_err)]
     pub fn begin_install(&self) -> Result<(), UpdateStatus> {
         let _operation = match self.operation.try_lock() {
             Ok(guard) => guard,
@@ -1274,6 +1361,8 @@ where
     #[cfg(debug_assertions)]
     {
         let _ = (manager, repo_provider);
+        // 仅保留引用避免 Debug 构建下未使用告警，不实际启动后台检查线程或联网
+        let _ = UpdateManager::auto_check_and_download;
     }
     #[cfg(not(debug_assertions))]
     {
@@ -1289,10 +1378,8 @@ where
                 rt.block_on(async move {
                     tokio::time::sleep(FIRST_CHECK_DELAY).await;
                     loop {
-                        if !manager.is_busy() {
-                            let repo = repo_provider();
-                            let _ = manager.check(&repo).await;
-                        }
+                        let repo = repo_provider();
+                        let _ = manager.auto_check_and_download(&repo).await;
                         tokio::time::sleep(CHECK_INTERVAL).await;
                     }
                 });
@@ -1359,6 +1446,13 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(path.to_string(), route);
+        }
+
+        fn remove_route(&self, path: &str) {
+            self.routes
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(path);
         }
     }
 
@@ -1925,6 +2019,159 @@ mod tests {
         let staged_path = ready.staged_path.expect("staged_path");
         assert_eq!(read_staged_binary(&staged_path), payload);
         assert!(!temp.path().join("v9.9.9").join("download.tmp").exists());
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn manifest_route(body: String) -> MockRoute {
+        MockRoute {
+            status: 200,
+            body: body.into_bytes(),
+            chunk_size: 4096,
+            delay: Duration::ZERO,
+        }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn asset_route(body: Vec<u8>) -> MockRoute {
+        MockRoute {
+            status: 200,
+            body,
+            chunk_size: 16 * 1024,
+            delay: Duration::ZERO,
+        }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    async fn spawn_release_mock(version: &str, archive: &[u8]) -> (MockServer, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let manifest = sample_manifest(&base, version, archive);
+        let asset_path = format!("/releases/download/v{version}/{}", platform_asset());
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/releases/latest/download/latest.json".to_string(),
+            manifest_route(manifest),
+        );
+        routes.insert(asset_path.clone(), asset_route(archive.to_vec()));
+        let server = spawn_mock(listener, routes);
+        (server, asset_path)
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_check_and_download_stages_and_enqueues_notification() {
+        let temp = TempDir::new("auto-notify");
+        let payload = pseudo_random_bytes(16 * 1024);
+        let archive = build_archive(&payload);
+        let (server, _asset_path) = spawn_release_mock("9.9.9", &archive).await;
+        let manager = test_manager(temp.path(), &server.base_url);
+
+        assert!(!manager.has_pending_ready_notification());
+        let result = manager.auto_check_and_download("owner/repo").await;
+        assert_eq!(result.phase, UpdatePhase::Ready, "unexpected status: {result:?}");
+        assert!(manager.has_pending_ready_notification());
+        let notif = manager.take_ready_notification().expect("应入队就绪通知");
+        assert_eq!(notif.version, "9.9.9");
+        assert_eq!(notif.tag, "v9.9.9");
+        assert!(!manager.has_pending_ready_notification());
+        assert!(manager.take_ready_notification().is_none());
+        let staged_path = result.staged_path.expect("staged_path");
+        assert_eq!(read_staged_binary(&staged_path), payload);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_check_same_version_does_not_redownload_or_renotify() {
+        let temp = TempDir::new("auto-same");
+        let payload = pseudo_random_bytes(16 * 1024);
+        let archive = build_archive(&payload);
+        let (server, asset_path) = spawn_release_mock("9.9.9", &archive).await;
+        let manager = test_manager(temp.path(), &server.base_url);
+
+        let first = manager.auto_check_and_download("owner/repo").await;
+        assert_eq!(first.phase, UpdatePhase::Ready);
+        assert!(manager.take_ready_notification().is_some());
+
+        // 移除下载路由：若发生重复下载会转为错误而非 Ready
+        server.remove_route(&asset_path);
+        let second = manager.auto_check_and_download("owner/repo").await;
+        assert_eq!(second.phase, UpdatePhase::Ready, "unexpected status: {second:?}");
+        assert!(!manager.has_pending_ready_notification());
+        assert!(manager.take_ready_notification().is_none());
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_check_new_release_downloads_and_notifies_again() {
+        let temp = TempDir::new("auto-newer");
+        let payload = pseudo_random_bytes(12 * 1024);
+        let archive = build_archive(&payload);
+        let (server, _asset_path) = spawn_release_mock("9.9.9", &archive).await;
+        let manager = test_manager(temp.path(), &server.base_url);
+
+        let first = manager.auto_check_and_download("owner/repo").await;
+        assert_eq!(first.phase, UpdatePhase::Ready);
+        let first_notif = manager.take_ready_notification().expect("首次通知");
+        assert_eq!(first_notif.version, "9.9.9");
+
+        let newer_payload = pseudo_random_bytes(24 * 1024);
+        let newer_archive = build_archive(&newer_payload);
+        let manifest = sample_manifest(&server.base_url, "9.10.0", &newer_archive);
+        server.set_route(
+            "/releases/latest/download/latest.json",
+            manifest_route(manifest),
+        );
+        let newer_asset_path =
+            format!("/releases/download/v9.10.0/{}", platform_asset());
+        server.set_route(
+            &newer_asset_path,
+            asset_route(newer_archive),
+        );
+
+        let second = manager.auto_check_and_download("owner/repo").await;
+        assert_eq!(second.phase, UpdatePhase::Ready, "unexpected status: {second:?}");
+        assert_eq!(second.latest_version.as_deref(), Some("9.10.0"));
+        let second_notif = manager.take_ready_notification().expect("新版本通知");
+        assert_eq!(second_notif.version, "9.10.0");
+        assert_eq!(second_notif.tag, "v9.10.0");
+        let staged_path = second.staged_path.expect("staged_path");
+        assert_eq!(read_staged_binary(&staged_path), newer_payload);
+        assert!(!temp.path().join("v9.9.9").exists());
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_check_download_failure_skips_notification_and_recovers() {
+        let temp = TempDir::new("auto-recover");
+        let payload = pseudo_random_bytes(20 * 1024);
+        let archive = build_archive(&payload);
+        let (server, asset_path) = spawn_release_mock("9.9.9", &archive).await;
+        let manager = test_manager(temp.path(), &server.base_url);
+
+        server.set_route(
+            &asset_path,
+            MockRoute {
+                status: 500,
+                body: Vec::new(),
+                chunk_size: 8192,
+                delay: Duration::ZERO,
+            },
+        );
+        let failed = manager.auto_check_and_download("owner/repo").await;
+        assert_eq!(failed.phase, UpdatePhase::Error);
+        assert_eq!(failed.error_code, Some(UpdateErrorCode::Network));
+        assert!(!manager.has_pending_ready_notification());
+        assert!(manager.take_ready_notification().is_none());
+
+        // 恢复资产后下一轮自动检查应重新下载成功并通知
+        server.set_route(&asset_path, asset_route(archive));
+        let ready = manager.auto_check_and_download("owner/repo").await;
+        assert_eq!(ready.phase, UpdatePhase::Ready, "unexpected status: {ready:?}");
+        let notif = manager.take_ready_notification().expect("恢复后通知");
+        assert_eq!(notif.version, "9.9.9");
+        assert_eq!(notif.tag, "v9.9.9");
+        let staged_path = ready.staged_path.expect("staged_path");
+        assert_eq!(read_staged_binary(&staged_path), payload);
     }
 
     #[cfg(debug_assertions)]

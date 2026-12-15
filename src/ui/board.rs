@@ -61,7 +61,7 @@ impl BoardView {
                 let _ = notified.as_mut().enable();
 
                 if ui_watch.is_quit_requested() {
-                    let _ = cx.update(|cx| cx.quit());
+                    cx.update(|cx| cx.quit());
                     break;
                 }
 

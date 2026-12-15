@@ -53,7 +53,7 @@ pub fn start_windows_host(
     let tray_handle = tray::start_tray_thread(
         Arc::clone(&ui_state),
         Arc::clone(&store),
-        update_manager,
+        Arc::clone(&update_manager),
     );
     let taskbar_handle = taskbar::start_taskbar_thread(
         Arc::clone(&ui_state),
@@ -65,6 +65,7 @@ pub fn start_windows_host(
         HWND(tray_card_hwnd as *mut core::ffi::c_void),
         ui_state,
         store,
+        update_manager,
         tray_handle,
         taskbar_handle,
     );

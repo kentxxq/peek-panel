@@ -96,10 +96,10 @@ impl TaskbarHandle {
             if IsWindow(Some(hwnd)).as_bool()
                 && IsWindowVisible(hwnd).as_bool()
                 && GetWindowRect(hwnd, &mut r).is_ok()
+                && (r.right - r.left) > 4
+                && (r.bottom - r.top) > 4
             {
-                if (r.right - r.left) > 4 && (r.bottom - r.top) > 4 {
-                    return Some(r);
-                }
+                return Some(r);
             }
         }
         None
@@ -272,7 +272,7 @@ unsafe fn run_taskbar_loop(
                 || ui_ver != last_ui_ver
                 || !last_enabled
                 || redraw_requested
-                || tick_count % 12 == 0
+                || tick_count.is_multiple_of(12)
             {
                 let cfg = ui_state.config_snapshot();
                 let max_items = cfg.taskbar.max_items.clamp(1, 5);

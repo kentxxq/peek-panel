@@ -32,6 +32,7 @@ struct OpenCodeCredential {
     expires_ms: Option<i64>,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum GoFetchResult {
     Ok(QuotaSnapshot),
     RateLimited,

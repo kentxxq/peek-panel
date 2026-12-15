@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 use crate::core::config::DragModifier;
 use crate::core::model::{BoardDisplayState, DockEdge};
 use crate::core::scheduler::SnapshotStore;
+use crate::core::updater::UpdateManager;
 use crate::platform::{self, UiRuntimeState};
 use crate::platform::windows::taskbar::TaskbarHandle;
 use crate::platform::windows::tray::TrayHandle;
@@ -79,6 +80,7 @@ pub fn start_observer_thread(
     tray_card_hwnd: HWND,
     ui_state: Arc<UiRuntimeState>,
     store: Arc<SnapshotStore>,
+    update_manager: Arc<UpdateManager>,
     tray_handle: TrayHandle,
     taskbar_handle: TaskbarHandle,
 ) {
@@ -90,7 +92,15 @@ pub fn start_observer_thread(
         .spawn(move || {
             let board = HWND(board_raw as *mut core::ffi::c_void);
             let card = HWND(card_raw as *mut core::ffi::c_void);
-            run_observer_loop(board, card, ui_state, store, tray_handle, taskbar_handle);
+            run_observer_loop(
+                board,
+                card,
+                ui_state,
+                store,
+                update_manager,
+                tray_handle,
+                taskbar_handle,
+            );
         })
         .ok();
 }
@@ -100,6 +110,7 @@ fn run_observer_loop(
     card: HWND,
     ui_state: Arc<UiRuntimeState>,
     store: Arc<SnapshotStore>,
+    update_manager: Arc<UpdateManager>,
     tray_handle: TrayHandle,
     taskbar_handle: TaskbarHandle,
 ) {
@@ -113,6 +124,7 @@ fn run_observer_loop(
 
     let mut last_store_version: u64 = 0;
     let mut last_ui_version: u64 = 0;
+    let mut last_update_revision: u64 = update_manager.revision();
     let mut cfg = ui_state.config_snapshot();
     let mut snaps = store.list();
     let mut last_canvas_rect: Option<RECT> = None;
@@ -148,6 +160,17 @@ fn run_observer_loop(
             if store_changed {
                 ui_state.notify_ui();
             }
+        }
+
+        // 1.5 更新器状态变化 -> 刷新托盘 tooltip；存在待投递就绪通知时投递（宿主未就绪则后续 tick 重试）
+        let update_rev = update_manager.revision();
+        if update_rev != last_update_revision {
+            last_update_revision = update_rev;
+            let peak = store.peak_used_percent_for(ui_state.primary_metric());
+            tray_handle.request_icon_refresh(peak);
+        }
+        if update_manager.has_pending_ready_notification() {
+            let _ = tray_handle.request_update_notification();
         }
 
         // 2. 桌面展板总开关显隐同步

@@ -16,13 +16,6 @@ pub const SETTINGS_WINDOW_TITLE: &str = if IS_DEV {
     "Peek Panel 设置"
 };
 
-/// 托盘右键菜单「打开设置」文案
-pub const TRAY_OPEN_SETTINGS_LABEL: &str = if IS_DEV {
-    "打开 Peek Panel DEV 设置"
-} else {
-    "打开设置"
-};
-
 /// 托盘右键菜单「退出」文案
 pub const TRAY_QUIT_LABEL: &str = if IS_DEV { "退出 Peek Panel DEV" } else { "退出" };
 
@@ -38,7 +31,6 @@ mod tests {
         assert_eq!(APP_NAME, "Peek Panel DEV");
         assert_eq!(APP_SLUG, "peek-panel-dev");
         assert_eq!(SETTINGS_WINDOW_TITLE, "Peek Panel DEV 设置");
-        assert_eq!(TRAY_OPEN_SETTINGS_LABEL, "打开 Peek Panel DEV 设置");
         assert_eq!(TRAY_QUIT_LABEL, "退出 Peek Panel DEV");
     }
 }

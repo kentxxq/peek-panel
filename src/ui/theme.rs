@@ -7,11 +7,11 @@ use crate::core::model::{
     PrimaryMetricMode, ProviderStatus, QuotaSnapshot, QuotaWindow, format_reset_countdown,
 };
 
-pub const BG_PANEL: u32 = 0x131620_EB;
-pub const BG_CARD: u32 = 0x1C2030_DD;
-pub const BG_TRACK: u32 = 0x2B3147_FF;
-pub const BORDER_SUBTLE: u32 = 0x333B57_CC;
-pub const BORDER_DRAG: u32 = 0x60A5FA_FF;
+pub const BG_PANEL: u32 = 0x1316_20EB;
+pub const BG_CARD: u32 = 0x1C20_30DD;
+pub const BG_TRACK: u32 = 0x2B31_47FF;
+pub const BORDER_SUBTLE: u32 = 0x333B_57CC;
+pub const BORDER_DRAG: u32 = 0x60A5_FAFF;
 
 pub const TEXT_PRIMARY: u32 = 0xF1F5F9;
 pub const TEXT_SECONDARY: u32 = 0x94A3B8;
@@ -63,7 +63,7 @@ impl TextPalette {
         color_warn: 0xB45309,
         color_crit: 0xDC2626,
         color_info: 0x2563EB,
-        track_bg: 0x0F172A_26,
+        track_bg: 0x0F17_2A26,
     };
 
     /// 按已用百分比返回当前色板下的状态色（绿 / 黄 / 红）
@@ -95,9 +95,9 @@ pub fn settings_icon_button(
 ) -> AnyElement {
     let dark_text = palette.text_primary == TextPalette::DARK.text_primary;
     let btn_hover_bg = if dark_text {
-        rgba(0x0F172A_14)
+        rgba(0x0F17_2A14)
     } else {
-        rgba(0xFFFFFF_1A)
+        rgba(0xFFFF_FF1A)
     };
     let text_primary_color = palette.text_primary;
     let mut button = div()
@@ -224,9 +224,9 @@ pub fn progress_bar(used_percent: f32, height_px: f32, palette: &TextPalette) ->
 pub fn plan_tag(plan: &str, palette: &TextPalette) -> AnyElement {
     let dark_text = palette.text_primary == TextPalette::DARK.text_primary;
     let bg = if dark_text {
-        rgba(0x0F172A_14)
+        rgba(0x0F17_2A14)
     } else {
-        rgba(0x94A3B8_24)
+        rgba(0x94A3_B824)
     };
     div()
         .px(px(4.5))
