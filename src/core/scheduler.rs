@@ -1,0 +1,215 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use tokio::sync::Notify;
+
+use crate::core::config::AppConfig;
+use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
+use crate::providers::{QuotaProvider, build_providers};
+
+/// 跨线程共享的快照仓库（支持配置热重载后无缝更新数据源列表）
+pub struct SnapshotStore {
+    order: RwLock<Vec<String>>,
+    snapshots: RwLock<HashMap<String, QuotaSnapshot>>,
+    version: AtomicU64,
+    refresh_notify: Notify,
+    reload_notify: Notify,
+}
+
+impl SnapshotStore {
+    pub fn new(providers: &[Box<dyn QuotaProvider>]) -> Arc<Self> {
+        let store = Arc::new(Self {
+            order: RwLock::new(Vec::new()),
+            snapshots: RwLock::new(HashMap::new()),
+            version: AtomicU64::new(1),
+            refresh_notify: Notify::new(),
+            reload_notify: Notify::new(),
+        });
+        store.reset_providers(providers);
+        store
+    }
+
+    pub fn reset_providers(&self, providers: &[Box<dyn QuotaProvider>]) {
+        let mut order = Vec::with_capacity(providers.len());
+        let mut map = HashMap::with_capacity(providers.len());
+        let existing = self
+            .snapshots
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        for p in providers {
+            let id = p.id().to_string();
+            order.push(id.clone());
+            if let Some(prev) = existing.get(&id) {
+                map.insert(id, prev.clone());
+            } else {
+                map.insert(
+                    id.clone(),
+                    QuotaSnapshot {
+                        provider_id: id,
+                        display_name: p.display_name().to_string(),
+                        status: ProviderStatus::Ok,
+                        primary: None,
+                        windows: Vec::new(),
+                        updated_at: 0,
+                    },
+                );
+            }
+        }
+
+        if let Ok(mut g) = self.order.write() {
+            *g = order;
+        }
+        if let Ok(mut g) = self.snapshots.write() {
+            *g = map;
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn update(&self, snapshot: QuotaSnapshot) {
+        if let Ok(mut guard) = self.snapshots.write() {
+            guard.insert(snapshot.provider_id.clone(), snapshot);
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    pub fn list(&self) -> Vec<QuotaSnapshot> {
+        let Ok(order) = self.order.read() else {
+            return Vec::new();
+        };
+        let Ok(guard) = self.snapshots.read() else {
+            return Vec::new();
+        };
+        order
+            .iter()
+            .filter_map(|id| guard.get(id).cloned())
+            .collect()
+    }
+
+    /// 触发立即全量刷新
+    pub fn trigger_refresh(&self) {
+        self.refresh_notify.notify_waiters();
+    }
+
+    /// 触发从磁盘重新加载 config.toml 中的数据源列表
+    pub fn trigger_reload(&self) {
+        self.reload_notify.notify_waiters();
+    }
+
+    /// 获取全部有效数据源在指定主指标模式下的最高已用百分比（用于边条色标与托盘图标）
+    pub fn peak_used_percent_for(&self, mode: PrimaryMetricMode) -> u8 {
+        self.list()
+            .into_iter()
+            .filter_map(|s| s.select_primary(mode).map(|w| w.used_percent))
+            .fold(0.0_f32, f32::max)
+            .round()
+            .clamp(0.0, 100.0) as u8
+    }
+
+    /// 获取全部有效数据源中的最高已用百分比（默认按 Highest 模式）
+    #[allow(dead_code)]
+    pub fn peak_used_percent(&self) -> f32 {
+        self.list()
+            .into_iter()
+            .filter_map(|s| s.select_primary(PrimaryMetricMode::Highest).map(|w| w.used_percent))
+            .fold(0.0_f32, f32::max)
+    }
+}
+
+/// 启动后台 Tokio 轮询运行时（带 429 指数退避与 config.toml 热重载）
+pub fn start_scheduler(config: AppConfig) -> Arc<SnapshotStore> {
+    let initial = build_providers(&config.providers);
+    let store = SnapshotStore::new(&initial);
+    let store_bg = Arc::clone(&store);
+
+    std::thread::Builder::new()
+        .name("peek-panel-scheduler".to_string())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+
+            rt.block_on(async move {
+                let mut current_providers = initial;
+                let config_path = AppConfig::config_path();
+                let mut last_mtime = std::fs::metadata(&config_path)
+                    .and_then(|m| m.modified())
+                    .ok();
+
+                loop {
+                    let mut handles = Vec::with_capacity(current_providers.len());
+                    for provider in current_providers {
+                        let store_item = Arc::clone(&store_bg);
+                        handles.push(tokio::spawn(async move {
+                            run_provider_loop(provider, store_item).await;
+                        }));
+                    }
+
+                    // 监听手动重载通知或 config.toml 文件变更
+                    loop {
+                        tokio::select! {
+                            _ = store_bg.reload_notify.notified() => break,
+                            _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                                let mtime = std::fs::metadata(&config_path)
+                                    .and_then(|m| m.modified())
+                                    .ok();
+                                if mtime.is_some() && mtime != last_mtime {
+                                    last_mtime = mtime;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    for h in handles {
+                        h.abort();
+                    }
+
+                    let reloaded = AppConfig::load_or_create();
+                    current_providers = build_providers(&reloaded.providers);
+                    store_bg.reset_providers(&current_providers);
+                }
+            });
+        })
+        .ok();
+
+    store
+}
+
+async fn run_provider_loop(provider: Box<dyn QuotaProvider>, store: Arc<SnapshotStore>) {
+    let base_interval = Duration::from_secs(provider.poll_interval_secs());
+    let mut backoff_factor: u32 = 1;
+
+    loop {
+        let start = Instant::now();
+        let snapshot = provider.fetch().await;
+        let is_rate_limited = matches!(snapshot.status, ProviderStatus::RateLimited);
+        store.update(snapshot);
+
+        if is_rate_limited {
+            backoff_factor = (backoff_factor * 2).min(8);
+        } else {
+            backoff_factor = 1;
+        }
+
+        let wait = base_interval
+            .saturating_mul(backoff_factor)
+            .saturating_sub(start.elapsed());
+
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = store.refresh_notify.notified() => {}
+        }
+    }
+}

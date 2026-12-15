@@ -1,0 +1,245 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::process::Command;
+
+use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
+use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 通用命令行脚本数据源（支持零代码接入自定义指标）
+pub struct CommandProvider {
+    id: String,
+    display_name: String,
+    poll_interval_secs: u64,
+    program: String,
+    args: Vec<String>,
+}
+
+impl CommandProvider {
+    pub fn new(
+        id: String,
+        display_name: String,
+        poll_interval_secs: u64,
+        program: String,
+        args: Vec<String>,
+    ) -> Self {
+        Self {
+            id,
+            display_name,
+            poll_interval_secs,
+            program,
+            args,
+        }
+    }
+
+    async fn fetch_inner(&self) -> QuotaSnapshot {
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&self.args);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let output = match cmd.output().await {
+            Ok(o) => o,
+            Err(err) => {
+                return QuotaSnapshot::error(
+                    &self.id,
+                    &self.display_name,
+                    ProviderStatus::Error(format!("命令执行失败: {err}")),
+                );
+            }
+        };
+
+        if !output.status.success() {
+            return QuotaSnapshot::error(
+                &self.id,
+                &self.display_name,
+                ProviderStatus::Error(format!("退出码 {:?}", output.status.code())),
+            );
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let trimmed = stdout.trim();
+
+        // 优先尝试完整 QuotaSnapshot JSON
+        if let Ok(mut snap) = serde_json::from_str::<QuotaSnapshot>(trimmed) {
+            snap.provider_id = self.id.clone();
+            snap.updated_at = chrono::Utc::now().timestamp();
+            return snap;
+        }
+
+        // 回退支持简版 JSON: { "used_percent": 42.5, "label": "...", "reset_at": ..., "subtitle": "..." }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            return QuotaSnapshot::error(
+                &self.id,
+                &self.display_name,
+                ProviderStatus::Error("stdout 非有效 JSON".to_string()),
+            );
+        };
+
+        let used = v
+            .get("used_percent")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32;
+        let label = v
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or(&self.display_name)
+            .to_string();
+        let reset_at = v.get("reset_at").and_then(parse_timestamp);
+        let subtitle = v
+            .get("subtitle")
+            .and_then(Value::as_str)
+            .map(|s| s.to_string());
+
+        let win = QuotaWindow::from_used_percent("main", label, used, reset_at, subtitle);
+        QuotaSnapshot {
+            provider_id: self.id.clone(),
+            display_name: self.display_name.clone(),
+            status: ProviderStatus::Ok,
+            primary: Some(win.clone()),
+            windows: vec![win],
+            updated_at: chrono::Utc::now().timestamp(),
+        }
+    }
+}
+
+impl QuotaProvider for CommandProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    fn poll_interval_secs(&self) -> u64 {
+        self.poll_interval_secs
+    }
+
+    fn fetch(&self) -> BoxFuture<'_, QuotaSnapshot> {
+        Box::pin(self.fetch_inner())
+    }
+}
+
+/// 通用 HTTP JSON 数据源
+pub struct HttpProvider {
+    id: String,
+    display_name: String,
+    poll_interval_secs: u64,
+    url: String,
+    headers: HashMap<String, String>,
+    used_percent_path: String,
+    reset_at_path: Option<String>,
+    client: reqwest::Client,
+}
+
+impl HttpProvider {
+    pub fn new(
+        id: String,
+        display_name: String,
+        poll_interval_secs: u64,
+        url: String,
+        headers: HashMap<String, String>,
+        used_percent_path: String,
+        reset_at_path: Option<String>,
+    ) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .build()
+            .unwrap_or_default();
+        Self {
+            id,
+            display_name,
+            poll_interval_secs,
+            url,
+            headers,
+            used_percent_path,
+            reset_at_path,
+            client,
+        }
+    }
+
+    async fn fetch_inner(&self) -> QuotaSnapshot {
+        let mut req = self.client.get(&self.url);
+        for (k, v) in &self.headers {
+            req = req.header(k, v);
+        }
+
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(err) => {
+                return QuotaSnapshot::error(
+                    &self.id,
+                    &self.display_name,
+                    ProviderStatus::Error(format!("HTTP 失败: {err}")),
+                );
+            }
+        };
+
+        let Ok(body) = resp.json::<Value>().await else {
+            return QuotaSnapshot::error(
+                &self.id,
+                &self.display_name,
+                ProviderStatus::Error("响应 JSON 解析失败".to_string()),
+            );
+        };
+
+        let Some(used) = lookup_dot_path(&body, &self.used_percent_path).and_then(Value::as_f64)
+        else {
+            return QuotaSnapshot::error(
+                &self.id,
+                &self.display_name,
+                ProviderStatus::Error(format!("未找到字段 {}", self.used_percent_path)),
+            );
+        };
+
+        let reset_at = self
+            .reset_at_path
+            .as_deref()
+            .and_then(|p| lookup_dot_path(&body, p))
+            .and_then(parse_timestamp);
+
+        let win = QuotaWindow::from_used_percent("http", &self.display_name, used as f32, reset_at, None);
+        QuotaSnapshot {
+            provider_id: self.id.clone(),
+            display_name: self.display_name.clone(),
+            status: ProviderStatus::Ok,
+            primary: Some(win.clone()),
+            windows: vec![win],
+            updated_at: chrono::Utc::now().timestamp(),
+        }
+    }
+}
+
+impl QuotaProvider for HttpProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    fn poll_interval_secs(&self) -> u64 {
+        self.poll_interval_secs
+    }
+
+    fn fetch(&self) -> BoxFuture<'_, QuotaSnapshot> {
+        Box::pin(self.fetch_inner())
+    }
+}
+
+fn lookup_dot_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cur = root;
+    for seg in path.split('.') {
+        if seg.is_empty() {
+            continue;
+        }
+        cur = cur.get(seg)?;
+    }
+    Some(cur)
+}

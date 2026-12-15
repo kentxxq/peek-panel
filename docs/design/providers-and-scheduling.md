@@ -1,0 +1,143 @@
+# 数据源与后台调度子系统设计
+
+本文档覆盖 `src/core/`（领域模型、配置、调度与更新检查）与 `src/providers/`（内置及扩展数据源适配层），整体依赖关系见 [architecture.md](architecture.md)。
+
+## 目标
+
+将异构 AI 编程工具的配额与用量数据统一抽象为标准化额度快照，通过配置驱动的后台并发轮询与容错退避持续更新状态，供桌面展示层与 CLI 诊断模式消费。
+
+## 边界
+
+### 负责
+
+- 标准化额度数据模型（`QuotaSnapshot`、`QuotaWindow`、`ProviderStatus`）与重置倒计时格式化。
+- 应用配置 `AppConfig` 的默认值定义、磁盘 TOML 持久化及数据源配置热重载。
+- 各数据源的采集、鉴权读取、响应解析、异常归类及单源降级策略。
+- 后台并发调度、429 限流指数退避、手动即时刷新，以及应用内版本检查、流式下载、完整性校验与安全暂存（macOS 含解包）。
+- 提供零第三方 Node 依赖的发布校验、产物打包与 Draft 核验发布脚本。
+
+### 不负责
+
+- 不管理 UI 展示状态、窗口几何或平台壳层刷新节奏（由 `platform` 与 `ui` 订阅 `SnapshotStore` 版本号自行驱动）。
+- 不写入或刷新任何上游工具的凭据文件与数据库，也不做 OAuth 登录流程。
+- 不直接覆盖当前可执行文件或重启进程（由 `platform` 壳层助手完成）。
+
+## 规则
+
+### 领域模型不变量
+
+- **百分比归一化**：所有 `QuotaWindow` 的 `used_percent` 与 `remaining_percent` 必须约束在 `0.0..=100.0` 且互补（`used + remaining = 100`）。
+- **主指标与明细分离**：每个 `QuotaSnapshot` 通过 `windows` 提供展开态与悬停卡片的完整窗口/模型列表（可附带结构化周期时长 `window_minutes`），并通过 `PrimaryMetricMode` 策略（`Highest` 最高值或 `FiveHour` 优先 5h；存在多个 5h 窗口时取最紧绷者，无 5h 窗口时优雅回退至最高值）动态选取单一代表窗口；`primary` 字段仍保留作为采集兜底与诊断输出基准。
+- **状态语义**：`ProviderStatus` 明确区分四类状态：
+  - `Ok`：采集成功；
+  - `AuthMissing`：本地凭据缺失或上游返回 401/403 鉴权失败；
+  - `RateLimited`：上游触发限流（如 HTTP 429 或明确限流标记），调度器据此触发指数退避；
+  - `Error(String)`：网络错误、命令执行失败或响应解析失败等一般异常。
+- **时间戳归一化**：外部来源的秒级/毫秒级 Unix 时间戳及 RFC3339 时间字符串统一归一化为 Unix 秒级时间戳。
+- **顺序稳定性**：`SnapshotStore` 独立维护数据源展示顺序列表（按配置文件顺序），快照更新不改变数据源排列顺序；重载数据源列表时保留已有同 `id` 的历史快照，避免短时间闪空。
+
+### 配置与热重载规则
+
+- **持久化位置**：通过 `directories::ProjectDirs("dev", "peek-panel", app_identity::APP_SLUG)` 定位 `config.toml`（正式版 Windows 默认为 `%APPDATA%\peek-panel\peek-panel\config\config.toml`，DEV 构建隔离至 `peek-panel-dev` 目录）；首次启动或文件不可解析时自动生成并写回默认配置。
+- **默认内置数据源**：默认启用 `codex`（180s）、`agy`（180s，默认开启 `show_claude_pool` 以展示 `Claude/GPT` 共享池）与 `opencode`（60s，附带日费用/日 Token 参考预算）；全局展示指标策略 `primary_metric` 默认为 `highest`（可切换为 `five_hour`），所有扩展字段均带默认值注解以保证旧版 `config.toml` 无损升级。
+- **轮询周期约束**：通过 `ProviderConfig::poll_interval_secs()` / 设置界面修改时强制下限为 15 秒（注：当前 `build_providers` 直接透传配置原始值，手改 TOML 时需遵循 `>= 15` 约定）。
+- **热重载范围**：后台调度器既支持外部显式 `trigger_reload()`，也按 5 秒周期检测 `config.toml` 修改时间（`mtime`）；检测到变更后终止旧轮询任务并按新配置重建已启用数据源列表。**注意**：当前磁盘 `mtime` 热重载仅作用于调度器内的 `providers` 列表，内存中的 `UiRuntimeState` 界面参数仍由 UI/托盘操作实时更新并写回磁盘。
+
+### 调度与退避规则
+
+- 每个已启用数据源在独立异步任务中轮询，互不阻塞；单次请求耗时计入周期内（按 `base_interval * backoff - elapsed` 等待）。
+- 当抓取结果状态为 `ProviderStatus::RateLimited` 时，该数据源退避倍数按 `1 -> 2 -> 4 -> 8` 指数递增；一旦返回非限流状态立即重置为 `1`。
+- 手动触发全量刷新（`trigger_refresh`）会立即唤醒全部数据源跳过当前等待窗口执行一次抓取。
+- 所有外部 CLI 子进程在 Windows 平台必须附加 `CREATE_NO_WINDOW` 标志，禁止弹出控制台黑框。
+
+### 更新清单与安全下载规则
+
+- **清单地址与契约**：客户端读取 `https://github.com/{repo}/releases/latest/download/latest.json`（超时 20 秒，HTTP 404 归类为 `NoReleaseYet`），避免匿名 GitHub REST API 限流。清单包含 `version`、`tag`、`notes`、`pub_date` 与 `platforms`；平台键为 `windows-x86_64`（Windows）或 `darwin-aarch64`（macOS），条目提供 `asset`、`url`、`sha256`、`size`。
+- **版本与安全校验**：`version` 必须为合法 SemVer，仅当高于当前编译版本时进入 `Available`，否则 `UpToDate`；缺失当前平台返回 `PlatformUnsupported`；`sha256` 必须为 64 位十六进制；`url` 必须以 `https://github.com/{repo}/releases/download/` 开头，拒绝 HTTP、任意外域或仓库前缀不匹配的地址。HTTP 客户端配置自定义重定向策略，生产入口拒绝任何降级为非 `https` 的跳转。
+- **状态机与互斥**：`UpdateManager` 维护 `Idle / Checking / UpToDate / Available / Downloading / Ready / Installing / Error` 状态及 `UpdateErrorCode`，内部以 `tokio::sync::Mutex<()>` 保证检查、下载、安装严格互斥（并发请求返回 `Busy`）；每次状态变化递增 `revision`，操作失败清理临时文件。
+- **缓存保护**：已下载校验并暂存到 `staged_path` 的更新若版本与最新清单一致，后续定时/手动检查不清空或覆盖它；安装失败同样保留已下载包以支持重试，仅当清单出现更新版本时清理旧暂存目录。
+- **流式下载与校验**：缓存目录为 `directories::ProjectDirs::from("", "", app_identity::APP_SLUG)` 的 `cache_dir()/updates/<tag>`（正式版为 `peek-panel`，DEV 构建隔离至 `peek-panel-dev`，定位失败回退临时目录下的同名目录）；分块下载写入 `download.tmp` 并增量计算 SHA256，按 150ms 节流更新 `downloaded_bytes` 与 `revision`；结束后核对 `size`（若提供）与 `sha256`（大小写不敏感严格一致），不匹配立即删除临时文件并报 `HashMismatch`。
+- **安全暂存与解包**：Windows 直接发布单文件 `peek-panel-windows-x64.exe`，下载校验后将该文件暂存为 `peek-panel.exe`（检查非空且不超过大小上限，无 zip 解包）；macOS 从 `peek-panel-macos-arm64.tar.gz` 提取 `Peek Panel.app` 到暂存目录，校验所有条目路径并拒绝 `..`、绝对路径、盘符/流路径、符号链接/硬链接等逃逸条目，且限制解压文件大小并验证目标二进制非空。
+- **后台检查与清理**：Release 构建启动后延迟 15 秒静默检查一次，随后每 6 小时执行一次；Debug 构建不自动联网检查（仍支持手动检查）。启动时清理缓存目录中早于当前版本的遗留更新目录。
+
+### 发布与清单生成规则
+
+- `.github/workflows/release.yml` 仅监听 `push v*` 标签与 `workflow_dispatch`，结构为 `validate（校验正式发布）→ build（单轮双平台编译检查、测试、Release 构建与打包）→ release（发布版本及更新清单）`：`build` 在 Windows x64 与 macOS arm64 上原地执行 `cargo check --all-targets --locked`、`cargo test --locked`、`cargo build --release --locked` 与打包；`workflow_dispatch` 留空 `release_run_id` 仅构建双平台 artifacts，填写已有标签构建运行 ID 时跳过构建重试发布。
+- `scripts/release-utils.mjs` 与 `scripts/release.mjs` 仅使用 Node.js 原生模块：`validate` 校验标签 `vX.Y.Z`、与 `Cargo.toml` 版本一致、属于 `origin/main` 祖先、远端标签 SHA 一致且版本严格高于已发布正式版本；`stage` 在 Windows 直接复制单文件 `peek-panel-windows-x64.exe`，在 macOS 生成包含 `Peek Panel.app` 的 `peek-panel-macos-arm64.tar.gz`，并在正式标签构建输出 `${platform}.json`（含 `version/tag/sha/target/asset/sha256/size`）；`publish` 再次校验、核对双平台元数据与产物 SHA256/size、生成 `latest.json` 与 `SHA256SUMS.txt`。
+- `publish` 从 `CHANGELOG.md` 按 `### vX.Y.Z (` 标题截取对应章节（未命中回退 `--generate-notes`），附加固定下载直链页脚；先创建 Draft Release 上传 4 个附件，通过 `gh api` 逐件核验附件数量、字节数与 `sha256` digest 后取消草稿，并同步 `latest (vX.Y.Z)` 标题与 `latest` git tag。
+
+## 模块职责
+
+| 模块 | 职责 |
+| --- | --- |
+| `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离及全端 DEV 标识的唯一来源 |
+| `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h 识别）、`QuotaSnapshot`（含策略化主指标选取）、`DockEdge`、`BoardDisplayState` 及倒计时文本格式化 |
+| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`/`[tray]`/`[taskbar]`/`[update]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
+| `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值）并托管独立后台 Tokio 轮询与配置重载循环 |
+| `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，并启动 Release 后台静默检查线程 |
+| `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂与通用时间戳解析 |
+| `providers::codex` | 读取本地 Codex 凭据（默认 `~/.codex/auth.json`）请求 ChatGPT usage 接口，提取并标注 5h/7d/Code Review 窗口；若仅配置 `OPENAI_API_KEY` 则回退展示“API Key 模式”提示 |
+| `providers::agy` | 调用本地 `agy usage --json`（可自定义二进制路径），解析分组模型桶及扁平兼容格式，标注周期时长并按 `show_claude_pool` 过滤 `Claude/GPT` 共享池（全被过滤时输出空窗口集且不污染峰值） |
+| `providers::opencode` | 采用三级降级策略获取 OpenCode 用量（详见下方流程），在 Go 订阅态标注 5h/每周/每月窗口周期，在本地 SQLite 降级态按今日/7日预算换算百分比 |
+| `providers::generic` | 提供零代码扩展能力：`CommandProvider` 解析外部命令 stdout（支持完整 `QuotaSnapshot` JSON 或精简 JSON）；`HttpProvider` 按自定义请求头拉取 JSON 并按点路径提取 `used_percent` 与可选 `reset_at` |
+
+## 流程
+
+### 后台采集、退避与热重载流程
+
+```mermaid
+flowchart TD
+    Start["加载 config.toml"] --> Build["build_providers (仅实例化 enabled=true)"]
+    Build --> Reset["SnapshotStore.reset_providers (保留已有同 id 快照)"]
+    Reset --> Spawn["为每个 Provider 启动独立轮询任务"]
+
+    Spawn --> Fetch["provider.fetch()"]
+    Fetch --> Update["SnapshotStore.update() 并递增 version"]
+    Update --> CheckRL{"status == RateLimited?"}
+    CheckRL -- 是 --> BackoffUp["退避倍数 x2 (上限 8x)"]
+    CheckRL -- 否 --> BackoffReset["退避倍数重置为 1x"]
+    BackoffUp --> Wait["等待退避后周期 或 refresh_notify"]
+    BackoffReset --> Wait
+    Wait --> Fetch
+
+    Reset --> Watch["监听 reload_notify 或每 5s 检测 config.toml mtime"]
+    Watch -->|触发重载| Abort["中止全部现有轮询任务"]
+    Abort --> Start
+```
+
+### OpenCode 三级降级采集流程
+
+```mermaid
+flowchart TD
+    OCStart["定位本地 opencode.db"] --> Cred{"存在有效未过期凭据?"}
+    Cred -- 是 --> Direct["直连 /zen/go/v1/usage"]
+    Cred -- 否 --> Cli["回退执行 opencode api experimental.usage.limits"]
+
+    Direct -->|成功| GoSnap["输出 Go 三窗口快照 (5h / 每周 / 每月)"]
+    Direct -->|429| RL["返回 RateLimited"]
+    Direct -->|403/404 或无 usage| LocalDB["降级只读查询本地 SQLite"]
+    Direct -->|401 或其他错误| Cli
+
+    Cli -->|成功| GoSnap
+    Cli -->|429| RL
+    Cli -->|未订阅/无 go 数据| LocalDB
+    Cli -->|401| AuthErr["返回 AuthMissing"]
+    Cli -->|失败且本地 db 存在| LocalDB
+    Cli -->|失败且无本地 db| Err["返回 Error"]
+
+    LocalDB --> Agg["优先聚合 session_v2，缺失时回退 legacy message 表"]
+    Agg --> LocalSnap["按日/周费用或 Token 预算换算百分比输出快照"]
+```
+
+## 关键决策
+
+1. **统一 `QuotaProvider` Trait 与多态配置结合通用扩展**
+   - 内置数据源以 Rust 原生实现确保低开销与精细容错，同时通过 `Command` 与 `Http` 两种通用 `ProviderConfig` 变体支持用户在不改动代码的前提下通过 `config.toml` 接入新平台或本地脚本。
+2. **OpenCode 采用“直连 API -> 官方 CLI -> 本地只读 SQLite”三级降级**
+   - 优先使用本地数据库中已存在的有效凭据直连官方接口（无子进程开销）；当凭据过期或直连失败时回退官方 CLI 以复用其自身的令牌刷新逻辑；对非 Go 订阅用户或离线场景，进一步降级到只读 SQLite 聚合（使用 `SQLITE_OPEN_READ_ONLY` 与 `busy_timeout` 避免与运行中的 OpenCode 产生写锁冲突），保证免费/按量用户也能获得有参考意义的进度条。
+3. **更新检查采用常驻 `UpdateManager` 与清单直链**
+   - 更新状态需在设置窗口关闭重开后保留下载进度与待安装包，且托盘菜单需轻量读取发现新版本状态，因此使用跨 `core`/`ui`/`platform` 共享的常驻 `Arc<UpdateManager>` 与递增 `revision` 快照；下载与校验操作在独立线程运行时执行，不阻塞调度器或 GPUI 渲染线程。
+4. **保留 `--probe-providers` 无 GUI 诊断入口**
+   - 桌面常驻程序在 Windows Release 下无控制台窗口，提供独立 CLI 探针模式可直接验证各数据源的凭据、网络与 JSON 标准化输出，便于排障而不依赖图形界面。
+5. **发布采用 Draft 上传后逐件核验再公开**
+   - 正式发布先以 Draft Release 上传产物、校验和与清单，通过 GitHub API 核对全部附件的数量、字节数与 SHA256 digest 后才取消草稿并同步 `latest` 标记，避免不完整或损坏的资产短暂暴露给客户端更新器。

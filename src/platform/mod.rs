@@ -1,0 +1,1420 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::Notify;
+
+use crate::core::config::{
+    AnimationStyle, AppConfig, DefaultViewMode, DragModifier, OverlayTextTheme, TaskbarBoundsMode,
+    TaskbarConfig,
+};
+use crate::core::model::{
+    BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
+};
+
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+/// 主展板各形态下 GPUI 实测的逻辑高度（逻辑像素）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoardMeasuredHeights {
+    pub compact: Option<i32>,
+    pub expanded: Option<i32>,
+}
+
+/// 窗口内逻辑像素矩形（用于记录标题栏设置按钮等交互热区）
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LogicalRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// 绑定布局指纹的 GPUI 实测逻辑高度缓存（避免数值刷新引起无意义的高度回退与抖动）
+#[derive(Clone, Copy, Debug, Default)]
+struct MeasuredHeightsCache {
+    compact: Option<(u64, i32)>,
+    expanded: Option<(u64, i32)>,
+    tray_card: Option<(u64, i32)>,
+}
+
+/// 计算数据源快照的结构指纹（仅与卡片数量、窗口行数、状态徽标与时间戳有无相关）
+pub fn snapshots_layout_signature(snapshots: &[QuotaSnapshot]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    snapshots.len().hash(&mut hasher);
+    let mut has_timestamp = false;
+    for snap in snapshots {
+        snap.provider_id.hash(&mut hasher);
+        let rows = if snap.windows.is_empty() {
+            usize::from(snap.primary.is_some() || matches!(snap.status, ProviderStatus::Ok))
+        } else {
+            snap.windows.len()
+        };
+        rows.hash(&mut hasher);
+        let status_kind: u8 = match &snap.status {
+            ProviderStatus::Ok => 0,
+            ProviderStatus::AuthMissing => 1,
+            ProviderStatus::RateLimited => 2,
+            ProviderStatus::Error(_) => 3,
+        };
+        status_kind.hash(&mut hasher);
+        if snap.updated_at > 0 {
+            has_timestamp = true;
+        }
+    }
+    has_timestamp.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 计算主展板布局指纹（结合数据源结构与主展板外观选项，外观切换时旧实测高度自动失效）
+pub fn board_layout_signature(
+    snapshots: &[QuotaSnapshot],
+    show_header: bool,
+    text_only: bool,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    snapshots_layout_signature(snapshots).hash(&mut hasher);
+    show_header.hash(&mut hasher);
+    text_only.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 根据当前数据源快照动态估算主展板紧凑态 / 展开态逻辑高度（首帧与未实测时回退）
+pub fn estimate_board_logical_height(
+    cfg: &AppConfig,
+    state: BoardDisplayState,
+    snapshots: Option<&[QuotaSnapshot]>,
+) -> i32 {
+    estimate_logical_height_with_options(
+        cfg,
+        state,
+        snapshots,
+        cfg.overlay.show_header,
+        cfg.overlay.text_only,
+    )
+}
+
+fn estimate_logical_height_with_options(
+    cfg: &AppConfig,
+    state: BoardDisplayState,
+    snapshots: Option<&[QuotaSnapshot]>,
+    show_header: bool,
+    text_only: bool,
+) -> i32 {
+    let header_h = if show_header { 24 } else { 0 };
+    let Some(list) = snapshots else {
+        return match state {
+            BoardDisplayState::DockedEdge | BoardDisplayState::Compact => {
+                if text_only || !show_header {
+                    (cfg.overlay.compact_height - if show_header { 0 } else { 24 }).max(48)
+                } else {
+                    cfg.overlay.compact_height
+                }
+            }
+            BoardDisplayState::Expanded => cfg.overlay.expanded_height,
+        };
+    };
+
+    if list.is_empty() {
+        return match state {
+            BoardDisplayState::DockedEdge | BoardDisplayState::Compact => {
+                (20 + header_h + 24).max(48)
+            }
+            BoardDisplayState::Expanded => (24 + header_h + 40).max(80),
+        };
+    }
+
+    let base = match state {
+        BoardDisplayState::DockedEdge | BoardDisplayState::Compact => {
+            if text_only {
+                // 外层边框 2 + 上下 padding 16 + 可选顶栏 + 每行紧凑文字(~18 + gap 6)
+                let h = 18 + header_h + (list.len() as i32) * 24;
+                h.max(40)
+            } else {
+                // 外层边框 2 + 上下 padding 20 + 可选顶栏 + 每行(内容 ~28 + gap 8)
+                let h = 18 + header_h + (list.len() as i32) * 36;
+                if show_header { h.max(112) } else { h.max(64) }
+            }
+        }
+        BoardDisplayState::Expanded => {
+            if text_only {
+                // 纯文字展开态：无子卡片边框/内边距、无进度条
+                let mut h = 18_i32 + header_h;
+                for snap in list {
+                    let rows = if snap.windows.is_empty() {
+                        i32::from(
+                            snap.primary.is_some() || matches!(snap.status, ProviderStatus::Ok),
+                        )
+                    } else {
+                        snap.windows.len() as i32
+                    };
+                    h += 24 + rows * 20 + 6;
+                }
+                h.max(64)
+            } else {
+                // 外层边框 2 + 上下 padding 20 + 可选顶栏；每张卡片约 38 + 行高 31 * rows + 卡片间距 8
+                let mut h = 16_i32 + header_h;
+                for snap in list {
+                    let rows = if snap.windows.is_empty() {
+                        i32::from(
+                            snap.primary.is_some() || matches!(snap.status, ProviderStatus::Ok),
+                        )
+                    } else {
+                        snap.windows.len() as i32
+                    };
+                    h += 38 + rows * 31 + 8;
+                }
+                let min_h = if show_header {
+                    cfg.overlay.expanded_height.min(220)
+                } else {
+                    120
+                };
+                h.max(min_h)
+            }
+        }
+    };
+    // 存在有效更新时间时统一追加底部时间戳行高度（普通模式 +24，纯文字模式 +20）
+    let has_timestamp = list.iter().any(|s| s.updated_at > 0);
+    if has_timestamp {
+        base + if text_only { 20 } else { 24 }
+    } else {
+        base
+    }
+}
+
+/// 估算托盘 / 任务栏悬停卡片逻辑高度（托盘卡片固定深色有标题栏模式，不受主展板外观选项影响）
+pub fn estimate_tray_card_logical_height(
+    cfg: &AppConfig,
+    snapshots: Option<&[QuotaSnapshot]>,
+) -> i32 {
+    estimate_logical_height_with_options(
+        cfg,
+        BoardDisplayState::Expanded,
+        snapshots,
+        true,
+        false,
+    )
+}
+
+/// 主展板固定透明画布内的对齐方式与目标逻辑尺寸
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoardLayoutMetrics {
+    /// 是否在透明画布内靠右对齐
+    pub align_right: bool,
+    /// 是否在透明画布内靠底对齐
+    pub align_bottom: bool,
+    /// 当前目标展示态的面板逻辑尺寸
+    pub target_width: f32,
+    pub target_height: f32,
+    /// 紧凑态逻辑尺寸（用于定宽内容排版，防止动画中反复折行）
+    pub compact_width: f32,
+    pub compact_height: f32,
+    /// 展开态逻辑尺寸（用于定宽内容排版，防止动画中反复折行）
+    pub expanded_width: f32,
+    pub expanded_height: f32,
+}
+
+impl BoardLayoutMetrics {
+    pub fn from_config(cfg: &AppConfig, edge: DockEdge, state: BoardDisplayState) -> Self {
+        let compact_w = cfg.overlay.compact_width.max(120) as f32;
+        let compact_h = cfg.overlay.compact_height.max(96) as f32;
+        let expanded_w = cfg.overlay.expanded_width.max(cfg.overlay.compact_width) as f32;
+        let expanded_h = cfg.overlay.expanded_height.max(cfg.overlay.compact_height) as f32;
+        let strip = cfg.dock.peek_strip_px.max(5) as f32;
+
+        let (target_width, target_height) = match state {
+            BoardDisplayState::DockedEdge => match edge {
+                DockEdge::Left | DockEdge::Right => (strip, compact_h),
+                DockEdge::Top => (compact_w, strip),
+                DockEdge::None => (compact_w, compact_h),
+            },
+            BoardDisplayState::Compact => (compact_w, compact_h),
+            BoardDisplayState::Expanded => (expanded_w, expanded_h),
+        };
+
+        Self {
+            align_right: edge == DockEdge::Right,
+            align_bottom: false,
+            target_width,
+            target_height,
+            compact_width: compact_w,
+            compact_height: compact_h,
+            expanded_width: expanded_w,
+            expanded_height: expanded_h,
+        }
+    }
+}
+
+/// 主展板与托盘卡片之间的共享交互状态（跨 Win32 观察线程与 GPUI 渲染线程）
+pub struct UiRuntimeState {
+    /// 展板当前显示形态（边条 / 紧凑 / Hover 展开）
+    display_state: Mutex<BoardDisplayState>,
+    /// 当前是否处于按住修饰键解锁拖拽态
+    drag_unlocked: AtomicBool,
+    /// 是否显示桌面悬浮展板总开关
+    overlay_enabled: AtomicBool,
+    /// 是否启用靠边自动隐藏（总开关，与当前停靠边正交）
+    dock_enabled: AtomicBool,
+    /// 当前贴边方向
+    dock_edge: Mutex<DockEdge>,
+    /// 当前是否启用点击穿透
+    click_through: AtomicBool,
+    /// 当前整体透明度（50..=255）
+    opacity_u8: AtomicU8,
+    /// 当前背景透明度（0..=255）
+    background_opacity_u8: AtomicU8,
+    /// 是否显示主展板顶部标题栏
+    show_header: AtomicBool,
+    /// 是否开启纯文字模式
+    text_only: AtomicBool,
+    /// 文字配色方案（0=Auto, 1=Light, 2=Dark）
+    text_theme: AtomicU8,
+    /// 运行时缓存的系统应用主题是否为浅色（不落盘）
+    system_light_theme: AtomicBool,
+    /// 托盘悬停卡片是否可见
+    tray_card_visible: AtomicBool,
+    /// 请求立即收起托盘/任务栏悬停卡片（一次性消费）
+    tray_card_hide_requested: AtomicBool,
+    /// 任务栏内联状态条开关
+    taskbar_enabled: AtomicBool,
+    /// 非贴边默认显示模式（0=Compact, 1=Expanded，无锁读取）
+    default_mode: AtomicU8,
+    /// 任务栏状态条是否自动避让其他任务栏插件
+    taskbar_avoid_overlap: AtomicBool,
+    /// 任务栏应用图标区左边界探测模式（0=Lightweight, 1=Uia）
+    taskbar_bounds_mode: AtomicU8,
+    /// 任务栏状态条手动水平偏移（逻辑像素）
+    taskbar_offset_x: AtomicI32,
+    /// 展开/收起动画效果（0=Smooth, 1=Snappy, 2=None，无锁读取供高刷渲染）
+    animation_style: AtomicU8,
+    /// 全局默认展示指标模式（0=Highest, 1=FiveHour，无锁读取供全端同步）
+    primary_metric: AtomicU8,
+    /// 状态版本号（每次变更自增，供 GPUI 轻量刷新）
+    ui_version: AtomicU64,
+    /// 跨线程即时唤醒通知（替代固定长轮询，避免状态与动画脱节）
+    ui_notify: Arc<Notify>,
+    /// 主展板在固定透明画布内的对齐与目标逻辑尺寸
+    board_layout: Mutex<BoardLayoutMetrics>,
+    /// GPUI 实测的内容逻辑高度缓存（按布局指纹校验）
+    measured_heights: Mutex<MeasuredHeightsCache>,
+    /// 主展板标题栏「设置」按钮热区（窗口内逻辑像素；关闭标题栏或贴边收起态时无效）
+    settings_button_rect: Mutex<Option<LogicalRect>>,
+    /// 最近一次主展板快照结构指纹（供无 SnapshotStore 引用的拖拽收敛读取匹配的实测高度）
+    last_board_layout_sig: AtomicU64,
+    /// 打开或激活设置主窗口的请求标记
+    settings_open_requested: AtomicBool,
+    /// 打开设置窗口时是否直接定位到「关于与更新」
+    settings_about_requested: AtomicBool,
+    /// 应用退出请求标记
+    quit_requested: AtomicBool,
+    /// 实时配置副本
+    config: Mutex<AppConfig>,
+}
+
+impl UiRuntimeState {
+    pub fn new(config: AppConfig) -> Arc<Self> {
+        let dock_enabled = config.dock.enabled;
+        let initial_edge = if dock_enabled {
+            config.dock.edge
+        } else {
+            DockEdge::None
+        };
+        let overlay_enabled = config.overlay.enabled;
+        let default_mode_val = config.overlay.default_mode;
+        let initial_display = if initial_edge != DockEdge::None {
+            BoardDisplayState::DockedEdge
+        } else {
+            default_mode_to_display_state(default_mode_val)
+        };
+        let opacity = (config.overlay.opacity.clamp(0.2, 1.0) * 255.0).round() as u8;
+        let bg_opacity = (config.overlay.background_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let show_header = config.overlay.show_header;
+        let text_only = config.overlay.text_only;
+        let text_theme_raw = text_theme_to_u8(config.overlay.text_theme);
+        let system_light = is_system_light_theme();
+        let click_through = config.overlay.click_through;
+        let taskbar_enabled = config.taskbar.enabled;
+        let default_mode_raw = default_mode_to_u8(default_mode_val);
+        let taskbar_avoid_overlap = config.taskbar.avoid_overlap;
+        let taskbar_bounds_mode_raw = taskbar_bounds_mode_to_u8(config.taskbar.bounds_mode);
+        let taskbar_offset_x = TaskbarConfig::clamp_offset_x(config.taskbar.offset_x);
+        let anim_style_raw = animation_style_to_u8(config.hover.animation_style);
+        let primary_metric_raw = primary_metric_to_u8(config.overlay.primary_metric);
+        let initial_layout = BoardLayoutMetrics::from_config(&config, initial_edge, initial_display);
+
+        Arc::new(Self {
+            display_state: Mutex::new(initial_display),
+            drag_unlocked: AtomicBool::new(false),
+            overlay_enabled: AtomicBool::new(overlay_enabled),
+            dock_enabled: AtomicBool::new(dock_enabled),
+            dock_edge: Mutex::new(initial_edge),
+            click_through: AtomicBool::new(click_through),
+            opacity_u8: AtomicU8::new(opacity),
+            background_opacity_u8: AtomicU8::new(bg_opacity),
+            show_header: AtomicBool::new(show_header),
+            text_only: AtomicBool::new(text_only),
+            text_theme: AtomicU8::new(text_theme_raw),
+            system_light_theme: AtomicBool::new(system_light),
+            tray_card_visible: AtomicBool::new(false),
+            tray_card_hide_requested: AtomicBool::new(false),
+            taskbar_enabled: AtomicBool::new(taskbar_enabled),
+            default_mode: AtomicU8::new(default_mode_raw),
+            taskbar_avoid_overlap: AtomicBool::new(taskbar_avoid_overlap),
+            taskbar_bounds_mode: AtomicU8::new(taskbar_bounds_mode_raw),
+            taskbar_offset_x: AtomicI32::new(taskbar_offset_x),
+            animation_style: AtomicU8::new(anim_style_raw),
+            primary_metric: AtomicU8::new(primary_metric_raw),
+            ui_version: AtomicU64::new(1),
+            ui_notify: Arc::new(Notify::new()),
+            board_layout: Mutex::new(initial_layout),
+            measured_heights: Mutex::new(MeasuredHeightsCache::default()),
+            settings_button_rect: Mutex::new(None),
+            last_board_layout_sig: AtomicU64::new(0),
+            settings_open_requested: AtomicBool::new(false),
+            settings_about_requested: AtomicBool::new(false),
+            quit_requested: AtomicBool::new(false),
+            config: Mutex::new(config),
+        })
+    }
+
+    pub fn ui_version(&self) -> u64 {
+        self.ui_version.load(Ordering::Acquire)
+    }
+
+    pub fn ui_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.ui_notify)
+    }
+
+    /// 显式唤醒 UI 渲染视图（例如外部数据快照版本递增时）
+    pub fn notify_ui(&self) {
+        self.ui_notify.notify_waiters();
+    }
+
+    fn bump(&self) {
+        self.ui_version.fetch_add(1, Ordering::Release);
+        self.ui_notify.notify_waiters();
+    }
+
+    pub fn board_layout(&self) -> BoardLayoutMetrics {
+        *self
+            .board_layout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_board_layout(&self, layout: BoardLayoutMetrics) {
+        let mut guard = self
+            .board_layout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *guard != layout {
+            *guard = layout;
+            drop(guard);
+            self.bump();
+        }
+    }
+
+    /// 查询与当前快照结构指纹匹配的主展板实测逻辑高度
+    pub fn measured_board_heights(&self, layout_sig: u64) -> BoardMeasuredHeights {
+        self.last_board_layout_sig
+            .store(layout_sig, Ordering::Release);
+        let guard = self
+            .measured_heights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        BoardMeasuredHeights {
+            compact: guard
+                .compact
+                .and_then(|(sig, h)| (sig == layout_sig).then_some(h)),
+            expanded: guard
+                .expanded
+                .and_then(|(sig, h)| (sig == layout_sig).then_some(h)),
+        }
+    }
+
+    /// 按最近一次记录的快照结构指纹查询主展板实测高度（用于拖拽松手收敛等无 SnapshotStore 场景）
+    pub fn current_measured_board_heights(&self) -> BoardMeasuredHeights {
+        let sig = self.last_board_layout_sig.load(Ordering::Acquire);
+        if sig == 0 {
+            return BoardMeasuredHeights::default();
+        }
+        self.measured_board_heights(sig)
+    }
+
+    /// 写入 GPUI 实测的主展板内容逻辑高度（仅值变化时更新）
+    pub fn set_measured_board_height(
+        &self,
+        state: BoardDisplayState,
+        layout_sig: u64,
+        height_px: i32,
+    ) {
+        if height_px <= 0 {
+            return;
+        }
+        self.last_board_layout_sig
+            .store(layout_sig, Ordering::Release);
+        let mut guard = self
+            .measured_heights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let slot = match state {
+            BoardDisplayState::Compact => &mut guard.compact,
+            BoardDisplayState::Expanded => &mut guard.expanded,
+            BoardDisplayState::DockedEdge => return,
+        };
+        let next = Some((layout_sig, height_px));
+        if *slot != next {
+            *slot = next;
+        }
+    }
+
+    /// 查询与当前快照结构指纹匹配的托盘卡片实测逻辑高度
+    pub fn measured_tray_card_height(&self, layout_sig: u64) -> Option<i32> {
+        let guard = self
+            .measured_heights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .tray_card
+            .and_then(|(sig, h)| (sig == layout_sig).then_some(h))
+    }
+
+    /// 写入 GPUI 实测的托盘卡片内容逻辑高度（仅值变化时更新）
+    pub fn set_measured_tray_card_height(&self, layout_sig: u64, height_px: i32) {
+        if height_px <= 0 {
+            return;
+        }
+        let mut guard = self
+            .measured_heights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let next = Some((layout_sig, height_px));
+        if guard.tray_card != next {
+            guard.tray_card = next;
+        }
+    }
+
+    pub fn display_state(&self) -> BoardDisplayState {
+        *self
+            .display_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 按已缓存的紧凑/展开尺寸同步更新 board_layout 目标宽高，避免非几何线程切态时出现 1 帧尺寸滞后
+    fn sync_layout_target_size(&self, state: BoardDisplayState) {
+        let mut layout = self
+            .board_layout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match state {
+            BoardDisplayState::Expanded => {
+                layout.target_width = layout.expanded_width;
+                layout.target_height = layout.expanded_height;
+            }
+            BoardDisplayState::Compact => {
+                layout.target_width = layout.compact_width;
+                layout.target_height = layout.compact_height;
+            }
+            BoardDisplayState::DockedEdge => {}
+        }
+    }
+
+    pub fn set_display_state(&self, state: BoardDisplayState) {
+        let mut guard = self
+            .display_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *guard != state {
+            *guard = state;
+            drop(guard);
+            if state == BoardDisplayState::DockedEdge {
+                self.set_settings_button_rect(None);
+            }
+            self.sync_layout_target_size(state);
+            self.bump();
+        }
+    }
+
+    /// 原子合并更新显示形态与布局，仅触发一次 UI 唤醒，避免双 bump() 竞态
+    pub fn set_display_and_layout(&self, state: BoardDisplayState, layout: BoardLayoutMetrics) {
+        let mut changed = false;
+        {
+            let mut guard = self
+                .board_layout
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard != layout {
+                *guard = layout;
+                changed = true;
+            }
+        }
+        let mut entered_docked = false;
+        {
+            let mut guard = self
+                .display_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard != state {
+                *guard = state;
+                changed = true;
+                entered_docked = state == BoardDisplayState::DockedEdge;
+            }
+        }
+        if entered_docked {
+            self.set_settings_button_rect(None);
+        }
+        if changed {
+            self.bump();
+        }
+    }
+
+    /// 获取当前有效的标题栏「设置」按钮热区（仅开启标题栏且处于非贴边收起态时返回）
+    pub fn settings_button_rect(&self) -> Option<LogicalRect> {
+        if !self.is_overlay_enabled()
+            || !self.show_header()
+            || self.display_state() == BoardDisplayState::DockedEdge
+        {
+            return None;
+        }
+        *self
+            .settings_button_rect
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 更新标题栏「设置」按钮热区（仅内部状态变更，不触发 UI 版本号重绘）
+    pub fn set_settings_button_rect(&self, rect: Option<LogicalRect>) {
+        let mut guard = self
+            .settings_button_rect
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *guard != rect {
+            *guard = rect;
+        }
+    }
+
+    pub fn is_drag_unlocked(&self) -> bool {
+        self.drag_unlocked.load(Ordering::Acquire)
+    }
+
+    pub fn set_drag_unlocked(&self, unlocked: bool) {
+        if self.drag_unlocked.swap(unlocked, Ordering::AcqRel) != unlocked {
+            self.bump();
+        }
+    }
+
+    pub fn is_overlay_enabled(&self) -> bool {
+        self.overlay_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_overlay_enabled(&self, enabled: bool) {
+        let changed = self.overlay_enabled.swap(enabled, Ordering::AcqRel) != enabled;
+        if !enabled {
+            self.set_settings_button_rect(None);
+            self.drag_unlocked.store(false, Ordering::Release);
+        }
+        if !changed {
+            return;
+        }
+        if let Ok(mut cfg) = self.config.lock() {
+            cfg.overlay.enabled = enabled;
+            let _ = cfg.save();
+        }
+        self.bump();
+    }
+
+    pub fn is_dock_enabled(&self) -> bool {
+        self.dock_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn dock_edge(&self) -> DockEdge {
+        *self.dock_edge.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_dock_edge(&self, edge: DockEdge) {
+        let mut guard = self.dock_edge.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard != edge {
+            *guard = edge;
+            drop(guard);
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.dock.edge = edge;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn is_click_through(&self) -> bool {
+        self.click_through.load(Ordering::Acquire)
+    }
+
+    pub fn set_click_through(&self, enabled: bool) {
+        if self.click_through.swap(enabled, Ordering::AcqRel) != enabled {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.overlay.click_through = enabled;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn opacity_u8(&self) -> u8 {
+        self.opacity_u8.load(Ordering::Acquire)
+    }
+
+    pub fn opacity_ratio(&self) -> f32 {
+        (self.opacity_u8.load(Ordering::Acquire) as f32 / 255.0).clamp(0.2, 1.0)
+    }
+
+    pub fn set_opacity_ratio(&self, ratio: f32) {
+        let clamped = ratio.clamp(0.2, 1.0);
+        let alpha = (clamped * 255.0).round() as u8;
+        if self.opacity_u8.swap(alpha, Ordering::AcqRel) != alpha {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.overlay.opacity = clamped;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn background_opacity_ratio(&self) -> f32 {
+        (self.background_opacity_u8.load(Ordering::Acquire) as f32 / 255.0).clamp(0.0, 1.0)
+    }
+
+    pub fn set_background_opacity_ratio(&self, ratio: f32) {
+        let clamped = ratio.clamp(0.0, 1.0);
+        let alpha = (clamped * 255.0).round() as u8;
+        if self.background_opacity_u8.swap(alpha, Ordering::AcqRel) != alpha {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.overlay.background_opacity = clamped;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn show_header(&self) -> bool {
+        self.show_header.load(Ordering::Acquire)
+    }
+
+    pub fn set_show_header(&self, show: bool) {
+        if self.show_header.swap(show, Ordering::AcqRel) != show {
+            if !show {
+                self.set_settings_button_rect(None);
+            }
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.overlay.show_header = show;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn is_text_only(&self) -> bool {
+        self.text_only.load(Ordering::Acquire)
+    }
+
+    pub fn set_text_only(&self, text_only: bool) {
+        if self.text_only.swap(text_only, Ordering::AcqRel) != text_only {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.overlay.text_only = text_only;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn text_theme(&self) -> OverlayTextTheme {
+        text_theme_from_u8(self.text_theme.load(Ordering::Acquire))
+    }
+
+    pub fn set_text_theme(&self, theme: OverlayTextTheme) {
+        let raw = text_theme_to_u8(theme);
+        if self.text_theme.swap(raw, Ordering::AcqRel) != raw {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.overlay.text_theme = theme;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn is_system_light_theme(&self) -> bool {
+        self.system_light_theme.load(Ordering::Acquire)
+    }
+
+    pub fn set_system_light_theme(&self, light: bool) {
+        if self.system_light_theme.swap(light, Ordering::AcqRel) != light {
+            self.bump();
+        }
+    }
+
+    pub fn is_tray_card_visible(&self) -> bool {
+        self.tray_card_visible.load(Ordering::Acquire)
+    }
+
+    pub fn set_tray_card_visible(&self, visible: bool) {
+        if self.tray_card_visible.swap(visible, Ordering::AcqRel) != visible {
+            self.bump();
+        }
+    }
+
+    /// 请求立即收起托盘/任务栏悬停卡片
+    pub fn request_hide_tray_card(&self) {
+        self.tray_card_hide_requested.store(true, Ordering::Release);
+    }
+
+    /// 取出并清除悬停卡片收起请求（一次性消费）
+    pub fn take_hide_tray_card_request(&self) -> bool {
+        self.tray_card_hide_requested.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn is_taskbar_enabled(&self) -> bool {
+        self.taskbar_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_taskbar_enabled(&self, enabled: bool) {
+        if self.taskbar_enabled.swap(enabled, Ordering::AcqRel) != enabled {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.taskbar.enabled = enabled;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn is_taskbar_avoid_overlap(&self) -> bool {
+        self.taskbar_avoid_overlap.load(Ordering::Acquire)
+    }
+
+    pub fn set_taskbar_avoid_overlap(&self, enabled: bool) {
+        if self.taskbar_avoid_overlap.swap(enabled, Ordering::AcqRel) != enabled {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.taskbar.avoid_overlap = enabled;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn taskbar_bounds_mode(&self) -> TaskbarBoundsMode {
+        taskbar_bounds_mode_from_u8(self.taskbar_bounds_mode.load(Ordering::Acquire))
+    }
+
+    pub fn set_taskbar_bounds_mode(&self, mode: TaskbarBoundsMode) {
+        let raw = taskbar_bounds_mode_to_u8(mode);
+        if self.taskbar_bounds_mode.swap(raw, Ordering::AcqRel) != raw {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.taskbar.bounds_mode = mode;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn taskbar_offset_x(&self) -> i32 {
+        self.taskbar_offset_x.load(Ordering::Acquire)
+    }
+
+    pub fn set_taskbar_offset_x(&self, offset_x: i32) {
+        let clamped = TaskbarConfig::clamp_offset_x(offset_x);
+        if self.taskbar_offset_x.swap(clamped, Ordering::AcqRel) != clamped {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.taskbar.offset_x = clamped;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn is_quit_requested(&self) -> bool {
+        self.quit_requested.load(Ordering::Acquire)
+    }
+
+    pub fn request_quit(&self) {
+        self.quit_requested.store(true, Ordering::Release);
+        self.bump();
+    }
+
+    /// 请求打开或激活设置主窗口（由托盘双击/菜单等跨线程触发）
+    pub fn request_open_settings(&self) {
+        self.settings_about_requested.store(false, Ordering::Release);
+        self.settings_open_requested.store(true, Ordering::Release);
+        self.bump();
+    }
+
+    /// 请求打开设置主窗口并直接定位到「关于与更新」
+    pub fn request_open_settings_about(&self) {
+        self.settings_about_requested.store(true, Ordering::Release);
+        self.settings_open_requested.store(true, Ordering::Release);
+        self.bump();
+    }
+
+    /// 取出并清除设置主窗口打开请求
+    pub fn take_open_settings_request(&self) -> bool {
+        self.settings_open_requested.swap(false, Ordering::AcqRel)
+    }
+
+    /// 取出并清除「关于与更新」定位请求
+    pub fn take_open_settings_about_request(&self) -> bool {
+        self.settings_about_requested.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn set_drag_modifier(&self, modifier: DragModifier) {
+        if let Ok(mut cfg) = self.config.lock()
+            && cfg.overlay.drag_modifier != modifier
+        {
+            cfg.overlay.drag_modifier = modifier;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    pub fn set_expand_on_hover(&self, enabled: bool) {
+        if let Ok(mut cfg) = self.config.lock()
+            && cfg.hover.expand_on_hover != enabled
+        {
+            cfg.hover.expand_on_hover = enabled;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    pub fn default_mode(&self) -> DefaultViewMode {
+        default_mode_from_u8(self.default_mode.load(Ordering::Acquire))
+    }
+
+    pub fn default_display_state(&self) -> BoardDisplayState {
+        default_mode_to_display_state(self.default_mode())
+    }
+
+    pub fn set_default_mode(&self, mode: DefaultViewMode) {
+        let raw = default_mode_to_u8(mode);
+        if self.default_mode.swap(raw, Ordering::AcqRel) == raw {
+            return;
+        }
+        if let Ok(mut cfg) = self.config.lock() {
+            cfg.overlay.default_mode = mode;
+            let _ = cfg.save();
+        }
+        // 非贴边自由悬浮时实时同步展板形态与布局目标宽高，立即反馈用户设置
+        if self.dock_edge() == DockEdge::None {
+            let next_disp = default_mode_to_display_state(mode);
+            {
+                let mut disp = self
+                    .display_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *disp = next_disp;
+            }
+            self.sync_layout_target_size(next_disp);
+        }
+        self.bump();
+    }
+
+    pub fn animation_style(&self) -> AnimationStyle {
+        animation_style_from_u8(self.animation_style.load(Ordering::Acquire))
+    }
+
+    pub fn set_animation_style(&self, style: AnimationStyle) {
+        let raw = animation_style_to_u8(style);
+        if self.animation_style.swap(raw, Ordering::AcqRel) != raw {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.hover.animation_style = style;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    /// 同步设置主展板悬停触发延迟（同时更新贴边滑出与自由悬停展开）
+    pub fn set_hover_trigger_delay_ms(&self, ms: u64) {
+        let clamped = ms.min(2_000);
+        if let Ok(mut cfg) = self.config.lock()
+            && (cfg.dock.show_delay_ms != clamped || cfg.hover.enter_delay_ms != clamped)
+        {
+            cfg.dock.show_delay_ms = clamped;
+            cfg.hover.enter_delay_ms = clamped;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    /// 同步设置移出收起延迟（同时更新贴边收回、自由悬停收起与托盘悬停卡片隐藏）
+    pub fn set_hover_leave_delay_ms(&self, ms: u64) {
+        let clamped = ms.min(5_000);
+        if let Ok(mut cfg) = self.config.lock()
+            && (cfg.dock.hide_delay_ms != clamped
+                || cfg.hover.leave_delay_ms != clamped
+                || cfg.tray.hide_delay_ms != clamped)
+        {
+            cfg.dock.hide_delay_ms = clamped;
+            cfg.hover.leave_delay_ms = clamped;
+            cfg.tray.hide_delay_ms = clamped;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    /// 设置托盘/任务栏悬停卡片弹出延迟
+    pub fn set_tray_hover_delay_ms(&self, ms: u64) {
+        let clamped = ms.min(2_000);
+        if let Ok(mut cfg) = self.config.lock()
+            && cfg.tray.hover_delay_ms != clamped
+        {
+            cfg.tray.hover_delay_ms = clamped;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    /// 一键应用响应速度预设（仅更新响应延迟，不改变动画效果；单次写盘与单次 UI 唤醒，联动托盘隐藏延迟）
+    pub fn apply_speed_preset(
+        &self,
+        trigger_ms: u64,
+        dock_leave_ms: u64,
+        hover_leave_ms: u64,
+        tray_ms: u64,
+    ) {
+        let clamped_hover_leave = hover_leave_ms.min(5_000);
+        if let Ok(mut cfg) = self.config.lock() {
+            cfg.dock.show_delay_ms = trigger_ms.min(2_000);
+            cfg.hover.enter_delay_ms = trigger_ms.min(2_000);
+            cfg.dock.hide_delay_ms = dock_leave_ms.min(5_000);
+            cfg.hover.leave_delay_ms = clamped_hover_leave;
+            cfg.tray.hover_delay_ms = tray_ms.min(2_000);
+            cfg.tray.hide_delay_ms = clamped_hover_leave;
+            let _ = cfg.save();
+        }
+        self.bump();
+    }
+
+    pub fn set_dock_enabled(&self, enabled: bool) {
+        if self.dock_enabled.swap(enabled, Ordering::AcqRel) == enabled {
+            return;
+        }
+
+        if !enabled {
+            let mut edge_guard = self.dock_edge.lock().unwrap_or_else(|e| e.into_inner());
+            let had_edge = *edge_guard != DockEdge::None;
+            if had_edge {
+                *edge_guard = DockEdge::None;
+            }
+            drop(edge_guard);
+
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.dock.enabled = false;
+                if had_edge {
+                    cfg.dock.edge = DockEdge::None;
+                }
+                let _ = cfg.save();
+            }
+
+            if had_edge {
+                let fallback = self.default_display_state();
+                {
+                    let mut disp = self
+                        .display_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *disp = fallback;
+                }
+                self.sync_layout_target_size(fallback);
+            }
+            self.bump();
+        } else {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.dock.enabled = true;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn set_tray_enabled(&self, enabled: bool) {
+        if let Ok(mut cfg) = self.config.lock()
+            && cfg.tray.enabled != enabled
+        {
+            cfg.tray.enabled = enabled;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    pub fn set_taskbar_max_items(&self, max_items: usize) {
+        let clamped = max_items.clamp(1, 5);
+        if let Ok(mut cfg) = self.config.lock()
+            && cfg.taskbar.max_items != clamped
+        {
+            cfg.taskbar.max_items = clamped;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    pub fn set_provider_enabled(&self, provider_id: &str, enabled: bool) -> bool {
+        if let Ok(mut cfg) = self.config.lock()
+            && let Some(p) = cfg.providers.iter_mut().find(|p| p.id() == provider_id)
+            && p.enabled() != enabled
+        {
+            p.set_enabled(enabled);
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+            return true;
+        }
+        false
+    }
+
+    pub fn set_provider_poll_interval(&self, provider_id: &str, secs: u64) -> bool {
+        let clamped = secs.max(15);
+        if let Ok(mut cfg) = self.config.lock()
+            && let Some(p) = cfg.providers.iter_mut().find(|p| p.id() == provider_id)
+            && p.poll_interval_secs() != clamped
+        {
+            p.set_poll_interval_secs(clamped);
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+            return true;
+        }
+        false
+    }
+
+    pub fn primary_metric(&self) -> PrimaryMetricMode {
+        primary_metric_from_u8(self.primary_metric.load(Ordering::Acquire))
+    }
+
+    pub fn set_primary_metric(&self, mode: PrimaryMetricMode) {
+        let raw = primary_metric_to_u8(mode);
+        if self.primary_metric.swap(raw, Ordering::AcqRel) != raw {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.overlay.primary_metric = mode;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn set_agy_show_claude_pool(&self, provider_id: &str, show: bool) -> bool {
+        if let Ok(mut cfg) = self.config.lock()
+            && let Some(p) = cfg.providers.iter_mut().find(|p| p.id() == provider_id)
+            && p.set_agy_show_claude_pool(show)
+        {
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+            return true;
+        }
+        false
+    }
+
+    pub fn config_snapshot(&self) -> AppConfig {
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn save_position(&self, x: i32, y: i32) {
+        if let Ok(mut cfg) = self.config.lock() {
+            cfg.overlay.x = x;
+            cfg.overlay.y = y;
+            let _ = cfg.save();
+        }
+    }
+}
+
+fn default_mode_to_u8(mode: DefaultViewMode) -> u8 {
+    match mode {
+        DefaultViewMode::Compact => 0,
+        DefaultViewMode::Expanded => 1,
+    }
+}
+
+fn default_mode_from_u8(raw: u8) -> DefaultViewMode {
+    match raw {
+        1 => DefaultViewMode::Expanded,
+        _ => DefaultViewMode::Compact,
+    }
+}
+
+fn default_mode_to_display_state(mode: DefaultViewMode) -> BoardDisplayState {
+    match mode {
+        DefaultViewMode::Compact => BoardDisplayState::Compact,
+        DefaultViewMode::Expanded => BoardDisplayState::Expanded,
+    }
+}
+
+fn animation_style_to_u8(style: AnimationStyle) -> u8 {
+    match style {
+        AnimationStyle::Smooth => 0,
+        AnimationStyle::Snappy => 1,
+        AnimationStyle::None => 2,
+    }
+}
+
+fn animation_style_from_u8(raw: u8) -> AnimationStyle {
+    match raw {
+        1 => AnimationStyle::Snappy,
+        2 => AnimationStyle::None,
+        _ => AnimationStyle::Smooth,
+    }
+}
+
+fn primary_metric_to_u8(mode: PrimaryMetricMode) -> u8 {
+    match mode {
+        PrimaryMetricMode::Highest => 0,
+        PrimaryMetricMode::FiveHour => 1,
+    }
+}
+
+fn primary_metric_from_u8(raw: u8) -> PrimaryMetricMode {
+    match raw {
+        1 => PrimaryMetricMode::FiveHour,
+        _ => PrimaryMetricMode::Highest,
+    }
+}
+
+fn text_theme_to_u8(theme: OverlayTextTheme) -> u8 {
+    match theme {
+        OverlayTextTheme::Auto => 0,
+        OverlayTextTheme::Light => 1,
+        OverlayTextTheme::Dark => 2,
+    }
+}
+
+fn text_theme_from_u8(raw: u8) -> OverlayTextTheme {
+    match raw {
+        1 => OverlayTextTheme::Light,
+        2 => OverlayTextTheme::Dark,
+        _ => OverlayTextTheme::Auto,
+    }
+}
+
+fn taskbar_bounds_mode_to_u8(mode: TaskbarBoundsMode) -> u8 {
+    match mode {
+        TaskbarBoundsMode::Lightweight => 0,
+        TaskbarBoundsMode::Uia => 1,
+    }
+}
+
+fn taskbar_bounds_mode_from_u8(raw: u8) -> TaskbarBoundsMode {
+    match raw {
+        1 => TaskbarBoundsMode::Uia,
+        _ => TaskbarBoundsMode::Lightweight,
+    }
+}
+
+/// 跨平台检测系统应用是否为浅色主题
+pub fn is_system_light_theme() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart::is_system_light_theme()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::is_system_light_theme()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+/// 当前构建平台是否提供可用的开机自启能力（仅 Windows 正式版可用，DEV 构建禁用）
+pub const fn is_autostart_available() -> bool {
+    cfg!(all(target_os = "windows", not(debug_assertions)))
+}
+
+/// 跨平台查询开机自启状态
+pub fn is_autostart_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart::is_autostart_enabled()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// 跨平台设置开机自启状态
+pub fn set_autostart_enabled(enabled: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart::set_autostart_enabled(enabled);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+    }
+}
+
+/// 使用系统默认浏览器打开外部 HTTP/HTTPS 链接
+pub fn open_external_url(url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use ::windows::Win32::UI::Shell::ShellExecuteW;
+        use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use ::windows::core::{PCWSTR, w};
+
+        let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+}
+
+/// 检测当前程序所在位置是否可被原地更新替换
+pub fn check_self_update_writable() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::updater::check_self_update_writable()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::check_self_update_writable()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        Err("当前平台不支持应用内自动更新。".to_string())
+    }
+}
+
+/// 拉起平台独立替换助手，等待当前进程退出后覆盖安装并重启新版
+pub fn launch_staged_update_installer(staged_path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::updater::launch_staged_update_installer(staged_path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::launch_staged_update_installer(staged_path)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = staged_path;
+        Err("当前平台不支持应用内自动更新。".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::QuotaWindow;
+
+    fn snapshot(updated_at: i64) -> QuotaSnapshot {
+        QuotaSnapshot {
+            provider_id: "codex".to_string(),
+            display_name: "Codex".to_string(),
+            status: ProviderStatus::Ok,
+            primary: None,
+            windows: vec![QuotaWindow::from_used_percent(
+                "5h",
+                "5h",
+                42.0,
+                None,
+                None,
+            )],
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn set_overlay_enabled_false_clears_settings_rect_and_drag_unlocked() {
+        let mut cfg = AppConfig::default();
+        cfg.overlay.enabled = false;
+        let state = UiRuntimeState::new(cfg);
+        state.set_settings_button_rect(Some(LogicalRect {
+            left: 1.0,
+            top: 2.0,
+            right: 21.0,
+            bottom: 22.0,
+        }));
+        state.set_drag_unlocked(true);
+
+        state.set_overlay_enabled(false);
+
+        assert!(state.settings_button_rect().is_none());
+        assert!(
+            state
+                .settings_button_rect
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+        );
+        assert!(!state.is_drag_unlocked());
+    }
+
+    #[test]
+    fn hide_tray_card_request_is_one_shot() {
+        let state = UiRuntimeState::new(AppConfig::default());
+        assert!(!state.take_hide_tray_card_request());
+
+        state.request_hide_tray_card();
+        assert!(state.take_hide_tray_card_request());
+        assert!(!state.take_hide_tray_card_request());
+    }
+
+    #[test]
+    fn height_estimates_include_footer_without_double_counting() {
+        let cfg = AppConfig::default();
+        let without_ts = [snapshot(0)];
+        let with_ts = [snapshot(1_700_000_000)];
+
+        for state in [BoardDisplayState::Compact, BoardDisplayState::Expanded] {
+            let base = estimate_board_logical_height(&cfg, state, Some(&without_ts));
+            let with_footer = estimate_board_logical_height(&cfg, state, Some(&with_ts));
+            assert_eq!(with_footer - base, 24);
+        }
+
+        let tray_base = estimate_tray_card_logical_height(&cfg, Some(&without_ts));
+        let tray_with_footer = estimate_tray_card_logical_height(&cfg, Some(&with_ts));
+        assert_eq!(tray_with_footer - tray_base, 24);
+        assert_eq!(
+            tray_with_footer,
+            estimate_board_logical_height(&cfg, BoardDisplayState::Expanded, Some(&with_ts))
+        );
+
+        let mut text_cfg = cfg.clone();
+        text_cfg.overlay.text_only = true;
+        for state in [BoardDisplayState::Compact, BoardDisplayState::Expanded] {
+            let base = estimate_board_logical_height(&text_cfg, state, Some(&without_ts));
+            let with_footer = estimate_board_logical_height(&text_cfg, state, Some(&with_ts));
+            assert_eq!(with_footer - base, 20);
+        }
+    }
+}

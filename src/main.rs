@@ -1,0 +1,290 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod core;
+mod platform;
+mod providers;
+mod ui;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::Duration;
+
+use gpui::{
+    App, AsyncApp, Bounds, Point, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, prelude::*, px, size,
+};
+
+use crate::core::config::AppConfig;
+use crate::core::scheduler::{SnapshotStore, start_scheduler};
+use crate::core::updater::{self, UpdateManager};
+use crate::platform::UiRuntimeState;
+use crate::ui::board::BoardView;
+use crate::ui::settings::SettingsView;
+use crate::ui::tray_card::TrayCardView;
+
+fn main() {
+    let config = AppConfig::load_or_create();
+
+    // 命令行诊断模式：单次拉取全部已启用数据源并输出标准化 JSON 后退出
+    if std::env::args().any(|a| a == "--probe-providers") {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(async move {
+            let list = providers::build_providers(&config.providers);
+            let mut results = Vec::with_capacity(list.len());
+            for p in list {
+                results.push(p.fetch().await);
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&results) {
+                println!("{json}");
+            }
+        });
+        return;
+    }
+
+    let store = start_scheduler(config.clone());
+    let ui_state = UiRuntimeState::new(config.clone());
+    let update_manager = Arc::new(UpdateManager::new());
+    {
+        let background_manager = Arc::clone(&update_manager);
+        let background_ui = Arc::clone(&ui_state);
+        updater::start_background_checker(background_manager, move || {
+            background_ui.config_snapshot().update.github_repo
+        });
+    }
+
+    gpui_platform::application().run(move |cx: &mut App| {
+        let store_all = Arc::clone(&store);
+        let ui_all = Arc::clone(&ui_state);
+        let update_all = Arc::clone(&update_manager);
+        let cfg = config.clone();
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let init_w = cfg.overlay.expanded_width.max(cfg.overlay.compact_width) as f32;
+            let init_h = cfg.overlay.expanded_height.max(cfg.overlay.compact_height) as f32;
+            let board_bounds = Bounds::new(
+                Point::new(px(cfg.overlay.x as f32), px(cfg.overlay.y as f32)),
+                size(px(init_w), px(init_h)),
+            );
+            let board_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(board_bounds)),
+                titlebar: None,
+                focus: false,
+                show: cfg.overlay.enabled,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                // 主展板始终为 WS_EX_NOACTIVATE 非激活浮窗，关闭 30fps 节流以跑满显示器原生刷新率
+                inactive_frame_interval: None,
+                low_power_frame_interval: None,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            };
+
+            let board_hwnd = Arc::new(AtomicIsize::new(0));
+            let board_hwnd_out = Arc::clone(&board_hwnd);
+            let store_board = Arc::clone(&store_all);
+            let ui_board = Arc::clone(&ui_all);
+
+            let board_task = cx.open_window(board_options, move |window, cx| {
+                #[cfg(target_os = "windows")]
+                if let Some(h) =
+                    platform::windows::attach_board_window(window, Arc::clone(&ui_board))
+                {
+                    board_hwnd_out.store(h, Ordering::Release);
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(h) =
+                    platform::macos::attach_board_window(window, Arc::clone(&ui_board))
+                {
+                    board_hwnd_out.store(h, Ordering::Release);
+                }
+                cx.new(|cx| BoardView::new(store_board, ui_board, cx))
+            });
+            if let Err(err) = board_task.await {
+                eprintln!("open board window failed: {err:?}");
+                return;
+            }
+
+            let card_bounds = Bounds::new(
+                Point::new(px(0.0), px(0.0)),
+                size(
+                    px(cfg.tray.hover_card_width as f32),
+                    px(cfg.tray.hover_card_height as f32),
+                ),
+            );
+            let card_bg = {
+                #[cfg(target_os = "macos")]
+                {
+                    WindowBackgroundAppearance::Blurred
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    WindowBackgroundAppearance::Transparent
+                }
+            };
+            let card_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(card_bounds)),
+                titlebar: None,
+                focus: false,
+                show: false,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                inactive_frame_interval: None,
+                low_power_frame_interval: None,
+                window_background: card_bg,
+                ..Default::default()
+            };
+
+            let card_hwnd = Arc::new(AtomicIsize::new(0));
+            let card_hwnd_out = Arc::clone(&card_hwnd);
+            let store_card = Arc::clone(&store_all);
+            let ui_card = Arc::clone(&ui_all);
+
+            let card_task = cx.open_window(card_options, move |window, cx| {
+                #[cfg(target_os = "windows")]
+                if let Some(h) = platform::windows::attach_tray_card_window(window) {
+                    card_hwnd_out.store(h, Ordering::Release);
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(h) = platform::macos::attach_tray_card_window(window) {
+                    card_hwnd_out.store(h, Ordering::Release);
+                }
+                cx.new(|cx| TrayCardView::new(store_card, ui_card, cx))
+            });
+            if let Err(err) = card_task.await {
+                eprintln!("open tray card window failed: {err:?}");
+                return;
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                let b = board_hwnd.load(Ordering::Acquire);
+                let c = card_hwnd.load(Ordering::Acquire);
+                if b != 0 && c != 0 {
+                    platform::windows::start_windows_host(
+                        b,
+                        c,
+                        Arc::clone(&ui_all),
+                        Arc::clone(&store_all),
+                        Arc::clone(&update_all),
+                    );
+                }
+            }
+
+            #[cfg(target_os = "macos")]
+            {
+                let b = board_hwnd.load(Ordering::Acquire);
+                let c = card_hwnd.load(Ordering::Acquire);
+                if b != 0 && c != 0 {
+                    platform::macos::start_macos_host(
+                        b,
+                        c,
+                        Arc::clone(&ui_all),
+                        Arc::clone(&store_all),
+                        cx,
+                    );
+                }
+            }
+
+            // 监听托盘双击 / 右键「打开设置」请求，维护单例设置主窗口
+            spawn_settings_window_watcher(store_all, ui_all, update_all, cx);
+        })
+        .detach();
+    });
+}
+
+/// 监听设置主窗口唤起请求（已打开则激活置顶，关闭仅关闭窗口不退出程序）
+fn spawn_settings_window_watcher(
+    store: Arc<SnapshotStore>,
+    ui_state: Arc<UiRuntimeState>,
+    update_manager: Arc<UpdateManager>,
+    cx: &mut AsyncApp,
+) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let mut settings_handle: Option<WindowHandle<SettingsView>> = None;
+        let settings_hwnd = Arc::new(AtomicIsize::new(0));
+
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            if ui_state.is_quit_requested() {
+                break;
+            }
+
+            if !ui_state.take_open_settings_request() {
+                continue;
+            }
+            let open_about = ui_state.take_open_settings_about_request();
+
+            // 若设置主窗口已存在，直接激活并恢复置顶
+            if let Some(handle) = settings_handle {
+                let alive = handle
+                    .update(cx, |view, window, cx| {
+                        if open_about {
+                            view.show_about_section(cx);
+                        }
+                        window.activate_window();
+                    })
+                    .is_ok();
+                if alive {
+                    #[cfg(target_os = "windows")]
+                    platform::windows::bring_window_to_front(settings_hwnd.load(Ordering::Acquire));
+                    continue;
+                }
+                settings_handle = None;
+                settings_hwnd.store(0, Ordering::Release);
+            }
+
+            let window_size = size(px(860.0), px(640.0));
+            let centered = cx.update(|app| Bounds::centered(None, window_size, app));
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(centered)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(crate::core::app_identity::SETTINGS_WINDOW_TITLE.into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
+                focus: true,
+                show: true,
+                kind: WindowKind::Normal,
+                is_movable: true,
+                is_resizable: true,
+                is_minimizable: true,
+                window_background: WindowBackgroundAppearance::Opaque,
+                window_min_size: Some(size(px(680.0), px(480.0))),
+                ..Default::default()
+            };
+
+            let store_win = Arc::clone(&store);
+            let ui_win = Arc::clone(&ui_state);
+            let update_win = Arc::clone(&update_manager);
+            let hwnd_out = Arc::clone(&settings_hwnd);
+            hwnd_out.store(0, Ordering::Release);
+
+            let open_task = cx.open_window(options, move |window, cx| {
+                #[cfg(target_os = "windows")]
+                if let Some(h) = platform::windows::attach_settings_window(window) {
+                    hwnd_out.store(h, Ordering::Release);
+                }
+                cx.new(|cx| SettingsView::new(store_win, ui_win, update_win, open_about, cx))
+            });
+
+            match open_task.await {
+                Ok(handle) => {
+                    settings_handle = Some(handle);
+                    #[cfg(target_os = "windows")]
+                    platform::windows::bring_window_to_front(settings_hwnd.load(Ordering::Acquire));
+                }
+                Err(err) => {
+                    eprintln!("open settings window failed: {err:?}");
+                }
+            }
+        }
+    })
+    .detach();
+}

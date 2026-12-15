@@ -1,0 +1,516 @@
+use gpui::{
+    AnyElement, Div, FontWeight, IntoElement, Rgba, div, prelude::*, px, relative, rgb, rgba, svg,
+};
+
+use crate::core::app_identity;
+use crate::core::model::{
+    PrimaryMetricMode, ProviderStatus, QuotaSnapshot, QuotaWindow, format_reset_countdown,
+};
+
+pub const BG_PANEL: u32 = 0x131620_EB;
+pub const BG_CARD: u32 = 0x1C2030_DD;
+pub const BG_TRACK: u32 = 0x2B3147_FF;
+pub const BORDER_SUBTLE: u32 = 0x333B57_CC;
+pub const BORDER_DRAG: u32 = 0x60A5FA_FF;
+
+pub const TEXT_PRIMARY: u32 = 0xF1F5F9;
+pub const TEXT_SECONDARY: u32 = 0x94A3B8;
+pub const TEXT_MUTED: u32 = 0x64748B;
+
+pub const COLOR_OK: u32 = 0x34D399;
+pub const COLOR_WARN: u32 = 0xFBBF24;
+pub const COLOR_CRIT: u32 = 0xFB7185;
+pub const COLOR_INFO: u32 = 0x60A5FA;
+
+/// 标题栏设置按钮齿轮图标（SVG 轮廓，由 GPUI 按文本色着色渲染）
+pub const SETTINGS_GEAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>"##;
+
+/// 文字与状态色板（支持深色底浅色字与浅色桌面高对比深色字）
+#[derive(Clone, Copy, Debug)]
+pub struct TextPalette {
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_muted: u32,
+    pub color_ok: u32,
+    pub color_warn: u32,
+    pub color_crit: u32,
+    pub color_info: u32,
+    pub track_bg: u32,
+}
+
+impl TextPalette {
+    /// 浅色文字色板（适配深色卡片底与深色桌面）
+    pub const LIGHT: Self = Self {
+        text_primary: TEXT_PRIMARY,
+        text_secondary: TEXT_SECONDARY,
+        text_muted: TEXT_MUTED,
+        color_ok: COLOR_OK,
+        color_warn: COLOR_WARN,
+        color_crit: COLOR_CRIT,
+        color_info: COLOR_INFO,
+        track_bg: BG_TRACK,
+    };
+
+    /// 深色文字色板（高对比度色阶，适配浅色桌面透明底）
+    pub const DARK: Self = Self {
+        text_primary: 0x0F172A,
+        text_secondary: 0x334155,
+        text_muted: 0x475569,
+        color_ok: 0x059669,
+        color_warn: 0xB45309,
+        color_crit: 0xDC2626,
+        color_info: 0x2563EB,
+        track_bg: 0x0F172A_26,
+    };
+
+    /// 按已用百分比返回当前色板下的状态色（绿 / 黄 / 红）
+    pub fn usage_color(&self, used_percent: f32) -> Rgba {
+        if used_percent >= 85.0 {
+            rgb(self.color_crit)
+        } else if used_percent >= 60.0 {
+            rgb(self.color_warn)
+        } else {
+            rgb(self.color_ok)
+        }
+    }
+}
+
+/// 按全局主指标策略计算所有数据源的峰值已用百分比
+pub fn peak_from_snapshots(snapshots: &[QuotaSnapshot], mode: PrimaryMetricMode) -> f32 {
+    snapshots
+        .iter()
+        .filter_map(|s| s.select_primary(mode).map(|w| w.used_percent))
+        .fold(0.0_f32, f32::max)
+}
+
+/// 标题栏设置齿轮图标按钮（统一主展板与托盘悬停卡片样式）
+pub fn settings_icon_button(
+    id: &'static str,
+    palette: &TextPalette,
+    interactive: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let dark_text = palette.text_primary == TextPalette::DARK.text_primary;
+    let btn_hover_bg = if dark_text {
+        rgba(0x0F172A_14)
+    } else {
+        rgba(0xFFFFFF_1A)
+    };
+    let text_primary_color = palette.text_primary;
+    let mut button = div()
+        .id(id)
+        .group(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(20.0))
+        .h(px(20.0))
+        .rounded(px(5.0));
+    if interactive {
+        button = button
+            .cursor_pointer()
+            .hover(move |s| s.bg(btn_hover_bg))
+            .on_click(on_click);
+    }
+    button
+        .child(
+            svg()
+                .data(SETTINGS_GEAR_SVG)
+                .size(px(12.0))
+                .text_color(rgb(palette.text_secondary))
+                .group_hover(id, move |s| s.text_color(rgb(text_primary_color))),
+        )
+        .into_any_element()
+}
+
+/// 紧凑 DEV 徽标（跟随文字色板在深浅背景间切换前景色）
+pub fn dev_badge(palette: &TextPalette) -> AnyElement {
+    let dark_text = palette.text_primary == TextPalette::DARK.text_primary;
+    let text_color = if dark_text {
+        rgb(0xB45309)
+    } else {
+        rgb(0xFBBF24)
+    };
+    div()
+        .px(px(4.5))
+        .py(px(1.5))
+        .rounded(px(4.0))
+        .bg(rgba(0xF59E0B33))
+        .text_size(px(9.5))
+        .font_weight(FontWeight::BOLD)
+        .line_height(px(10.0))
+        .text_color(text_color)
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .child("DEV")
+        .into_any_element()
+}
+
+/// 底部最近更新时间戳（存在有效 updated_at > 0 时渲染）
+pub fn updated_at_footer(
+    snapshots: &[QuotaSnapshot],
+    palette: &TextPalette,
+) -> Option<AnyElement> {
+    updated_at_footer_with_dev(snapshots, palette, false)
+}
+
+/// 底部最近更新时间戳（可选在同一行内展示 DEV 徽标，不增加行数）
+pub fn updated_at_footer_with_dev(
+    snapshots: &[QuotaSnapshot],
+    palette: &TextPalette,
+    show_dev_badge: bool,
+) -> Option<AnyElement> {
+    let latest_ts = snapshots.iter().map(|s| s.updated_at).max().filter(|&t| t > 0)?;
+    let dt = chrono::DateTime::from_timestamp(latest_ts, 0)?;
+    let local_str = dt
+        .with_timezone(&chrono::Local)
+        .format("%H:%M:%S")
+        .to_string();
+    let show_dev = show_dev_badge && app_identity::IS_DEV;
+    let mut row = div().flex();
+    row = if show_dev {
+        row.justify_between()
+            .items_center()
+            .child(dev_badge(palette))
+    } else {
+        row.justify_end()
+    };
+    Some(
+        row.child(
+            div()
+                .text_size(px(10.0))
+                .text_color(rgb(palette.text_muted))
+                .child(format!("更新于 {local_str}")),
+        )
+        .into_any_element(),
+    )
+}
+
+/// 按比例缩放颜色 Alpha 通道
+pub fn with_alpha_scale(color: Rgba, scale: f32) -> Rgba {
+    Rgba {
+        a: (color.a * scale.clamp(0.0, 1.0)).clamp(0.0, 1.0),
+        ..color
+    }
+}
+
+/// 按已用百分比返回默认（浅色字模式）状态色（绿 / 黄 / 红）
+pub fn usage_color(used_percent: f32) -> Rgba {
+    TextPalette::LIGHT.usage_color(used_percent)
+}
+
+/// 精简进度条组件
+pub fn progress_bar(used_percent: f32, height_px: f32, palette: &TextPalette) -> Div {
+    let ratio = (used_percent / 100.0).clamp(0.0, 1.0);
+    div()
+        .w_full()
+        .h(px(height_px))
+        .rounded(px(height_px / 2.0))
+        .bg(rgba(palette.track_bg))
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(ratio))
+                .rounded(px(height_px / 2.0))
+                .bg(palette.usage_color(used_percent)),
+        )
+}
+
+fn compact_summary(
+    snap: &QuotaSnapshot,
+    mode: PrimaryMetricMode,
+    palette: &TextPalette,
+) -> (f32, String, Rgba) {
+    match (&snap.status, snap.select_primary(mode)) {
+        (ProviderStatus::Ok, Some(w)) => (
+            w.used_percent,
+            format!("{:.0}%", w.used_percent),
+            palette.usage_color(w.used_percent),
+        ),
+        (ProviderStatus::Ok, None) => (0.0, "--".to_string(), rgb(palette.text_muted)),
+        (ProviderStatus::AuthMissing, _) => (0.0, "未登录".to_string(), rgb(palette.color_warn)),
+        (ProviderStatus::RateLimited, _) => (100.0, "限流".to_string(), rgb(palette.color_crit)),
+        (ProviderStatus::Error(_), _) => (0.0, "异常".to_string(), rgb(palette.color_crit)),
+    }
+}
+
+fn provider_status_badge(snap: &QuotaSnapshot, palette: &TextPalette) -> Option<(String, Rgba)> {
+    match &snap.status {
+        ProviderStatus::Ok => None,
+        ProviderStatus::AuthMissing => Some(("未登录".to_string(), rgb(palette.color_warn))),
+        ProviderStatus::RateLimited => Some(("429 限流".to_string(), rgb(palette.color_crit))),
+        ProviderStatus::Error(msg) => {
+            let short: String = msg.chars().take(24).collect();
+            Some((short, rgb(palette.color_crit)))
+        }
+    }
+}
+
+/// 紧凑态单行数据源卡片（含进度条）
+pub fn compact_provider_row(
+    snap: &QuotaSnapshot,
+    mode: PrimaryMetricMode,
+    palette: &TextPalette,
+) -> AnyElement {
+    let (pct, right_text, color) = compact_summary(snap, mode, palette);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(color),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(palette.text_primary))
+                                .child(snap.display_name.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(color)
+                        .child(right_text),
+                ),
+        )
+        .child(progress_bar(pct, 4.0, palette))
+        .into_any_element()
+}
+
+/// 紧凑态纯文字数据源行（无进度条、无背景边框）
+pub fn compact_provider_text_row(
+    snap: &QuotaSnapshot,
+    mode: PrimaryMetricMode,
+    palette: &TextPalette,
+) -> AnyElement {
+    let (_pct, right_text, color) = compact_summary(snap, mode, palette);
+
+    div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.text_primary))
+                .child(snap.display_name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(right_text),
+        )
+        .into_any_element()
+}
+
+/// 展开态 / 托盘卡片的单个数据源完整区块
+pub fn detailed_provider_card(
+    snap: &QuotaSnapshot,
+    palette: &TextPalette,
+    bg_alpha: f32,
+) -> AnyElement {
+    let status_badge = provider_status_badge(snap, palette);
+
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .p(px(8.0))
+        .rounded(px(8.0))
+        .bg(with_alpha_scale(rgba(BG_CARD), bg_alpha))
+        .border_1()
+        .border_color(with_alpha_scale(rgba(BORDER_SUBTLE), bg_alpha))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(palette.text_primary))
+                        .child(snap.display_name.clone()),
+                )
+                .when_some(status_badge, |el, (text, color)| {
+                    el.child(div().text_size(px(10.5)).text_color(color).child(text))
+                }),
+        );
+
+    if snap.windows.is_empty() {
+        if let Some(primary) = &snap.primary {
+            card = card.child(window_row(primary, palette));
+        } else if matches!(snap.status, ProviderStatus::Ok) {
+            card = card.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(palette.text_muted))
+                    .child("无可用池子"),
+            );
+        }
+    } else {
+        for win in &snap.windows {
+            card = card.child(window_row(win, palette));
+        }
+    }
+
+    card.into_any_element()
+}
+
+/// 展开态纯文字数据源区块（无进度条、无子卡片底色与边框）
+pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &TextPalette) -> AnyElement {
+    let status_badge = provider_status_badge(snap, palette);
+
+    let mut block = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.text_primary))
+                        .child(snap.display_name.clone()),
+                )
+                .when_some(status_badge, |el, (text, color)| {
+                    el.child(div().text_size(px(10.5)).text_color(color).child(text))
+                }),
+        );
+
+    if snap.windows.is_empty() {
+        if let Some(primary) = &snap.primary {
+            block = block.child(window_text_row(primary, palette));
+        } else if matches!(snap.status, ProviderStatus::Ok) {
+            block = block.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(palette.text_muted))
+                    .child("无可用池子"),
+            );
+        }
+    } else {
+        for win in &snap.windows {
+            block = block.child(window_text_row(win, palette));
+        }
+    }
+
+    block.into_any_element()
+}
+
+fn format_window_meta(win: &QuotaWindow) -> String {
+    let countdown = format_reset_countdown(win.reset_at);
+    let mut meta = Vec::new();
+    if let Some(sub) = &win.subtitle {
+        meta.push(sub.clone());
+    }
+    if let Some(cd) = countdown {
+        meta.push(cd);
+    }
+    meta.join(" · ")
+}
+
+fn window_row(win: &QuotaWindow, palette: &TextPalette) -> AnyElement {
+    let meta_text = format_window_meta(win);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(palette.text_secondary))
+                        .child(win.label.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when(!meta_text.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(palette.text_muted))
+                                    .child(meta_text),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(palette.usage_color(win.used_percent))
+                                .child(format!("{:.0}%", win.used_percent)),
+                        ),
+                ),
+        )
+        .child(progress_bar(win.used_percent, 4.0, palette))
+        .into_any_element()
+}
+
+fn window_text_row(win: &QuotaWindow, palette: &TextPalette) -> AnyElement {
+    let meta_text = format_window_meta(win);
+
+    div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(palette.text_secondary))
+                .child(win.label.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .when(!meta_text.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(palette.text_muted))
+                            .child(meta_text),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.usage_color(win.used_percent))
+                        .child(format!("{:.0}%", win.used_percent)),
+                ),
+        )
+        .into_any_element()
+}

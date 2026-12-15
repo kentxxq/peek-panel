@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: "仅重试发布：填写已有 v* 标签触发的构建运行 ID；留空执行双平台普通构建并上传 artifacts"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: peek-panel-${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release_run_id != '') && 'release' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: 校验正式发布
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出完整历史
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: 校验版本及发布来源
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs validate
+
+  build:
+    name: 构建 ${{ matrix.platform }}
+    needs: validate
+    if: ${{ !cancelled() && inputs.release_run_id == '' && (needs.validate.result == 'success' || needs.validate.result == 'skipped') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+          - platform: macos-arm64
+            runner: macos-15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: 缓存 Rust 构建
+        uses: Swatinem/rust-cache@v2
+      - name: 编译检查与单元测试
+        shell: bash
+        run: |
+          cargo check --all-targets --locked
+          cargo test --locked
+      - name: 构建 Release 产物
+        shell: bash
+        run: cargo build --release --locked
+      - name: 整理并打包发布产物
+        env:
+          RELEASE_PLATFORM: ${{ matrix.platform }}
+          # 手动运行标签时也仅保留普通构建物。
+          RELEASE_SIGNED: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        run: node scripts/release.mjs stage
+      - name: 暂存构建物
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: ${{ runner.temp }}/peek-panel-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: 发布版本及更新清单
+    needs: [validate, build]
+    if: ${{ !cancelled() && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.validate.result == 'success' && needs.build.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.release_run_id != '')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: 检出完整历史
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: 读取原发布运行的标签和提交
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo '发布运行 ID 必须是数字。' >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN_ID" \
+            --jq 'if .event == "push" and .path == ".github/workflows/release.yml" and (.head_branch | startswith("v")) then "RELEASE_TAG=\(.head_branch)\nRELEASE_SHA=\(.head_sha)" else error("必须选择本仓库由版本标签触发的构建运行") end' >> "$GITHUB_ENV"
+      - name: 下载双平台构建物
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run_id || github.run_id }}
+          path: ${{ runner.temp }}/peek-panel-release
+      - name: 草稿上传完成后公开正式版本
+        shell: bash
+        run: node scripts/release.mjs publish

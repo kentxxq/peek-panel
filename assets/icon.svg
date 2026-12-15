@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="#131620" stroke="#475569" stroke-width="10"/>
+  <!-- 第一条额度进度槽与填充（绿） -->
+  <rect x="48" y="62" width="160" height="28" rx="14" fill="#2B3147"/>
+  <rect x="48" y="62" width="132" height="28" rx="14" fill="#34D399"/>
+  <!-- 第二条额度进度槽与填充（蓝） -->
+  <rect x="48" y="114" width="160" height="28" rx="14" fill="#2B3147"/>
+  <rect x="48" y="114" width="96" height="28" rx="14" fill="#60A5FA"/>
+  <!-- 第三条额度进度槽与填充（琥珀） -->
+  <rect x="48" y="166" width="160" height="28" rx="14" fill="#2B3147"/>
+  <rect x="48" y="166" width="68" height="28" rx="14" fill="#FBBF24"/>
+</svg>

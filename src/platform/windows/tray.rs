@@ -1,0 +1,541 @@
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    NOTIFYICONIDENTIFIER, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON, KillTimer, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSMICON, SM_CYSMICON,
+    SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_OVERLAPPED,
+};
+use windows::core::{HRESULT, PCWSTR, w};
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    // windows crate 将 S_FALSE 视为 Ok，这里保留原始 HRESULT 以区分图标隐藏时的 S_FALSE
+    fn Shell_NotifyIconGetRect(
+        identifier: *const NOTIFYICONIDENTIFIER,
+        icon_location: *mut RECT,
+    ) -> HRESULT;
+}
+
+use crate::core::app_identity;
+use crate::core::model::BoardDisplayState;
+use crate::core::scheduler::SnapshotStore;
+use crate::core::updater::{UpdateManager, UpdatePhase};
+use crate::platform::UiRuntimeState;
+use crate::platform::windows::{autostart, desk};
+
+const TRAY_UID: u32 = 1;
+const TIMER_SINGLE_CLICK: usize = 1;
+const SINGLE_CLICK_DELAY_MS: u32 = 240;
+
+const WM_TRAY_CALLBACK: u32 = WM_APP + 10;
+const WM_TRAY_UPDATE_ICON: u32 = WM_APP + 11;
+const WM_TRAY_OPEN_MENU: u32 = WM_APP + 12;
+const WM_TRAY_QUIT: u32 = WM_APP + 13;
+
+const CMD_OPEN_SETTINGS: u32 = 1000;
+const CMD_REFRESH: u32 = 1001;
+const CMD_TOGGLE_DOCK: u32 = 1002;
+const CMD_TOGGLE_PASS: u32 = 1003;
+const CMD_TOGGLE_TASKBAR: u32 = 1004;
+const CMD_TOGGLE_AUTOSTART: u32 = 1005;
+const CMD_OPEN_UPDATE: u32 = 1006;
+const CMD_TOGGLE_OVERLAY: u32 = 1007;
+const CMD_QUIT: u32 = 1099;
+
+struct TrayContext {
+    ui_state: Arc<UiRuntimeState>,
+    store: Arc<SnapshotStore>,
+    update_manager: Arc<UpdateManager>,
+}
+
+static TRAY_CTX: OnceLock<TrayContext> = OnceLock::new();
+static IGNORE_NEXT_LBUTTONUP: AtomicBool = AtomicBool::new(false);
+/// Shell 仅当光标真正位于本托盘图标上时才向回调窗口投递 WM_MOUSEMOVE
+static TRAY_HOVER_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 供观察线程读取托盘图标坐标与触发图标刷新
+#[derive(Clone)]
+pub struct TrayHandle {
+    host_hwnd: Arc<AtomicIsize>,
+}
+
+impl TrayHandle {
+    /// 获取托盘图标在屏幕上的物理矩形；仅接受 S_OK 且有效的矩形。
+    /// 注意 Windows 11 在图标隐藏且溢出浮层未打开时也可能返回 S_OK 但指向 ^ 按钮，
+    /// 调用方仍需结合 `hover_seq` 确认光标确实在本图标上。
+    pub fn icon_rect(&self) -> Option<RECT> {
+        let raw = self.host_hwnd.load(Ordering::Acquire);
+        if raw == 0 {
+            return None;
+        }
+        let ident = NOTIFYICONIDENTIFIER {
+            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: HWND(raw as *mut c_void),
+            uID: TRAY_UID,
+            ..Default::default()
+        };
+        let mut rect = RECT::default();
+        let hr = unsafe { Shell_NotifyIconGetRect(&ident, &mut rect) };
+        accept_icon_rect(hr, rect)
+    }
+
+    /// Shell 投递到本托盘图标的悬停鼠标移动事件累计序号
+    pub fn hover_seq(&self) -> u64 {
+        TRAY_HOVER_SEQ.load(Ordering::Acquire)
+    }
+
+    /// 通知托盘线程按最新额度重绘图标
+    pub fn request_icon_refresh(&self, peak_percent: u8) {
+        let raw = self.host_hwnd.load(Ordering::Acquire);
+        if raw == 0 {
+            return;
+        }
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw as *mut c_void)),
+                WM_TRAY_UPDATE_ICON,
+                WPARAM(peak_percent as usize),
+                LPARAM(0),
+            );
+        }
+    }
+
+    /// 供任务栏状态条右键复用托盘菜单
+    pub fn request_open_menu(&self) {
+        let raw = self.host_hwnd.load(Ordering::Acquire);
+        if raw == 0 {
+            return;
+        }
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw as *mut c_void)),
+                WM_TRAY_OPEN_MENU,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+
+    /// 优雅关闭托盘消息循环并移除托盘图标
+    pub fn request_quit(&self) {
+        let raw = self.host_hwnd.load(Ordering::Acquire);
+        if raw == 0 {
+            return;
+        }
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw as *mut c_void)),
+                WM_TRAY_QUIT,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+/// 启动独立 Win32 系统托盘消息线程
+pub fn start_tray_thread(
+    ui_state: Arc<UiRuntimeState>,
+    store: Arc<SnapshotStore>,
+    update_manager: Arc<UpdateManager>,
+) -> TrayHandle {
+    let _ = TRAY_CTX.set(TrayContext {
+        ui_state,
+        store,
+        update_manager,
+    });
+    let host_hwnd = Arc::new(AtomicIsize::new(0));
+    let host_hwnd_bg = Arc::clone(&host_hwnd);
+
+    std::thread::Builder::new()
+        .name("peek-panel-tray".to_string())
+        .spawn(move || unsafe {
+            run_tray_loop(host_hwnd_bg);
+        })
+        .ok();
+
+    TrayHandle { host_hwnd }
+}
+
+unsafe fn run_tray_loop(host_hwnd_slot: Arc<AtomicIsize>) {
+    let Ok(hinstance) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let (class_name, window_title) = if app_identity::IS_DEV {
+        (w!("PeekPanelDevTrayHost"), w!("PeekPanelDevTray"))
+    } else {
+        (w!("PeekPanelTrayHost"), w!("PeekPanelTray"))
+    };
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(tray_wnd_proc),
+        hInstance: hinstance.into(),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = RegisterClassExW(&wc);
+    }
+
+    let Ok(hwnd) = (unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class_name,
+            window_title,
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+    }) else {
+        return;
+    };
+
+    host_hwnd_slot.store(hwnd.0 as isize, Ordering::Release);
+
+    let sm_w = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    let sm_h = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
+    if let Some(icon) = desk::load_embedded_app_icon(sm_w, sm_h) {
+        let nid = build_nid(hwnd, icon, app_identity::APP_NAME);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+    }
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            let _ = DispatchMessageW(&msg);
+        }
+    }
+
+    let nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_UID,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+unsafe extern "system" fn tray_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TRAY_CALLBACK => {
+            let event = (lparam.0 & 0xFFFF) as u32;
+            match event {
+                WM_MOUSEMOVE => {
+                    TRAY_HOVER_SEQ.fetch_add(1, Ordering::AcqRel);
+                }
+                WM_LBUTTONUP => {
+                    // 双击后会紧跟第二次 WM_LBUTTONUP，直接忽略避免误触发单击
+                    if !IGNORE_NEXT_LBUTTONUP.swap(false, Ordering::AcqRel) {
+                        unsafe {
+                            let _ = SetTimer(
+                                Some(hwnd),
+                                TIMER_SINGLE_CLICK,
+                                SINGLE_CLICK_DELAY_MS,
+                                None,
+                            );
+                        }
+                    }
+                }
+                WM_LBUTTONDBLCLK => {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_SINGLE_CLICK);
+                    }
+                    IGNORE_NEXT_LBUTTONUP.store(true, Ordering::Release);
+                    if let Some(ctx) = TRAY_CTX.get() {
+                        ctx.ui_state.request_open_settings();
+                    }
+                }
+                WM_RBUTTONUP => {
+                    show_context_menu(hwnd);
+                }
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_SINGLE_CLICK {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_SINGLE_CLICK);
+                }
+                if let Some(ctx) = TRAY_CTX.get()
+                    && ctx.ui_state.is_overlay_enabled()
+                {
+                    // 单击左键切换展板展开/紧凑态
+                    let next = match ctx.ui_state.display_state() {
+                        BoardDisplayState::Expanded => BoardDisplayState::Compact,
+                        _ => BoardDisplayState::Expanded,
+                    };
+                    ctx.ui_state.set_display_state(next);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_TRAY_UPDATE_ICON => {
+            let pct = (wparam.0.min(100)) as u8;
+            let tip = format!("{} ({pct}%)", app_identity::APP_NAME);
+            let nid = build_tip_nid(hwnd, &tip);
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
+            return LRESULT(0);
+        }
+        WM_TRAY_OPEN_MENU => {
+            show_context_menu(hwnd);
+            return LRESULT(0);
+        }
+        WM_TRAY_QUIT => {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn show_context_menu(hwnd: HWND) {
+    let Some(ctx) = TRAY_CTX.get() else {
+        return;
+    };
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        let open_settings_label: Vec<u16> = app_identity::TRAY_OPEN_SETTINGS_LABEL
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_SETTINGS as usize,
+            PCWSTR(open_settings_label.as_ptr()),
+        );
+        let _ = SetMenuDefaultItem(menu, CMD_OPEN_SETTINGS, 0);
+
+        let update_status = ctx.update_manager.status();
+        if matches!(update_status.phase, UpdatePhase::Available | UpdatePhase::Ready)
+            && let Some(latest) = update_status
+                .latest_version
+                .as_deref()
+                .or(update_status.release_tag.as_deref())
+        {
+            let label = if latest.starts_with('v') {
+                format!("发现新版本 {latest}")
+            } else {
+                format!("发现新版本 v{latest}")
+            };
+            let label_wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_OPEN_UPDATE as usize,
+                PCWSTR(label_wide.as_ptr()),
+            );
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
+        let _ = AppendMenuW(menu, MF_STRING, CMD_REFRESH as usize, w!("立即刷新额度"));
+        let dock_label = if ctx.ui_state.is_dock_enabled() {
+            w!("靠边自动隐藏 ✓")
+        } else {
+            w!("靠边自动隐藏")
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_DOCK as usize, dock_label);
+
+        let pass_label = if ctx.ui_state.is_click_through() {
+            w!("临时关闭点击穿透")
+        } else {
+            w!("开启点击穿透")
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_PASS as usize, pass_label);
+
+        let overlay_label = if ctx.ui_state.is_overlay_enabled() {
+            w!("隐藏桌面展板")
+        } else {
+            w!("显示桌面展板")
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_OVERLAY as usize, overlay_label);
+
+        let tb_label = if ctx.ui_state.is_taskbar_enabled() {
+            w!("隐藏任务栏状态条")
+        } else {
+            w!("显示任务栏状态条")
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_TASKBAR as usize, tb_label);
+
+        let auto_available = crate::platform::is_autostart_available();
+        let auto_label = if auto_available && autostart::is_autostart_enabled() {
+            w!("开机自启 ✓")
+        } else {
+            w!("开机自启")
+        };
+        let auto_flags = if auto_available {
+            MF_STRING
+        } else {
+            MF_STRING | MF_GRAYED
+        };
+        let _ = AppendMenuW(menu, auto_flags, CMD_TOGGLE_AUTOSTART as usize, auto_label);
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let quit_label: Vec<u16> = app_identity::TRAY_QUIT_LABEL
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_QUIT as usize,
+            PCWSTR(quit_label.as_ptr()),
+        );
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(
+            menu,
+            (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD).0,
+            pt.x,
+            pt.y,
+            hwnd,
+            None,
+        )
+        .0 as u32;
+        let _ = DestroyMenu(menu);
+
+        match cmd {
+            CMD_OPEN_SETTINGS => ctx.ui_state.request_open_settings(),
+            CMD_OPEN_UPDATE => ctx.ui_state.request_open_settings_about(),
+            CMD_REFRESH => {
+                ctx.store.trigger_reload();
+                ctx.store.trigger_refresh();
+            }
+            CMD_TOGGLE_DOCK => {
+                let next = !ctx.ui_state.is_dock_enabled();
+                ctx.ui_state.set_dock_enabled(next);
+            }
+            CMD_TOGGLE_PASS => {
+                let next = !ctx.ui_state.is_click_through();
+                ctx.ui_state.set_click_through(next);
+            }
+            CMD_TOGGLE_OVERLAY => {
+                let next = !ctx.ui_state.is_overlay_enabled();
+                ctx.ui_state.set_overlay_enabled(next);
+            }
+            CMD_TOGGLE_TASKBAR => {
+                let next = !ctx.ui_state.is_taskbar_enabled();
+                ctx.ui_state.set_taskbar_enabled(next);
+            }
+            CMD_TOGGLE_AUTOSTART => {
+                if crate::platform::is_autostart_available() {
+                    let next = !autostart::is_autostart_enabled();
+                    autostart::set_autostart_enabled(next);
+                }
+            }
+            CMD_QUIT => ctx.ui_state.request_quit(),
+            _ => {}
+        }
+    }
+}
+
+/// 仅将 S_OK 且宽高有效的矩形视为可用图标矩形；S_FALSE（Windows 10 隐藏）
+/// 与错误状态一律丢弃，避免把返回的 ^ 按钮区域当作本图标命中区域。
+fn accept_icon_rect(hr: HRESULT, rect: RECT) -> Option<RECT> {
+    if hr == S_OK && rect.right > rect.left && rect.bottom > rect.top {
+        Some(rect)
+    } else {
+        None
+    }
+}
+
+fn build_nid(hwnd: HWND, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_UID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_TRAY_CALLBACK,
+        hIcon: icon,
+        ..Default::default()
+    };
+    for (dst, ch) in nid.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {
+        *dst = ch;
+    }
+    nid
+}
+
+fn build_tip_nid(hwnd: HWND, tip: &str) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_UID,
+        uFlags: NIF_TIP,
+        ..Default::default()
+    };
+    for (dst, ch) in nid.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {
+        *dst = ch;
+    }
+    nid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{E_FAIL, S_FALSE};
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn accept_icon_rect_requires_s_ok_and_non_empty_rect() {
+        let valid = rect(1823, 1392, 1855, 1440);
+        assert_eq!(accept_icon_rect(S_OK, valid), Some(valid));
+        assert_eq!(accept_icon_rect(S_FALSE, valid), None);
+        assert_eq!(accept_icon_rect(E_FAIL, valid), None);
+        assert_eq!(accept_icon_rect(S_OK, rect(10, 10, 10, 20)), None);
+        assert_eq!(accept_icon_rect(S_OK, rect(10, 10, 20, 10)), None);
+    }
+}
