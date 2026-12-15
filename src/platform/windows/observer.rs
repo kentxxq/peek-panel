@@ -7,7 +7,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
-use crate::core::config::{DefaultViewMode, DragModifier};
+use crate::core::config::DragModifier;
 use crate::core::model::{BoardDisplayState, DockEdge};
 use crate::core::scheduler::SnapshotStore;
 use crate::platform::{self, UiRuntimeState};
@@ -232,11 +232,10 @@ fn run_observer_loop(
         let dock_just_enabled = overlay_enabled && !prev_dock_enabled && dock_enabled;
         prev_dock_enabled = dock_enabled;
 
-        // 5. 主展板几何、穿透与三态 Hover/贴边逻辑（关闭桌面展板时整体跳过）
+        // 5. 主展板几何、穿透与两态贴边滑出/收回逻辑（关闭桌面展板时整体跳过）
         if overlay_enabled {
             let mut cur_edge = ui_state.dock_edge();
             let mut cur_display = ui_state.display_state();
-            let default_mode = ui_state.default_mode();
             let board_layout_sig = platform::board_layout_signature(
                 &snaps,
                 cfg.overlay.show_header,
@@ -316,34 +315,8 @@ fn run_observer_loop(
 
                         if cur_edge != DockEdge::None
                             && cur_display == BoardDisplayState::DockedEdge
-                        {
-                            if enter.elapsed()
-                                >= Duration::from_millis(cfg.dock.clamped_show_delay_ms())
-                            {
-                                let target_state = if default_mode == DefaultViewMode::Expanded
-                                    || cfg.hover.expand_on_hover
-                                {
-                                    BoardDisplayState::Expanded
-                                } else {
-                                    BoardDisplayState::Compact
-                                };
-                                let next = dock::compute_board_geometry(
-                                    board,
-                                    &cfg,
-                                    cur_edge,
-                                    target_state,
-                                    Some(&snaps),
-                                    measured,
-                                    None,
-                                );
-                                ui_state.set_display_and_layout(target_state, next.layout);
-                            }
-                        } else if cur_edge == DockEdge::None
-                            && default_mode == DefaultViewMode::Compact
-                            && cfg.hover.expand_on_hover
-                            && cur_display == BoardDisplayState::Compact
                             && enter.elapsed()
-                                >= Duration::from_millis(cfg.hover.clamped_enter_delay_ms())
+                                >= Duration::from_millis(cfg.dock.clamped_show_delay_ms())
                         {
                             let next = dock::compute_board_geometry(
                                 board,
@@ -354,8 +327,7 @@ fn run_observer_loop(
                                 measured,
                                 None,
                             );
-                            ui_state
-                                .set_display_and_layout(BoardDisplayState::Expanded, next.layout);
+                            ui_state.set_display_and_layout(BoardDisplayState::Expanded, next.layout);
                         }
                     } else {
                         board_enter_since = None;
@@ -363,41 +335,20 @@ fn run_observer_loop(
                             let leave = *board_leave_since.get_or_insert_with(Instant::now);
                             if cur_edge != DockEdge::None
                                 && cur_display != BoardDisplayState::DockedEdge
-                            {
-                                if leave.elapsed()
-                                    >= Duration::from_millis(cfg.dock.clamped_hide_delay_ms())
-                                {
-                                    let next = dock::compute_board_geometry(
-                                        board,
-                                        &cfg,
-                                        cur_edge,
-                                        BoardDisplayState::DockedEdge,
-                                        Some(&snaps),
-                                        measured,
-                                        None,
-                                    );
-                                    ui_state.set_display_and_layout(
-                                        BoardDisplayState::DockedEdge,
-                                        next.layout,
-                                    );
-                                }
-                            } else if cur_edge == DockEdge::None
-                                && default_mode == DefaultViewMode::Compact
-                                && cur_display == BoardDisplayState::Expanded
                                 && leave.elapsed()
-                                    >= Duration::from_millis(cfg.hover.clamped_leave_delay_ms())
+                                    >= Duration::from_millis(cfg.dock.clamped_hide_delay_ms())
                             {
                                 let next = dock::compute_board_geometry(
                                     board,
                                     &cfg,
                                     cur_edge,
-                                    BoardDisplayState::Compact,
+                                    BoardDisplayState::DockedEdge,
                                     Some(&snaps),
                                     measured,
                                     None,
                                 );
                                 ui_state.set_display_and_layout(
-                                    BoardDisplayState::Compact,
+                                    BoardDisplayState::DockedEdge,
                                     next.layout,
                                 );
                             }

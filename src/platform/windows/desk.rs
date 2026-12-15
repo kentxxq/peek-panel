@@ -356,21 +356,12 @@ unsafe extern "system" fn board_subclass_proc(
                     let _ = SetCapture(hwnd);
                 }
 
-                // 拖动时确保处于完整可见尺寸而非 6px 边条（尊重默认视图模式）
+                // 拖动时确保处于完整可见的展开态而非 6px 边条
                 let mut layout = state.board_layout();
                 if state.display_state() == BoardDisplayState::DockedEdge {
-                    let fallback = state.default_display_state();
-                    match fallback {
-                        BoardDisplayState::Expanded => {
-                            layout.target_width = layout.expanded_width;
-                            layout.target_height = layout.expanded_height;
-                        }
-                        BoardDisplayState::Compact | BoardDisplayState::DockedEdge => {
-                            layout.target_width = layout.compact_width;
-                            layout.target_height = layout.compact_height;
-                        }
-                    }
-                    state.set_display_and_layout(fallback, layout);
+                    layout.target_width = layout.expanded_width;
+                    layout.target_height = layout.expanded_height;
+                    state.set_display_and_layout(BoardDisplayState::Expanded, layout);
                 }
                 let scale = dock::dpi_scale(hwnd);
                 let panel = dock::visible_panel_offset_px(rect, layout, scale);
@@ -469,7 +460,7 @@ fn finish_drag(hwnd: HWND, panel_offset: Option<dock::PanelOffsetPx>) {
     let next_state = if snapped != DockEdge::None {
         BoardDisplayState::DockedEdge
     } else {
-        state.default_display_state()
+        BoardDisplayState::Expanded
     };
 
     let geom = dock::compute_board_geometry(

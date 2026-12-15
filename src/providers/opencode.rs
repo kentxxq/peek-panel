@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
+use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
 
 const DEFAULT_ORIGIN: &str = "https://opencode.ai";
@@ -174,7 +174,7 @@ impl OpenCodeProvider {
             return GoFetchResult::NotSubscribed;
         };
 
-        match parse_go_usage(&self.id, &self.display_name, usage) {
+        match parse_go_usage(&self.id, &self.display_name, &body, usage) {
             Some(snap) => GoFetchResult::Ok(snap),
             None => GoFetchResult::NotSubscribed,
         }
@@ -209,7 +209,7 @@ impl OpenCodeProvider {
             return GoFetchResult::NotSubscribed;
         };
 
-        match parse_go_usage(&self.id, &self.display_name, go) {
+        match parse_go_usage(&self.id, &self.display_name, &body, go) {
             Some(snap) => GoFetchResult::Ok(snap),
             None => GoFetchResult::NotSubscribed,
         }
@@ -257,7 +257,12 @@ impl QuotaProvider for OpenCodeProvider {
 }
 
 /// 解析 OpenCode Go 三个额度窗口（5h 滚动 / 每周 / 每月）
-fn parse_go_usage(id: &str, display_name: &str, go: &Value) -> Option<QuotaSnapshot> {
+fn parse_go_usage(
+    id: &str,
+    display_name: &str,
+    body: &Value,
+    go: &Value,
+) -> Option<QuotaSnapshot> {
     let mut windows = Vec::with_capacity(3);
     let mut any_limited = false;
 
@@ -307,6 +312,18 @@ fn parse_go_usage(id: &str, display_name: &str, go: &Value) -> Option<QuotaSnaps
         .or_else(|| windows.first())
         .cloned();
 
+    // 优先读取官方细分套餐字段，缺省按 Go 套餐展示
+    let plan = ["plan", "plan_type", "tier"]
+        .iter()
+        .find_map(|key| {
+            go.get(*key)
+                .or_else(|| body.get(*key))
+                .or_else(|| body.get("data").and_then(|data| data.get(*key)))
+                .and_then(Value::as_str)
+                .and_then(format_plan_tag)
+        })
+        .or_else(|| Some("Go".to_string()));
+
     QuotaSnapshot {
         provider_id: id.to_string(),
         display_name: display_name.to_string(),
@@ -317,6 +334,7 @@ fn parse_go_usage(id: &str, display_name: &str, go: &Value) -> Option<QuotaSnaps
         },
         primary,
         windows,
+        plan,
         updated_at: chrono::Utc::now().timestamp(),
     }
     .into()
@@ -479,6 +497,7 @@ fn query_local_sqlite(
         status: ProviderStatus::Ok,
         primary: Some(today_win.clone()),
         windows: vec![today_win, week_win],
+        plan: None,
         updated_at: chrono::Utc::now().timestamp(),
     }
 }

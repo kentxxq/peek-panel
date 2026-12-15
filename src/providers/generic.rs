@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
+use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
 
 #[cfg(target_os = "windows")]
@@ -94,6 +94,11 @@ impl CommandProvider {
             .get("subtitle")
             .and_then(Value::as_str)
             .map(|s| s.to_string());
+        let plan = v
+            .get("plan")
+            .or_else(|| v.get("plan_type"))
+            .and_then(Value::as_str)
+            .and_then(format_plan_tag);
 
         let win = QuotaWindow::from_used_percent("main", label, used, reset_at, subtitle);
         QuotaSnapshot {
@@ -102,6 +107,7 @@ impl CommandProvider {
             status: ProviderStatus::Ok,
             primary: Some(win.clone()),
             windows: vec![win],
+            plan,
             updated_at: chrono::Utc::now().timestamp(),
         }
     }
@@ -210,6 +216,7 @@ impl HttpProvider {
             status: ProviderStatus::Ok,
             primary: Some(win.clone()),
             windows: vec![win],
+            plan: None,
             updated_at: chrono::Utc::now().timestamp(),
         }
     }

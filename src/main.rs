@@ -62,8 +62,8 @@ fn main() {
         let cfg = config.clone();
 
         cx.spawn(async move |cx: &mut AsyncApp| {
-            let init_w = cfg.overlay.expanded_width.max(cfg.overlay.compact_width) as f32;
-            let init_h = cfg.overlay.expanded_height.max(cfg.overlay.compact_height) as f32;
+            let init_w = cfg.overlay.expanded_width as f32;
+            let init_h = cfg.overlay.expanded_height as f32;
             let board_bounds = Bounds::new(
                 Point::new(px(cfg.overlay.x as f32), px(cfg.overlay.y as f32)),
                 size(px(init_w), px(init_h)),

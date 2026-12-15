@@ -10,10 +10,10 @@
 
 ### 负责
 
-- 跨线程 UI 状态总线 `UiRuntimeState`：统一维护桌面展板总开关、展板形态、默认视图模式、靠边自动隐藏开关与当前停靠边、点击穿透、整体与背景透明度、标题栏/纯文字/文字配色外观、系统主题缓存、动画效果与响应延迟参数、全局主展示指标模式、任务栏开关与避让策略（避让开关、左界探测模式、水平偏移）、悬停卡片可见性与立即收起请求、数据源专属池过滤开关、实测高度缓存、设置窗唤起与退出请求，并将用户改动同步持久化至 `config.toml`。
+- 跨线程 UI 状态总线 `UiRuntimeState`：统一维护桌面展板总开关、展板形态、靠边自动隐藏开关与当前停靠边、点击穿透、整体与背景透明度、标题栏/纯文字/文字配色外观、系统主题缓存、动画效果与响应延迟参数、全局主展示指标模式、任务栏开关与避让策略（避让开关、左界探测模式、水平偏移）、悬停卡片可见性与立即收起请求、数据源专属池过滤开关、实测高度缓存、设置窗唤起与退出请求，并将用户改动同步持久化至 `config.toml`。
 - 桌面窗口几何与 DPI 缩放计算：多显示器工作区适配、靠边吸附判定、固定透明画布定位与悬停卡片锚点定位。
 - 平台壳层集成：Windows 托盘图标与菜单、Windows 任务栏分层子窗口状态条（含第三方插件碰撞避让与图标区安全边界探测）、Windows 登录自启与系统深浅主题感知；macOS 菜单栏 `NSStatusItem` 与 `NSWindow` 悬浮管理。
-- GPUI 视图渲染：主展板三态与弹簧动画、托盘悬停卡片、五分区设置主窗口及统一视觉主题组件。
+- GPUI 视图渲染：主展板两态与弹簧动画、托盘悬停卡片、五分区设置主窗口及统一视觉主题组件。
 
 ### 不负责
 
@@ -27,16 +27,16 @@
 - **绝不抢占焦点**：主展板与托盘悬停卡片始终以非激活方式显示与移动（Windows 使用 `WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`、`WM_MOUSEACTIVATE -> MA_NOACTIVATE`、`SW_SHOWNOACTIVATE`；macOS 使用浮动窗口层级与透明背景）。
 - **透明区域强制穿透**：在 Windows 固定透明画布模式下，画布中除当前可见面板以外的空白透明区始终保持点击穿透；仅当光标位于可见面板内且处于拖拽解锁、关闭点击穿透或命中标题栏设置按钮热区时接收鼠标输入。
 - **拖拽解锁优先**：按住配置的 `drag_modifier`（`alt` / `ctrl` / `shift` / `ctrl_alt`）或正处于拖拽中时，临时解除点击穿透并高亮展板边框；松开修饰键且未拖拽时恢复穿透状态。
-- **标题栏设置按钮热区豁免**：当 `overlay.show_header == true` 且展板处于非贴边收起态（`Compact` / `Expanded`）时，最右侧设置按钮上报窗口内逻辑热区；光标命中该热区时临时解除点击穿透（Windows 临时移除 `WS_EX_TRANSPARENT`，macOS 临时取消 `ignoresMouseEvents`）并豁免窗口拖拽拦截（Windows `WM_LBUTTONDOWN` 放行给 GPUI，macOS 临时关闭背景拖拽），移出热区即恢复穿透；当关闭标题栏或处于 `DockedEdge` 贴边态时，热区强制清空/失效，绝不误拦截底层窗口点击。
+- **标题栏设置按钮热区豁免**：当 `overlay.show_header == true` 且展板处于非贴边展开态（`Expanded`）时，最右侧设置按钮上报窗口内逻辑热区；光标命中该热区时临时解除点击穿透（Windows 临时移除 `WS_EX_TRANSPARENT`，macOS 临时取消 `ignoresMouseEvents`）并豁免窗口拖拽拦截（Windows `WM_LBUTTONDOWN` 放行给 GPUI，macOS 临时关闭背景拖拽），移出热区即恢复穿透；当关闭标题栏或处于 `DockedEdge` 贴边态时，热区强制清空/失效，绝不误拦截底层窗口点击。
 
 ### 桌面展板总开关规则
 
 - `overlay.enabled`（默认 `true`，缺省字段按 `true` 兼容旧配置）是桌面悬浮展板总开关，可在设置「常规」的「桌面悬浮展板」、设置「展板与贴边」的「显示桌面展板」或托盘右键菜单「隐藏桌面展板 / 显示桌面展板」切换。
 - 关闭后桌面展板立即隐藏：不创建可见启动窗口、不触发悬停/贴边/拖拽、不响应修饰键解锁，并清空标题栏设置按钮热区与 `drag_unlocked`；关闭状态持久化到 `config.toml`，重启后保持隐藏。任务栏状态条、托盘图标、悬停详情卡片与设置窗口继续独立工作。
-- 关闭期间托盘图标或任务栏状态条左键单击不再切换隐藏展板的形态；双击打开设置、右键菜单与悬停卡片保持正常；悬停卡片右上角设置按钮打开/激活设置窗口时同时请求立即收起卡片。
+- 关闭期间托盘图标或任务栏状态条左键单击不切换展板形态；双击打开设置、右键菜单与悬停卡片保持正常；悬停卡片右上角设置按钮打开/激活设置窗口时同时请求立即收起卡片。
 - 重新开启后按原有位置与贴边状态恢复显示且不抢占前台焦点。
 
-### 贴边吸附与三态展示规则
+### 贴边吸附与两态展示规则
 
 - **功能开关与停靠边解耦**：
   - `dock.enabled` 是用户显式控制的「靠边自动隐藏」能力总开关，仅由设置窗口或托盘菜单切换；面板被拖离边缘恢复自由悬浮时，**不得修改 `dock.enabled`**。
@@ -44,16 +44,17 @@
   - 设置界面仅保留「靠边自动隐藏」开关，不提供独立的「贴边方向」手动选择项；托盘右键菜单与该总开关语义保持一致。
 - **可吸附边缘与触发规则**：
   - 仅支持工作区左（`Left`）、右（`Right`）、顶（`Top`）三边吸附，底部预留给系统任务栏/Dock。
-  - 当 `dock.enabled == true`：开启瞬间若面板当前已处于左/右/上任意边缘吸附阈值内，则立即吸附隐藏，否则保持原地自由悬浮；用户将面板拖至左/右/上任意一边松手且距对应工作区边缘 `<= snap_threshold_px`（按 DPI 缩放）时，自动吸附到该边并进入 `DockedEdge`；拖回屏幕中间松手则设 `dock.edge = None` 并恢复默认视图模式（`overlay.default_mode`）自由悬浮（总开关维持开启）。
-  - 当 `dock.enabled == false`：禁止拖拽触发吸附；关闭瞬间若面板正处于贴边状态，立即将 `dock.edge` 置为 `None` 并恢复默认视图模式（`overlay.default_mode`）自由悬浮态。
-- **展示三态与默认视图模式**：
-  - `DockedEdge`：贴边收起态，仅在吸附边露出 `peek_strip_px` 细条，颜色映射全部有效数据源的最高已用百分比。
-  - `Compact`：紧凑悬浮态（简洁模式），展示各数据源单行进度条与核心百分比。
-  - `Expanded`：展开悬浮态（明细模式），展示各数据源全部窗口/模型明细、副标题与重置倒计时。
-  - 通过 `overlay.default_mode`（`compact` / `expanded`，默认 `compact` 兼容旧配置）指定非贴边静息态及贴边滑出时的默认形态：设为 `expanded` 时，启动、取消贴边或拖离边缘松手后直接进入明细态，自由悬浮移出不再自动缩回 `Compact`（且通过托盘/任务栏单击临时切至简洁态后，鼠标划过不会误触弹回）；贴边态移入滑出时，若默认模式为明细或启用了 `expand_on_hover`，均滑出为 `Expanded`。
+  - 当 `dock.enabled == true`：开启瞬间若面板当前已处于左/右/上任意边缘吸附阈值内，则立即吸附隐藏，否则保持原地自由悬浮；用户将面板拖至左/右/上任意一边松手且距对应工作区边缘 `<= snap_threshold_px`（按 DPI 缩放）时，自动吸附到该边并进入 `DockedEdge`；拖回屏幕中间松手则设 `dock.edge = None` 并落定 `Expanded` 自由悬浮（总开关维持开启）。
+  - 当 `dock.enabled == false`：禁止拖拽触发吸附；关闭瞬间若面板正处于贴边状态，立即将 `dock.edge` 置为 `None` 并恢复 `Expanded` 自由悬浮态。
+- **展示两态规则**：
+  - `DockedEdge` 与 `Expanded` 为仅有的两种展示形态，不再提供紧凑态；非贴边状态统一固定为 `Expanded`。配置 `OverlayConfig` 已移除 `default_mode` / `compact_width` / `compact_height`，`HoverConfig` 仅保留 `animation_style`，旧版 `config.toml` 残留字段由 serde 忽略以保持无损升级。
+  - `DockedEdge`：贴边收起态，仅在吸附边露出 `peek_strip_px` 细条，颜色映射全部有效数据源的最高已用百分比；左/右贴边尺寸为 `(peek_strip_px, expanded_h)`，顶贴边尺寸为 `(expanded_width, peek_strip_px)`，动效为单轴平滑滑出/收回。拖拽开始或关闭靠边自动隐藏时立即切回 `Expanded`。
+  - `Expanded`：自由悬浮与贴边滑出的唯一明细形态，统一使用 `expanded_width` / `expanded_height` 与展开态定宽内容，展示各数据源全部窗口/模型明细、副标题与重置倒计时。
+  - 主展板仅保留贴边态 `DockedEdge <-> Expanded` 的滑出与收回；自由悬浮态不再响应悬停切态，始终维持 `Expanded`。
+  - 托盘图标与任务栏状态条左键单击仅在桌面展板开启且 `dock_edge() != DockEdge::None` 时在 `DockedEdge <-> Expanded` 间切换；自由悬浮态左键单击不再切换展板形态。
 - **动画效果与响应延迟**：
   - 动画效果 `hover.animation_style` 支持三档：`Smooth`（顺滑临界阻尼弹簧）、`Snappy`（高频疾速弹簧）与 `None`（关闭动画，单帧直达目标尺寸并取消渐隐过渡）；设置页「动画效果」仅控制该字段，不修改响应延迟。
-  - 状态流转防抖（贴边滑出/收回 `dock.show_delay_ms` / `dock.hide_delay_ms`、自由悬浮展开/收起 `hover.enter_delay_ms` / `hover.leave_delay_ms`、托盘/任务栏悬停弹窗 `tray.hover_delay_ms` / `tray.hide_delay_ms`）默认均为 `0ms`（可配置范围：触发/弹窗 `0..=2000ms`、收起 `0..=5000ms`）；在「展板与贴边」设置中通过「标准（`90ms` / `260ms` / `120ms`）/ 快速（`40ms` / `150ms` / `50ms`）/ 极速（全 `0ms`）」响应预设一键联动三条延迟或被任一 3 条滑动条调节（触发 `0..=300ms`、收起 `0..=500ms`、托盘弹窗 `0..=300ms`，步长 `10ms`，支持点击轨道与按住拖动实时生效，配置文件手动超出滑块上限时保持真实数值显示；处于拖拽解锁态时不触发自动收起）。响应速度预设与动画效果互相独立且不改配置结构，已有配置按延迟值自动映射到对应预设；延迟值与三档预设均不匹配（例如单独拖动滑动条或手动改配置）时，预设行显示「自定义」选中态，避免出现无选中项的悬空状态。
+  - 状态流转防抖仅使用有效延迟字段：贴边滑出 `dock.show_delay_ms`（设置页「贴边滑出延迟」）、贴边收回与托盘/任务栏悬停卡片隐藏 `dock.hide_delay_ms` + `tray.hide_delay_ms`（「移出收起延迟」）、托盘/任务栏悬停弹窗 `tray.hover_delay_ms`（「托盘弹窗延迟」），默认均为 `0ms`（可配置范围：触发/弹窗 `0..=2000ms`、收起 `0..=5000ms`）；在「展板与贴边」设置中通过「标准（`90ms` / `260ms` / `120ms`）/ 快速（`40ms` / `150ms` / `50ms`）/ 极速（全 `0ms`）」响应预设一键联动三条延迟或被任一 3 条滑动条调节（触发 `0..=300ms`、收起 `0..=500ms`、托盘弹窗 `0..=300ms`，步长 `10ms`，支持点击轨道与按住拖动实时生效，配置文件手动超出滑块上限时保持真实数值显示；处于拖拽解锁态时不触发自动收起）。响应速度预设与动画效果互相独立且不改配置结构，已有配置按延迟值自动映射到对应预设；延迟值与三档预设均不匹配（例如单独拖动滑动条或手动改配置）时，预设行显示「自定义」选中态，避免出现无选中项的悬空状态。
 
 ### 托盘悬停卡片触发规则
 
@@ -80,9 +81,13 @@
   - `DockedEdge` 静止状态色条仅受 `opacity` 控制，不受 `background_opacity` 归零影响；托盘悬停卡片（`TrayCardView`）固定保持常规深色卡片外观，不受主展板透明/纯文字配置影响。
 - **统一顶栏、底部更新时间与主展板外观开关**：
   - 主展板（`BoardView`）与托盘/任务栏悬停卡片（`TrayCardView`）共用同一顶栏结构：左侧 `"Peek Panel"`（`12.0px`，主文字色；DEV 构建下紧随统一 `DEV` 徽标，主展板在拖拽解锁态再紧跟 `"拖动模式"` 提示），右侧横向排布按全局主指标策略计算的 `峰值 N%`（`11.0px`、状态色、不换行）与 `20×20` 设置齿轮图标按钮；两者共用 `ui::theme::peak_from_snapshots` 与 `ui::theme::settings_icon_button`。
-  - 两者底部均右对齐展示最近更新时间 `更新于 HH:MM:SS`（存在有效 `updated_at > 0` 时渲染，`10.0px`，弱化文字色，共用 `ui::theme::updated_at_footer` / `ui::theme::updated_at_footer_with_dev`）。主展板在 `Compact` 与 `Expanded` 态均展示该时间戳，`DockedEdge` 贴边细条不展示；关闭 `show_header` 仅隐藏顶栏与设置按钮热区，底部时间戳仍保留；DEV 构建下关闭 `show_header` 时在同一底部时间戳行内（不新增行高）展示 `DEV` 徽标。托盘悬停卡片设置按钮点击后唤起设置窗口并立即收起卡片。
-  - `overlay.show_header`（默认 `true`）控制是否显示主展板顶部标题栏（仅在非贴边收起态 `Compact` / `Expanded` 渲染；关闭时不渲染、不占高度）。
-  - `overlay.text_only`（默认 `false`）开启纯文字极简模式，紧凑态与展开态均省略进度条与子卡片底框，仅渲染对齐文字与状态色。
+  - 两者底部均右对齐展示最近更新时间 `更新于 HH:MM:SS`（存在有效 `updated_at > 0` 时渲染，`10.0px`，弱化文字色，共用 `ui::theme::updated_at_footer` / `ui::theme::updated_at_footer_with_dev`）。主展板在 `Expanded` 态展示该时间戳，`DockedEdge` 贴边细条不展示；关闭 `show_header` 仅隐藏顶栏与设置按钮热区，底部时间戳仍保留；DEV 构建下关闭 `show_header` 时在同一底部时间戳行内（不新增行高）展示 `DEV` 徽标。托盘悬停卡片设置按钮点击后唤起设置窗口并立即收起卡片。
+  - `overlay.show_header`（默认 `true`）控制是否显示主展板顶部标题栏（仅在非贴边展开态 `Expanded` 渲染；关闭时不渲染、不占高度）。
+  - `overlay.text_only`（默认 `false`）开启纯文字极简模式，展开态省略进度条与子卡片底框，仅渲染对齐文字与状态色。
+- **订阅套餐标签（`ui::theme::plan_tag`）**：
+  - 桌面展板展开态与托盘/任务栏悬停卡片的 `detailed_provider_card`、纯文字展开态的 `detailed_provider_text_block`，以及设置「数据源」页 `render_provider_row`，均在数据源名称右侧紧跟展示可选的 `QuotaSnapshot::plan` 标签（无套餐时不渲染）。
+  - 胶囊标签与 `dev_badge` 尺寸对齐：`px(4.5)`、`py(1.5)`、`rounded(4.0px)`、`text_size(9.5px)`、`FontWeight::MEDIUM`、`line_height(10.0px)`、`whitespace_nowrap()`、`flex_shrink_0()`；采用低侵入中性配色，`TextPalette::DARK` 背景为 `rgba(0x0F172A_14)`，其余（含设置页 `TextPalette::LIGHT`）背景为 `rgba(0x94A3B8_24)`，文字色统一为 `rgb(palette.text_secondary)`。
+  - 名称与标签组合在 `flex().items_center().gap(5.0px).min_w(0.0).overflow_hidden()` 行内，右侧状态徽标保持 `flex_shrink_0()` 不被挤压。
 - **文字配色与系统主题自适应**：
   - `overlay.text_theme` 支持 `auto`（默认）、`light`（浅色字）、`dark`（深色字）。
   - 在 `auto` 模式下遵循防撞色规则：仅当背景接近透明（`background_opacity < 0.35`）时跟随系统应用深浅主题自动切换（浅色系统用深色字、深色系统用浅色字）；当背景仍为较深卡片（`background_opacity >= 0.35`）时保持浅色文字以维持对比度。手动选择 `light` 或 `dark` 时严格按所选渲染。
@@ -91,7 +96,7 @@
   - `60% .. < 85%`：预警（黄）；
   - `>= 85%` 或异常/限流：危急（红）。
   - 深色字色板下状态色同步采用适配浅色桌面的高对比度色阶。
-  - 主展板紧凑行、贴边色条、任务栏状态条、托盘悬浮提示峰值及 macOS 菜单栏摘要统一遵循全局 `primary_metric` 策略（`Highest` / `FiveHour`）选取各数据源代表窗口；切换模式后通过 `UiRuntimeState` 版本递增即时同步全端渲染，无需等待网络重抓。
+  - 贴边色条、任务栏状态条、托盘悬浮提示峰值及 macOS 菜单栏摘要统一遵循全局 `primary_metric` 策略（`Highest` / `FiveHour`）选取各数据源代表窗口；切换模式后通过 `UiRuntimeState` 版本递增即时同步全端渲染，无需等待网络重抓。
 - **结构指纹与实测高度缓存**：托盘卡片通过 `platform::snapshots_layout_signature` 校验数据源结构（数量、窗口行数——数据源状态正常但无可用窗口时按 1 行空态提示计入、状态类型、时间戳有无），主展板通过 `platform::board_layout_signature` 额外纳入外观结构（`show_header`、`text_only`）校验实测高度缓存，避免周期性数值刷新引起高度抖动，并在外观切换后自动失效旧缓存。`BoardView`（仅在非动画且非贴边态）与 `TrayCardView` 均在稳态通过 `on_children_prepainted` 上报实测逻辑高度；无实测值时回退到 `estimate_board_logical_height` / `estimate_tray_card_logical_height` 估算值，并受当前显示器工作区可用高度钳制。高度估算在存在有效 `updated_at > 0` 时统一追加底部时间戳行高度（普通模式 `+24`、纯文字模式 `+20`），主展板与悬停卡片共用同一逻辑，不重复叠加。
 - **全局图标统一（Windows）**：应用唯一图标源位于 `assets/icon.svg` 与多分辨率 `assets/icon.ico`，构建期通过 `build.rs`（`winresource`）以固定资源 ID `1` 嵌入可执行文件，Windows 托盘图标与设置主窗口标题栏/任务栏图标均直接加载该内嵌资源（`LR_SHARED`），保证托盘、设置窗口、可执行文件与快捷方式视觉一致；托盘数据更新仅刷新悬浮提示文本。DEV 构建下 `build.rs` 读取 `assets/icon.ico` 全部 PNG 帧（`16/24/32/48/64/256` 六档），解码为 RGBA8 后在每帧右下角按 `scale = max(min(w, h) / 16, 1)` 绘制 `#F59E0B` 底色 `#111827` 像素字样的 `3×5` `DEV` 角标，重新编码为标准 ICO 写入 `OUT_DIR/icon-dev.ico` 并仍以资源 ID `1` 嵌入；正式版直接嵌入原始 `assets/icon.ico` 保持不变。
 
@@ -105,24 +110,24 @@
 ### 跨平台能力现状边界
 
 - **Windows（完整支持）**：支持固定透明画布主展板、修饰键自定义拖拽与松手贴边吸附、统一内嵌应用图标的系统托盘（动态刷新悬浮提示）与右键菜单、托盘/任务栏双锚点悬停卡片、`Shell_TrayWnd` 任务栏内联状态条（含 Explorer 重启重建与深浅主题适配）、注册表登录自启、单例设置窗口唤起与深色标题栏。
-- **macOS（基础支持）**：支持 `NSStatusItem` 菜单栏摘要文本、菜单栏悬停毛玻璃卡片、桌面悬浮主展板穿透/拖拽与三态切换；当前尚未接入菜单栏右键/设置窗唤起入口、拖拽后自动贴边吸附落盘及登录自启实现。
+- **macOS（基础支持）**：支持 `NSStatusItem` 菜单栏摘要文本、菜单栏悬停毛玻璃卡片、桌面悬浮主展板穿透/拖拽与 `DockedEdge <-> Expanded` 两态切换；当前尚未接入菜单栏右键/设置窗唤起入口、拖拽后自动贴边吸附落盘及登录自启实现。
 
 ## 模块职责
 
 | 模块 | 职责 |
 | --- | --- |
-| `platform::mod` | 定义 `UiRuntimeState`（含 `overlay_enabled` 总开关、`tray_card_hide_requested` 一次性收起请求、`default_mode`、`animation_style`、`primary_metric`、`taskbar_avoid_overlap`、`taskbar_bounds_mode`、`taskbar_offset_x` 与 Antigravity 池开关状态同步）、`BoardLayoutMetrics`、`BoardMeasuredHeights`、结构指纹与逻辑高度估算函数（统一包含底部时间戳高度），以及跨平台自启能力判定 `is_autostart_available()`（仅 Windows 正式版可用）与外部链接入口 |
-| `platform::windows::desk` | 从 GPUI 窗口提取 `HWND`，配置无边框置顶/透明/DWM 外观，按 `overlay_enabled` 初始化主展板可见性，管理动态 `WS_EX_TRANSPARENT` 切换、主展板拖拽与安全取消/松手贴边收敛，并为设置主窗口绑定统一内嵌应用图标 |
-| `platform::windows::dock` | 计算 DPI 缩放、显示器工作区、固定透明画布矩形（`canvas_rect`）、可见面板矩形（`visible_rect`）、三边吸附判定与悬停卡片锚点定位 |
-| `platform::windows::observer` | 统一观察循环：按版本号增量同步快照与配置，按当前主指标策略联动托盘提示/任务栏/UI 刷新，跟踪桌面展板显隐切换（关闭时取消拖拽、隐藏并设置穿透、跳过展板修饰键与悬停逻辑，开启时重算并同步画布后无焦点显示），探测修饰键与光标位置，驱动主展板三态延时流转与独立于展板开关的悬停卡片显隐，并消费卡片立即收起请求；通过 Shell 鼠标回调序号确认托盘图标真实悬停，避免隐藏图标时误命中 `^` 按钮 |
-| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 的额度悬浮提示、通过定时防抖区分单击（仅在桌面展板开启时切展开/紧凑）与双击（打开设置）、提供右键快捷菜单（含「隐藏/显示桌面展板」与按 `IS_DEV` 区分的窗口类名/标题/设置与退出文案，DEV 或无自启能力时置灰禁用自启项），并以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号 |
-| `platform::windows::taskbar` / `taskbar_avoid` | 独立 Win32 线程：在 `Shell_TrayWnd` 内创建分层子窗口（DEV 使用独立类名与标题）、锚定于 `TrayNotifyWnd` 左侧并避让其他任务栏插件与图标区，按全局主指标策略在线程内复用 WIC + Direct2D + DirectWrite 将 `assets/providers/` 官方内嵌图标位图、百分比与细进度条渲染至 32bpp 预乘 DIB 并通过 `UpdateLayeredWindow` 提交，监听 `TaskbarCreated` 应对 Explorer 重启；左键单击切换展板形态受桌面展板开启状态守卫；DEV 版通过 `LayoutQuery::extra_width` 预留左下 `DEV` 徽标槽位并叠加琥珀描边与橙底加粗 `DEV` 徽标，正式版 `extra_width == 0` 行为不变；另按需启动后台低频 UIA 线程缓存图标区右界 |
+| `platform::mod` | 定义 `UiRuntimeState`（含 `overlay_enabled` 总开关、`tray_card_hide_requested` 一次性收起请求、`animation_style`、`primary_metric`、`taskbar_avoid_overlap`、`taskbar_bounds_mode`、`taskbar_offset_x` 与 Antigravity 池开关状态同步）、精简后的 `BoardLayoutMetrics`（仅展开态尺寸）与 `BoardMeasuredHeights`（仅展开态实测高度）、结构指纹与展开态逻辑高度估算函数（统一包含底部时间戳高度），以及跨平台自启能力判定 `is_autostart_available()`（仅 Windows 正式版可用）与外部链接入口 |
+| `platform::windows::desk` | 从 GPUI 窗口提取 `HWND`，配置无边框置顶/透明/DWM 外观，按 `overlay_enabled` 初始化主展板可见性，管理动态 `WS_EX_TRANSPARENT` 切换、主展板拖拽（开始处于 `DockedEdge` 直接切至 `Expanded`，松手未贴边落定 `Expanded`）与安全取消/松手贴边收敛，并为设置主窗口绑定统一内嵌应用图标 |
+| `platform::windows::dock` | 计算 DPI 缩放、显示器工作区、固定透明画布矩形（`canvas_rect`）、可见面板矩形（`visible_rect`）、三边吸附判定与悬停卡片锚点定位；统一以展开态尺寸计算画布与贴边单轴尺寸，并简化自由悬浮靠右/靠底钳制逻辑 |
+| `platform::windows::observer` | 统一观察循环：按版本号增量同步快照与配置，按当前主指标策略联动托盘提示/任务栏/UI 刷新，跟踪桌面展板显隐切换（关闭时取消拖拽、隐藏并设置穿透、跳过展板修饰键与悬停逻辑，开启时重算并同步画布后无焦点显示），探测修饰键与光标位置，仅驱动贴边态 `DockedEdge <-> Expanded` 延时滑出/收回与独立于展板开关的悬停卡片显隐，并消费卡片立即收起请求；通过 Shell 鼠标回调序号确认托盘图标真实悬停，避免隐藏图标时误命中 `^` 按钮 |
+| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 的额度悬浮提示、通过定时防抖区分单击（仅桌面展板开启且 `dock_edge() != DockEdge::None` 时在 `DockedEdge <-> Expanded` 间切换）与双击（打开设置）、提供右键快捷菜单（含「隐藏/显示桌面展板」与按 `IS_DEV` 区分的窗口类名/标题/设置与退出文案，DEV 或无自启能力时置灰禁用自启项），并以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号 |
+| `platform::windows::taskbar` / `taskbar_avoid` | 独立 Win32 线程：在 `Shell_TrayWnd` 内创建分层子窗口（DEV 使用独立类名与标题）、锚定于 `TrayNotifyWnd` 左侧并避让其他任务栏插件与图标区，按全局主指标策略在线程内复用 WIC + Direct2D + DirectWrite 将 `assets/providers/` 官方内嵌图标位图、百分比与细进度条渲染至 32bpp 预乘 DIB 并通过 `UpdateLayeredWindow` 提交，监听 `TaskbarCreated` 应对 Explorer 重启；左键单击仅在桌面展板开启且处于贴边态时在 `DockedEdge <-> Expanded` 间切换；DEV 版通过 `LayoutQuery::extra_width` 预留左下 `DEV` 徽标槽位并叠加琥珀描边与橙底加粗 `DEV` 徽标，正式版 `extra_width == 0` 行为不变；另按需启动后台低频 UIA 线程缓存图标区右界 |
 | `platform::windows::autostart` | 正式版读写 `HKCU\...\Run\PeekPanel` 登录自启注册表项；DEV 构建查询固定返回 `false` 且写入为空操作，绝不触碰正式版注册表项；同步查询 `SystemUsesLightTheme` 任务栏主题与 `AppsUseLightTheme` 应用深浅主题 |
-| `platform::macos` | 通过 `objc2` / `objc2-app-kit` 在 GPUI 主线程协程内按全局主指标策略更新 `NSStatusItem` 文本（DEV 版初始为 `Peek DEV`、摘要带 `DEV · ` 前缀）、检测系统外观主题并维护主展板/菜单栏卡片 `NSWindow` 属性、按钮热区与位置；同步维护桌面展板总开关显隐（隐藏时 `orderOut` 并跳过展板悬停，恢复时同步尺寸位置并 `orderFrontRegardless`）与悬停卡片收起请求 |
-| `ui::theme` | 集中维护深/浅两套文字与状态色板、`dev_badge` 统一 DEV 徽标、进度条、按策略渲染的紧凑行/展开明细卡片组件（含空可用池提示）、纯文字极简行/块组件，以及主展板与悬停卡片共享的齿轮图标常量、峰值计算、设置按钮与底部更新时间组件（支持同一行内附带 DEV 徽标） |
-| `ui::board` | `BoardView` 桌面主展板：事件驱动唤醒、按策略同步峰值色标与紧凑行、统一顶栏（标题、DEV 徽标、拖动模式、峰值、设置按钮）与底部更新时间（关闭标题栏时 DEV 徽标并入时间戳行）、设置按钮热区上报、支持顺滑/疾速临界阻尼弹簧及无动画单帧直达、画布锚边对齐、背景透明/无标题/纯文字渲染与稳态实测高度上报 |
-| `ui::tray_card` | `TrayCardView` 悬停详情卡片：事件驱动唤醒、固定深色明细卡片外观，复用统一顶栏（标题后 DEV 徽标、峰值与设置按钮，点击设置立即请求收起卡片）、全量数据源明细与底部更新时间，并通过 `on_children_prepainted` 上报实测内容高度 |
-| `ui::settings` | `SettingsView` 单例设置主窗口：分为常规（含桌面悬浮展板开关、自动避让开关、DEV/无自启能力下置灰禁用的开机自启开关与全局默认展示指标切换）、展板与贴边（含显示桌面展板开关、默认视图模式、透明外观、标题栏/纯文字、响应速度预设、动画效果与延迟滑动条）、数据源（含 Antigravity 的 `Claude/GPT 池子` 开关）、高级（任务栏边界探测与水平偏移）、关于与更新（当前版本行在 DEV 版附带 DEV 徽标）五个侧栏分区；侧栏品牌区正式版单行、DEV 版紧凑双行，修改后实时写入 `UiRuntimeState` 并按需触发数据源重载或异步更新检查 |
+| `platform::macos` | 通过 `objc2` / `objc2-app-kit` 在 GPUI 主线程协程内按全局主指标策略更新 `NSStatusItem` 文本（DEV 版初始为 `Peek DEV`、摘要带 `DEV · ` 前缀）、检测系统外观主题并维护主展板/菜单栏卡片 `NSWindow` 属性、按钮热区与位置；同步维护桌面展板总开关显隐（隐藏时 `orderOut` 并跳过展板悬停，恢复时同步尺寸位置并 `orderFrontRegardless`）、仅贴边态 `DockedEdge <-> Expanded` 两态切换与悬停卡片收起请求 |
+| `ui::theme` | 集中维护深/浅两套文字与状态色板、`dev_badge` 统一 DEV 徽标、`plan_tag` 订阅套餐标签、进度条、展开明细卡片组件（含空可用池提示与数据源名称右侧套餐标签）、纯文字极简块组件，以及主展板与悬停卡片共享的齿轮图标常量、峰值计算、设置按钮与底部更新时间组件（支持同一行内附带 DEV 徽标） |
+| `ui::board` | `BoardView` 桌面主展板：事件驱动唤醒、按策略同步峰值色标、统一顶栏（标题、DEV 徽标、拖动模式、峰值、设置按钮）与底部更新时间（关闭标题栏时 DEV 徽标并入时间戳行）、设置按钮热区上报、支持顺滑/疾速临界阻尼弹簧及无动画单帧直达、画布锚边对齐、背景透明/无标题/纯文字渲染、非贴边统一展开态明细（定宽使用 `expanded_width`）与稳态实测高度上报 |
+| `ui::tray_card` | `TrayCardView` 悬停详情卡片：事件驱动唤醒、固定深色明细卡片外观，复用统一顶栏（标题后 DEV 徽标、峰值与设置按钮，点击设置立即请求收起卡片）、全量数据源明细（含名称右侧套餐标签）与底部更新时间，并通过 `on_children_prepainted` 上报实测内容高度 |
+| `ui::settings` | `SettingsView` 单例设置主窗口：分为常规（含桌面悬浮展板开关、自动避让开关、DEV/无自启能力下置灰禁用的开机自启开关与全局默认展示指标切换）、展板与贴边（含显示桌面展板开关、透明外观、标题栏/纯文字、响应速度预设、动画效果与贴边滑出/移出收起/托盘弹窗延迟滑动条，不再提供默认视图模式与悬停展开开关）、数据源（含 Antigravity 的 `Claude/GPT 池子` 开关与数据源名称右侧套餐标签）、高级（任务栏边界探测与水平偏移）、关于与更新（当前版本行在 DEV 版附带 DEV 徽标）五个侧栏分区；侧栏品牌区正式版单行、DEV 版紧凑双行，修改后实时写入 `UiRuntimeState` 并按需触发数据源重载或异步更新检查 |
 
 ## 流程
 
@@ -131,16 +136,10 @@
 ```mermaid
 stateDiagram-v2
     [*] --> DockedEdge : 启用贴边且 edge != None
-    [*] --> Compact : 未启用贴边或 edge == None 且默认简洁
-    [*] --> Expanded : 未启用贴边或 edge == None 且默认明细
+    [*] --> Expanded : 未启用贴边或 edge == None
 
-    DockedEdge --> Expanded : 光标移入边条超 show_delay 且允许悬停展开或默认明细
-    DockedEdge --> Compact : 光标移入边条超 show_delay 且关闭悬停展开且默认简洁 / 拖拽开始 / 关闭靠边自动隐藏(默认简洁)
-    DockedEdge --> Expanded : 拖拽开始或关闭靠边自动隐藏(默认明细)
-    Compact --> Expanded : 自由悬浮移入超 enter_delay(默认简洁且允许悬停展开) / 托盘或任务栏单击
-    Expanded --> Compact : 自由悬浮移出超 leave_delay(默认简洁且未解锁) / 托盘或任务栏单击
-    Expanded --> DockedEdge : 贴边态移出超 hide_delay 且未解锁
-    Compact --> DockedEdge : 贴边态移出超 hide_delay 且未解锁 / 开关开启且拖拽松手或开启瞬间命中左或右或上边缘
+    DockedEdge --> Expanded : 光标移入边条超 dock.show_delay / 托盘或任务栏单击 / 拖拽开始 / 关闭靠边自动隐藏
+    Expanded --> DockedEdge : 贴边态移出超 dock.hide_delay 且未解锁 / 托盘或任务栏单击 / 开关开启且拖拽松手或开启瞬间命中左或右或上边缘
 ```
 
 ### 悬停详情卡片触发与高度收敛流程

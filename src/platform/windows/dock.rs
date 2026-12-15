@@ -58,13 +58,9 @@ pub fn max_work_area_logical_height(work: RECT, scale: f32) -> i32 {
     ((work_h_px / safe_scale).floor() as i32 - 16).max(220)
 }
 
-/// 根据当前数据源快照动态估算紧凑态/展开态逻辑高度，避免多源裁切
-pub fn estimate_logical_height(
-    cfg: &AppConfig,
-    state: BoardDisplayState,
-    snapshots: Option<&[QuotaSnapshot]>,
-) -> i32 {
-    platform::estimate_board_logical_height(cfg, state, snapshots)
+/// 根据当前数据源快照动态估算展开态逻辑高度，避免多源裁切
+pub fn estimate_logical_height(cfg: &AppConfig, snapshots: Option<&[QuotaSnapshot]>) -> i32 {
+    platform::estimate_board_logical_height(cfg, snapshots)
 }
 
 /// 获取窗口所在显示器的工作区矩形（物理像素，已扣除任务栏）
@@ -203,35 +199,27 @@ pub fn compute_board_geometry(
     let scale = dpi_scale(hwnd);
     let max_logical_h = max_work_area_logical_height(work, scale);
 
-    let compact_w = cfg.overlay.compact_width.max(120);
-    let min_compact_h = if cfg.overlay.text_only || !cfg.overlay.show_header {
+    let expanded_w = cfg.overlay.expanded_width.max(120);
+    let min_expanded_h = if cfg.overlay.text_only || !cfg.overlay.show_header {
         40
     } else {
         96
     };
-    let compact_h = measured
-        .compact
-        .unwrap_or_else(|| estimate_logical_height(cfg, BoardDisplayState::Compact, snapshots))
-        .clamp(min_compact_h, max_logical_h);
-    let expanded_w = cfg.overlay.expanded_width.max(compact_w);
     let expanded_h = measured
         .expanded
-        .unwrap_or_else(|| estimate_logical_height(cfg, BoardDisplayState::Expanded, snapshots))
-        .clamp(compact_h, max_logical_h);
+        .unwrap_or_else(|| estimate_logical_height(cfg, snapshots))
+        .clamp(min_expanded_h, max_logical_h);
     let strip = cfg.dock.peek_strip_px.max(5);
 
     let canvas_w_px = scale_px(expanded_w, scale);
     let canvas_h_px = scale_px(expanded_h, scale);
-    let compact_w_px = scale_px(compact_w, scale);
-    let compact_h_px = scale_px(compact_h, scale);
 
     let (target_w, target_h) = match state {
         BoardDisplayState::DockedEdge => match edge {
-            DockEdge::Left | DockEdge::Right => (strip, compact_h),
-            DockEdge::Top => (compact_w, strip),
-            DockEdge::None => (compact_w, compact_h),
+            DockEdge::Left | DockEdge::Right => (strip, expanded_h),
+            DockEdge::Top => (expanded_w, strip),
+            DockEdge::None => (expanded_w, expanded_h),
         },
-        BoardDisplayState::Compact => (compact_w, compact_h),
         BoardDisplayState::Expanded => (expanded_w, expanded_h),
     };
 
@@ -254,23 +242,8 @@ pub fn compute_board_geometry(
         DockEdge::None => {
             let align_right = anchor_x + canvas_w_px > work.right;
             let align_bottom = anchor_y + canvas_h_px > work.bottom;
-
-            let left = if align_right {
-                let compact_right = (anchor_x + compact_w_px)
-                    .clamp((work.left + canvas_w_px).min(work.right), work.right);
-                (compact_right - canvas_w_px).max(work.left)
-            } else {
-                anchor_x.clamp(work.left, (work.right - canvas_w_px).max(work.left))
-            };
-
-            let top = if align_bottom {
-                let compact_bottom = (anchor_y + compact_h_px)
-                    .clamp((work.top + canvas_h_px).min(work.bottom), work.bottom);
-                (compact_bottom - canvas_h_px).max(work.top)
-            } else {
-                anchor_y.clamp(work.top, (work.bottom - canvas_h_px).max(work.top))
-            };
-
+            let left = anchor_x.clamp(work.left, (work.right - canvas_w_px).max(work.left));
+            let top = anchor_y.clamp(work.top, (work.bottom - canvas_h_px).max(work.top));
             (left, top, align_right, align_bottom)
         }
     };
@@ -287,8 +260,6 @@ pub fn compute_board_geometry(
         align_bottom,
         target_width: target_w as f32,
         target_height: target_h as f32,
-        compact_width: compact_w as f32,
-        compact_height: compact_h as f32,
         expanded_width: expanded_w as f32,
         expanded_height: expanded_h as f32,
     };

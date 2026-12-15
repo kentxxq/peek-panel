@@ -33,6 +33,11 @@
   - `AuthMissing`：本地凭据缺失或上游返回 401/403 鉴权失败；
   - `RateLimited`：上游触发限流（如 HTTP 429 或明确限流标记），调度器据此触发指数退避；
   - `Error(String)`：网络错误、命令执行失败或响应解析失败等一般异常。
+- **订阅套餐标签**：`QuotaSnapshot::plan` 为可选展示标签（`#[serde(default, skip_serializing_if = "Option::is_none")]` 保持旧配置与扩展快照向后兼容），统一经 `core::model::format_plan_tag` 规范化：去除首尾空白、空串返回 `None`；常见值大小写不敏感映射为 `Plus` / `Pro` / `Ultra` / `Free` / `Team` / `Teams` / `Enterprise` / `Edu` / `Go` / `Go Plus` / `Go Teams`；其余值按 `_`/`-`/空白分词后首字母大写拼接（保留短全大写缩写）并安全截断至最多 16 字符。各内置数据源提取与降级规则：
+  - Codex：从 usage 响应 `plan_type` 提取并规范化；API Key 回退分支为 `None`，且不再将套餐写入 5h 窗口 `subtitle`（该字段仅保留干净的重置倒计时）。
+  - OpenCode：Go 直连与 CLI 路径将外层响应与 `usage`/`go` 节点一并交由解析器，优先读取 `plan` / `plan_type` / `tier` 并规范化（兼容未来官方细分 `Go Plus` / `Go Teams`），缺省默认 `Go`；本地 SQLite 降级分支为 `None`。
+  - Antigravity：仅当 `/command/data/{plan,plan_type,tier,subscription_tier}` 或顶层同名字段存在时按序提取并规范化，不存在时为 `None`，不做猜测。
+  - 通用扩展：`CommandProvider` 完整快照 JSON 自动兼容 `plan`，简版 JSON 兼容可选 `plan` / `plan_type`；`HttpProvider` 固定为 `None`。
 - **时间戳归一化**：外部来源的秒级/毫秒级 Unix 时间戳及 RFC3339 时间字符串统一归一化为 Unix 秒级时间戳。
 - **顺序稳定性**：`SnapshotStore` 独立维护数据源展示顺序列表（按配置文件顺序），快照更新不改变数据源排列顺序；重载数据源列表时保留已有同 `id` 的历史快照，避免短时间闪空。
 
@@ -71,15 +76,15 @@
 | 模块 | 职责 |
 | --- | --- |
 | `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离及全端 DEV 标识的唯一来源 |
-| `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h 识别）、`QuotaSnapshot`（含策略化主指标选取）、`DockEdge`、`BoardDisplayState` 及倒计时文本格式化 |
-| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`/`[tray]`/`[taskbar]`/`[update]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
-| `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值）并托管独立后台 Tokio 轮询与配置重载循环 |
+| `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h 识别）、`QuotaSnapshot`（含策略化主指标选取与可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
+| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`/`[update]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
+| `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询与配置重载循环 |
 | `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，并启动 Release 后台静默检查线程 |
 | `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂与通用时间戳解析 |
-| `providers::codex` | 读取本地 Codex 凭据（默认 `~/.codex/auth.json`）请求 ChatGPT usage 接口，提取并标注 5h/7d/Code Review 窗口；若仅配置 `OPENAI_API_KEY` 则回退展示“API Key 模式”提示 |
-| `providers::agy` | 调用本地 `agy usage --json`（可自定义二进制路径），解析分组模型桶及扁平兼容格式，标注周期时长并按 `show_claude_pool` 过滤 `Claude/GPT` 共享池（全被过滤时输出空窗口集且不污染峰值） |
-| `providers::opencode` | 采用三级降级策略获取 OpenCode 用量（详见下方流程），在 Go 订阅态标注 5h/每周/每月窗口周期，在本地 SQLite 降级态按今日/7日预算换算百分比 |
-| `providers::generic` | 提供零代码扩展能力：`CommandProvider` 解析外部命令 stdout（支持完整 `QuotaSnapshot` JSON 或精简 JSON）；`HttpProvider` 按自定义请求头拉取 JSON 并按点路径提取 `used_percent` 与可选 `reset_at` |
+| `providers::codex` | 读取本地 Codex 凭据（默认 `~/.codex/auth.json`）请求 ChatGPT usage 接口，提取并标注 5h/7d/Code Review 窗口，从 `plan_type` 提取套餐标签；若仅配置 `OPENAI_API_KEY` 则回退展示“API Key 模式”提示（`plan` 为 `None`） |
+| `providers::agy` | 调用本地 `agy usage --json`（可自定义二进制路径），解析分组模型桶及扁平兼容格式，标注周期时长并按 `show_claude_pool` 过滤 `Claude/GPT` 共享池（全被过滤时输出空窗口集且不污染峰值）；按常见路径提取可选套餐标签 |
+| `providers::opencode` | 采用三级降级策略获取 OpenCode 用量（详见下方流程），在 Go 订阅态标注 5h/每周/每月窗口周期并提取或默认 `Go` 套餐标签，在本地 SQLite 降级态按今日/7日预算换算百分比（`plan` 为 `None`） |
+| `providers::generic` | 提供零代码扩展能力：`CommandProvider` 解析外部命令 stdout（支持完整 `QuotaSnapshot` JSON 或简约 JSON，均兼容可选 `plan`）；`HttpProvider` 按自定义请求头拉取 JSON 并按点路径提取 `used_percent` 与可选 `reset_at`（`plan` 为 `None`） |
 
 ## 流程
 

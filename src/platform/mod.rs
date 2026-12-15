@@ -7,8 +7,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 use crate::core::config::{
-    AnimationStyle, AppConfig, DefaultViewMode, DragModifier, OverlayTextTheme, TaskbarBoundsMode,
-    TaskbarConfig,
+    AnimationStyle, AppConfig, DragModifier, OverlayTextTheme, TaskbarBoundsMode, TaskbarConfig,
 };
 use crate::core::model::{
     BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
@@ -20,10 +19,9 @@ pub mod windows;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-/// 主展板各形态下 GPUI 实测的逻辑高度（逻辑像素）
+/// 主展板展开态 GPUI 实测的逻辑高度（逻辑像素）
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BoardMeasuredHeights {
-    pub compact: Option<i32>,
     pub expanded: Option<i32>,
 }
 
@@ -39,7 +37,6 @@ pub struct LogicalRect {
 /// 绑定布局指纹的 GPUI 实测逻辑高度缓存（避免数值刷新引起无意义的高度回退与抖动）
 #[derive(Clone, Copy, Debug, Default)]
 struct MeasuredHeightsCache {
-    compact: Option<(u64, i32)>,
     expanded: Option<(u64, i32)>,
     tray_card: Option<(u64, i32)>,
 }
@@ -85,99 +82,63 @@ pub fn board_layout_signature(
     hasher.finish()
 }
 
-/// 根据当前数据源快照动态估算主展板紧凑态 / 展开态逻辑高度（首帧与未实测时回退）
+/// 根据当前数据源快照动态估算主展板展开态逻辑高度（首帧与未实测时回退）
 pub fn estimate_board_logical_height(
     cfg: &AppConfig,
-    state: BoardDisplayState,
     snapshots: Option<&[QuotaSnapshot]>,
 ) -> i32 {
-    estimate_logical_height_with_options(
+    estimate_expanded_logical_height(
         cfg,
-        state,
         snapshots,
         cfg.overlay.show_header,
         cfg.overlay.text_only,
     )
 }
 
-fn estimate_logical_height_with_options(
+fn estimate_expanded_logical_height(
     cfg: &AppConfig,
-    state: BoardDisplayState,
     snapshots: Option<&[QuotaSnapshot]>,
     show_header: bool,
     text_only: bool,
 ) -> i32 {
     let header_h = if show_header { 24 } else { 0 };
     let Some(list) = snapshots else {
-        return match state {
-            BoardDisplayState::DockedEdge | BoardDisplayState::Compact => {
-                if text_only || !show_header {
-                    (cfg.overlay.compact_height - if show_header { 0 } else { 24 }).max(48)
-                } else {
-                    cfg.overlay.compact_height
-                }
-            }
-            BoardDisplayState::Expanded => cfg.overlay.expanded_height,
-        };
+        return cfg.overlay.expanded_height;
     };
 
     if list.is_empty() {
-        return match state {
-            BoardDisplayState::DockedEdge | BoardDisplayState::Compact => {
-                (20 + header_h + 24).max(48)
-            }
-            BoardDisplayState::Expanded => (24 + header_h + 40).max(80),
-        };
+        return (24 + header_h + 40).max(80);
     }
 
-    let base = match state {
-        BoardDisplayState::DockedEdge | BoardDisplayState::Compact => {
-            if text_only {
-                // 外层边框 2 + 上下 padding 16 + 可选顶栏 + 每行紧凑文字(~18 + gap 6)
-                let h = 18 + header_h + (list.len() as i32) * 24;
-                h.max(40)
+    let base = if text_only {
+        // 纯文字展开态：无子卡片边框/内边距、无进度条
+        let mut h = 18_i32 + header_h;
+        for snap in list {
+            let rows = if snap.windows.is_empty() {
+                i32::from(snap.primary.is_some() || matches!(snap.status, ProviderStatus::Ok))
             } else {
-                // 外层边框 2 + 上下 padding 20 + 可选顶栏 + 每行(内容 ~28 + gap 8)
-                let h = 18 + header_h + (list.len() as i32) * 36;
-                if show_header { h.max(112) } else { h.max(64) }
-            }
+                snap.windows.len() as i32
+            };
+            h += 24 + rows * 20 + 6;
         }
-        BoardDisplayState::Expanded => {
-            if text_only {
-                // 纯文字展开态：无子卡片边框/内边距、无进度条
-                let mut h = 18_i32 + header_h;
-                for snap in list {
-                    let rows = if snap.windows.is_empty() {
-                        i32::from(
-                            snap.primary.is_some() || matches!(snap.status, ProviderStatus::Ok),
-                        )
-                    } else {
-                        snap.windows.len() as i32
-                    };
-                    h += 24 + rows * 20 + 6;
-                }
-                h.max(64)
+        h.max(64)
+    } else {
+        // 外层边框 2 + 上下 padding 20 + 可选顶栏；每张卡片约 38 + 行高 31 * rows + 卡片间距 8
+        let mut h = 16_i32 + header_h;
+        for snap in list {
+            let rows = if snap.windows.is_empty() {
+                i32::from(snap.primary.is_some() || matches!(snap.status, ProviderStatus::Ok))
             } else {
-                // 外层边框 2 + 上下 padding 20 + 可选顶栏；每张卡片约 38 + 行高 31 * rows + 卡片间距 8
-                let mut h = 16_i32 + header_h;
-                for snap in list {
-                    let rows = if snap.windows.is_empty() {
-                        i32::from(
-                            snap.primary.is_some() || matches!(snap.status, ProviderStatus::Ok),
-                        )
-                    } else {
-                        snap.windows.len() as i32
-                    };
-                    h += 38 + rows * 31 + 8;
-                }
-                let min_h = if show_header {
-                    cfg.overlay.expanded_height.min(220)
-                } else {
-                    120
-                };
-                h.max(min_h)
-            }
+                snap.windows.len() as i32
+            };
+            h += 38 + rows * 31 + 8;
         }
+        let min_h = if show_header {
+            cfg.overlay.expanded_height.min(220)
+        } else {
+            120
+        };
+        h.max(min_h)
     };
     // 存在有效更新时间时统一追加底部时间戳行高度（普通模式 +24，纯文字模式 +20）
     let has_timestamp = list.iter().any(|s| s.updated_at > 0);
@@ -193,13 +154,7 @@ pub fn estimate_tray_card_logical_height(
     cfg: &AppConfig,
     snapshots: Option<&[QuotaSnapshot]>,
 ) -> i32 {
-    estimate_logical_height_with_options(
-        cfg,
-        BoardDisplayState::Expanded,
-        snapshots,
-        true,
-        false,
-    )
+    estimate_expanded_logical_height(cfg, snapshots, true, false)
 }
 
 /// 主展板固定透明画布内的对齐方式与目标逻辑尺寸
@@ -212,9 +167,6 @@ pub struct BoardLayoutMetrics {
     /// 当前目标展示态的面板逻辑尺寸
     pub target_width: f32,
     pub target_height: f32,
-    /// 紧凑态逻辑尺寸（用于定宽内容排版，防止动画中反复折行）
-    pub compact_width: f32,
-    pub compact_height: f32,
     /// 展开态逻辑尺寸（用于定宽内容排版，防止动画中反复折行）
     pub expanded_width: f32,
     pub expanded_height: f32,
@@ -222,19 +174,16 @@ pub struct BoardLayoutMetrics {
 
 impl BoardLayoutMetrics {
     pub fn from_config(cfg: &AppConfig, edge: DockEdge, state: BoardDisplayState) -> Self {
-        let compact_w = cfg.overlay.compact_width.max(120) as f32;
-        let compact_h = cfg.overlay.compact_height.max(96) as f32;
-        let expanded_w = cfg.overlay.expanded_width.max(cfg.overlay.compact_width) as f32;
-        let expanded_h = cfg.overlay.expanded_height.max(cfg.overlay.compact_height) as f32;
+        let expanded_w = cfg.overlay.expanded_width.max(120) as f32;
+        let expanded_h = cfg.overlay.expanded_height.max(96) as f32;
         let strip = cfg.dock.peek_strip_px.max(5) as f32;
 
         let (target_width, target_height) = match state {
             BoardDisplayState::DockedEdge => match edge {
-                DockEdge::Left | DockEdge::Right => (strip, compact_h),
-                DockEdge::Top => (compact_w, strip),
-                DockEdge::None => (compact_w, compact_h),
+                DockEdge::Left | DockEdge::Right => (strip, expanded_h),
+                DockEdge::Top => (expanded_w, strip),
+                DockEdge::None => (expanded_w, expanded_h),
             },
-            BoardDisplayState::Compact => (compact_w, compact_h),
             BoardDisplayState::Expanded => (expanded_w, expanded_h),
         };
 
@@ -243,8 +192,6 @@ impl BoardLayoutMetrics {
             align_bottom: false,
             target_width,
             target_height,
-            compact_width: compact_w,
-            compact_height: compact_h,
             expanded_width: expanded_w,
             expanded_height: expanded_h,
         }
@@ -253,7 +200,7 @@ impl BoardLayoutMetrics {
 
 /// 主展板与托盘卡片之间的共享交互状态（跨 Win32 观察线程与 GPUI 渲染线程）
 pub struct UiRuntimeState {
-    /// 展板当前显示形态（边条 / 紧凑 / Hover 展开）
+    /// 展板当前显示形态（边条 / 展开）
     display_state: Mutex<BoardDisplayState>,
     /// 当前是否处于按住修饰键解锁拖拽态
     drag_unlocked: AtomicBool,
@@ -283,8 +230,6 @@ pub struct UiRuntimeState {
     tray_card_hide_requested: AtomicBool,
     /// 任务栏内联状态条开关
     taskbar_enabled: AtomicBool,
-    /// 非贴边默认显示模式（0=Compact, 1=Expanded，无锁读取）
-    default_mode: AtomicU8,
     /// 任务栏状态条是否自动避让其他任务栏插件
     taskbar_avoid_overlap: AtomicBool,
     /// 任务栏应用图标区左边界探测模式（0=Lightweight, 1=Uia）
@@ -326,11 +271,10 @@ impl UiRuntimeState {
             DockEdge::None
         };
         let overlay_enabled = config.overlay.enabled;
-        let default_mode_val = config.overlay.default_mode;
         let initial_display = if initial_edge != DockEdge::None {
             BoardDisplayState::DockedEdge
         } else {
-            default_mode_to_display_state(default_mode_val)
+            BoardDisplayState::Expanded
         };
         let opacity = (config.overlay.opacity.clamp(0.2, 1.0) * 255.0).round() as u8;
         let bg_opacity = (config.overlay.background_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -340,7 +284,6 @@ impl UiRuntimeState {
         let system_light = is_system_light_theme();
         let click_through = config.overlay.click_through;
         let taskbar_enabled = config.taskbar.enabled;
-        let default_mode_raw = default_mode_to_u8(default_mode_val);
         let taskbar_avoid_overlap = config.taskbar.avoid_overlap;
         let taskbar_bounds_mode_raw = taskbar_bounds_mode_to_u8(config.taskbar.bounds_mode);
         let taskbar_offset_x = TaskbarConfig::clamp_offset_x(config.taskbar.offset_x);
@@ -364,7 +307,6 @@ impl UiRuntimeState {
             tray_card_visible: AtomicBool::new(false),
             tray_card_hide_requested: AtomicBool::new(false),
             taskbar_enabled: AtomicBool::new(taskbar_enabled),
-            default_mode: AtomicU8::new(default_mode_raw),
             taskbar_avoid_overlap: AtomicBool::new(taskbar_avoid_overlap),
             taskbar_bounds_mode: AtomicU8::new(taskbar_bounds_mode_raw),
             taskbar_offset_x: AtomicI32::new(taskbar_offset_x),
@@ -429,9 +371,6 @@ impl UiRuntimeState {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         BoardMeasuredHeights {
-            compact: guard
-                .compact
-                .and_then(|(sig, h)| (sig == layout_sig).then_some(h)),
             expanded: guard
                 .expanded
                 .and_then(|(sig, h)| (sig == layout_sig).then_some(h)),
@@ -464,7 +403,6 @@ impl UiRuntimeState {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let slot = match state {
-            BoardDisplayState::Compact => &mut guard.compact,
             BoardDisplayState::Expanded => &mut guard.expanded,
             BoardDisplayState::DockedEdge => return,
         };
@@ -507,7 +445,7 @@ impl UiRuntimeState {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 按已缓存的紧凑/展开尺寸同步更新 board_layout 目标宽高，避免非几何线程切态时出现 1 帧尺寸滞后
+    /// 按已缓存的展开尺寸同步更新 board_layout 目标宽高，避免非几何线程切态时出现 1 帧尺寸滞后
     fn sync_layout_target_size(&self, state: BoardDisplayState) {
         let mut layout = self
             .board_layout
@@ -517,10 +455,6 @@ impl UiRuntimeState {
             BoardDisplayState::Expanded => {
                 layout.target_width = layout.expanded_width;
                 layout.target_height = layout.expanded_height;
-            }
-            BoardDisplayState::Compact => {
-                layout.target_width = layout.compact_width;
-                layout.target_height = layout.compact_height;
             }
             BoardDisplayState::DockedEdge => {}
         }
@@ -880,49 +814,6 @@ impl UiRuntimeState {
         }
     }
 
-    pub fn set_expand_on_hover(&self, enabled: bool) {
-        if let Ok(mut cfg) = self.config.lock()
-            && cfg.hover.expand_on_hover != enabled
-        {
-            cfg.hover.expand_on_hover = enabled;
-            let _ = cfg.save();
-            drop(cfg);
-            self.bump();
-        }
-    }
-
-    pub fn default_mode(&self) -> DefaultViewMode {
-        default_mode_from_u8(self.default_mode.load(Ordering::Acquire))
-    }
-
-    pub fn default_display_state(&self) -> BoardDisplayState {
-        default_mode_to_display_state(self.default_mode())
-    }
-
-    pub fn set_default_mode(&self, mode: DefaultViewMode) {
-        let raw = default_mode_to_u8(mode);
-        if self.default_mode.swap(raw, Ordering::AcqRel) == raw {
-            return;
-        }
-        if let Ok(mut cfg) = self.config.lock() {
-            cfg.overlay.default_mode = mode;
-            let _ = cfg.save();
-        }
-        // 非贴边自由悬浮时实时同步展板形态与布局目标宽高，立即反馈用户设置
-        if self.dock_edge() == DockEdge::None {
-            let next_disp = default_mode_to_display_state(mode);
-            {
-                let mut disp = self
-                    .display_state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                *disp = next_disp;
-            }
-            self.sync_layout_target_size(next_disp);
-        }
-        self.bump();
-    }
-
     pub fn animation_style(&self) -> AnimationStyle {
         animation_style_from_u8(self.animation_style.load(Ordering::Acquire))
     }
@@ -938,30 +829,26 @@ impl UiRuntimeState {
         }
     }
 
-    /// 同步设置主展板悬停触发延迟（同时更新贴边滑出与自由悬停展开）
+    /// 同步设置主展板贴边滑出延迟
     pub fn set_hover_trigger_delay_ms(&self, ms: u64) {
         let clamped = ms.min(2_000);
         if let Ok(mut cfg) = self.config.lock()
-            && (cfg.dock.show_delay_ms != clamped || cfg.hover.enter_delay_ms != clamped)
+            && cfg.dock.show_delay_ms != clamped
         {
             cfg.dock.show_delay_ms = clamped;
-            cfg.hover.enter_delay_ms = clamped;
             let _ = cfg.save();
             drop(cfg);
             self.bump();
         }
     }
 
-    /// 同步设置移出收起延迟（同时更新贴边收回、自由悬停收起与托盘悬停卡片隐藏）
+    /// 同步设置移出收起延迟（同时更新贴边收回与托盘/任务栏悬停卡片隐藏）
     pub fn set_hover_leave_delay_ms(&self, ms: u64) {
         let clamped = ms.min(5_000);
         if let Ok(mut cfg) = self.config.lock()
-            && (cfg.dock.hide_delay_ms != clamped
-                || cfg.hover.leave_delay_ms != clamped
-                || cfg.tray.hide_delay_ms != clamped)
+            && (cfg.dock.hide_delay_ms != clamped || cfg.tray.hide_delay_ms != clamped)
         {
             cfg.dock.hide_delay_ms = clamped;
-            cfg.hover.leave_delay_ms = clamped;
             cfg.tray.hide_delay_ms = clamped;
             let _ = cfg.save();
             drop(cfg);
@@ -983,21 +870,13 @@ impl UiRuntimeState {
     }
 
     /// 一键应用响应速度预设（仅更新响应延迟，不改变动画效果；单次写盘与单次 UI 唤醒，联动托盘隐藏延迟）
-    pub fn apply_speed_preset(
-        &self,
-        trigger_ms: u64,
-        dock_leave_ms: u64,
-        hover_leave_ms: u64,
-        tray_ms: u64,
-    ) {
-        let clamped_hover_leave = hover_leave_ms.min(5_000);
+    pub fn apply_speed_preset(&self, trigger_ms: u64, leave_ms: u64, tray_ms: u64) {
+        let clamped_leave = leave_ms.min(5_000);
         if let Ok(mut cfg) = self.config.lock() {
             cfg.dock.show_delay_ms = trigger_ms.min(2_000);
-            cfg.hover.enter_delay_ms = trigger_ms.min(2_000);
-            cfg.dock.hide_delay_ms = dock_leave_ms.min(5_000);
-            cfg.hover.leave_delay_ms = clamped_hover_leave;
+            cfg.dock.hide_delay_ms = clamped_leave;
             cfg.tray.hover_delay_ms = tray_ms.min(2_000);
-            cfg.tray.hide_delay_ms = clamped_hover_leave;
+            cfg.tray.hide_delay_ms = clamped_leave;
             let _ = cfg.save();
         }
         self.bump();
@@ -1025,7 +904,7 @@ impl UiRuntimeState {
             }
 
             if had_edge {
-                let fallback = self.default_display_state();
+                let fallback = BoardDisplayState::Expanded;
                 {
                     let mut disp = self
                         .display_state
@@ -1138,27 +1017,6 @@ impl UiRuntimeState {
             cfg.overlay.y = y;
             let _ = cfg.save();
         }
-    }
-}
-
-fn default_mode_to_u8(mode: DefaultViewMode) -> u8 {
-    match mode {
-        DefaultViewMode::Compact => 0,
-        DefaultViewMode::Expanded => 1,
-    }
-}
-
-fn default_mode_from_u8(raw: u8) -> DefaultViewMode {
-    match raw {
-        1 => DefaultViewMode::Expanded,
-        _ => DefaultViewMode::Compact,
-    }
-}
-
-fn default_mode_to_display_state(mode: DefaultViewMode) -> BoardDisplayState {
-    match mode {
-        DefaultViewMode::Compact => BoardDisplayState::Compact,
-        DefaultViewMode::Expanded => BoardDisplayState::Expanded,
     }
 }
 
@@ -1349,6 +1207,7 @@ mod tests {
                 None,
                 None,
             )],
+            plan: None,
             updated_at,
         }
     }
@@ -1395,26 +1254,19 @@ mod tests {
         let without_ts = [snapshot(0)];
         let with_ts = [snapshot(1_700_000_000)];
 
-        for state in [BoardDisplayState::Compact, BoardDisplayState::Expanded] {
-            let base = estimate_board_logical_height(&cfg, state, Some(&without_ts));
-            let with_footer = estimate_board_logical_height(&cfg, state, Some(&with_ts));
-            assert_eq!(with_footer - base, 24);
-        }
+        let base = estimate_board_logical_height(&cfg, Some(&without_ts));
+        let with_footer = estimate_board_logical_height(&cfg, Some(&with_ts));
+        assert_eq!(with_footer - base, 24);
 
         let tray_base = estimate_tray_card_logical_height(&cfg, Some(&without_ts));
         let tray_with_footer = estimate_tray_card_logical_height(&cfg, Some(&with_ts));
         assert_eq!(tray_with_footer - tray_base, 24);
-        assert_eq!(
-            tray_with_footer,
-            estimate_board_logical_height(&cfg, BoardDisplayState::Expanded, Some(&with_ts))
-        );
+        assert_eq!(tray_with_footer, with_footer);
 
         let mut text_cfg = cfg.clone();
         text_cfg.overlay.text_only = true;
-        for state in [BoardDisplayState::Compact, BoardDisplayState::Expanded] {
-            let base = estimate_board_logical_height(&text_cfg, state, Some(&without_ts));
-            let with_footer = estimate_board_logical_height(&text_cfg, state, Some(&with_ts));
-            assert_eq!(with_footer - base, 20);
-        }
+        let text_base = estimate_board_logical_height(&text_cfg, Some(&without_ts));
+        let text_with_footer = estimate_board_logical_height(&text_cfg, Some(&with_ts));
+        assert_eq!(text_with_footer - text_base, 20);
     }
 }

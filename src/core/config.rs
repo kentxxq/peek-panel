@@ -43,17 +43,6 @@ fn default_show_header() -> bool {
     true
 }
 
-/// 展板默认显示模式（非贴边静息态 & 贴边滑出目标态）
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DefaultViewMode {
-    /// 简洁紧凑态（仅展示核心进度条）
-    #[default]
-    Compact,
-    /// 明细展开态（展示全部模型/窗口与重置倒计时）
-    Expanded,
-}
-
 /// 窗口悬浮与穿透配置
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OverlayConfig {
@@ -78,16 +67,10 @@ pub struct OverlayConfig {
     pub click_through: bool,
     /// 按住此修饰键时临时解除穿透并允许拖拽
     pub drag_modifier: DragModifier,
-    /// 非贴边默认显示模式（简洁 / 明细）
-    #[serde(default)]
-    pub default_mode: DefaultViewMode,
     /// 上次保存的窗口左上角位置（物理像素）
     pub x: i32,
     pub y: i32,
-    /// 紧凑态逻辑宽度/高度
-    pub compact_width: i32,
-    pub compact_height: i32,
-    /// Hover 展开态逻辑宽度/高度
+    /// 展开态逻辑宽度/高度
     pub expanded_width: i32,
     pub expanded_height: i32,
     /// 全局默认展示指标模式（5h 窗口 / 最高值）
@@ -106,11 +89,8 @@ impl Default for OverlayConfig {
             text_theme: OverlayTextTheme::Auto,
             click_through: true,
             drag_modifier: DragModifier::Alt,
-            default_mode: DefaultViewMode::default(),
             x: 120,
             y: 120,
-            compact_width: 248,
-            compact_height: 152,
             expanded_width: 340,
             expanded_height: 360,
             primary_metric: PrimaryMetricMode::Highest,
@@ -173,38 +153,17 @@ pub enum AnimationStyle {
     None,
 }
 
-/// Hover 展开配置
+/// 展板展开/收起配置
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HoverConfig {
-    /// 是否开启 Hover 展开更多信息
-    pub expand_on_hover: bool,
-    /// 触发 Hover 展开延时（毫秒，默认 0）
-    #[serde(default)]
-    pub enter_delay_ms: u64,
-    /// 离开后收起延时（毫秒，默认 0）
-    #[serde(default)]
-    pub leave_delay_ms: u64,
     /// 展开/收起动画效果
     #[serde(default)]
     pub animation_style: AnimationStyle,
 }
 
-impl HoverConfig {
-    pub fn clamped_enter_delay_ms(&self) -> u64 {
-        self.enter_delay_ms.min(2_000)
-    }
-
-    pub fn clamped_leave_delay_ms(&self) -> u64 {
-        self.leave_delay_ms.min(5_000)
-    }
-}
-
 impl Default for HoverConfig {
     fn default() -> Self {
         Self {
-            expand_on_hover: true,
-            enter_delay_ms: 0,
-            leave_delay_ms: 0,
             animation_style: AnimationStyle::Smooth,
         }
     }
@@ -575,8 +534,6 @@ click_through = true
 drag_modifier = "alt"
 x = 0
 y = 0
-compact_width = 248
-compact_height = 152
 expanded_width = 340
 expanded_height = 360
 "#;
