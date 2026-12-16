@@ -47,6 +47,8 @@ flowchart TB
         Config["config (AppConfig TOML 持久化)"]
         Logging["logging (运行日志落盘)"]
         Scheduler["scheduler (SnapshotStore & Tokio 轮询)"]
+        Market["market (自选行情、交易时段与分时序列)"]
+        Scheduler --> Market
         Updater["updater (UpdateManager 清单/下载/校验/暂存)"]
     end
 
@@ -72,14 +74,14 @@ flowchart TB
 | 子系统 | 职责概要 | 依赖边界 | 详细设计 |
 | --- | --- | --- | --- |
 | `main.rs` | 启动配置加载、`--probe-providers` 诊断模式、创建常驻窗口并交给平台层挂载、维护单例设置窗口监听 | 装配全部子系统，不承载具体业务或绘制逻辑 | 本文档 |
-| `core` | 通过 `core::app_identity` 提供统一应用身份与 DEV/正式版隔离常量，定义标准额度模型、配置结构与持久化、快照存储与后台轮询调度、运行日志落盘、常驻 `UpdateManager` 更新引擎 | 仅 `scheduler` 依赖 `providers` 抽象与工厂；`logging` 仅依赖 `app_identity` 与本机文件系统；`updater` 不依赖 `platform` 与 `ui` | [providers-and-scheduling.md](providers-and-scheduling.md) |
+| `core` | 通过 `core::app_identity` 提供统一应用身份与 DEV/正式版隔离常量，定义独立的额度与行情模型、配置结构与持久化、快照存储与后台轮询调度、运行日志落盘、常驻 `UpdateManager` 更新引擎 | 仅 `scheduler` 依赖 `providers` 抽象与工厂；`logging` 仅依赖 `app_identity` 与本机文件系统；`updater` 不依赖 `platform` 与 `ui` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `providers` | 实现 `QuotaProvider` 接口，将不同上游来源归一化为 `QuotaSnapshot` | 仅依赖 `core::model` 与 `core::config` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `platform` | 维护跨线程交互状态 `UiRuntimeState`、布局尺寸估算/实测缓存，封装 Windows/macOS 原生窗口、托盘、任务栏、自启能力、外部链接/目录打开能力（Windows 在独立短生命周期线程内调用 `ShellExecuteW` 避免重入 GPUI 消息循环），以及更新可写性探测与替换重启助手 | 依赖 `core`；通过 `raw-window-handle` 绑定窗口，不反向依赖 `ui` 视图 | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
 | `ui` | 基于 GPUI 渲染主展板、托盘悬停卡片与设置主窗口（含「关于与更新」状态卡片），驱动弹簧过渡动画 | 依赖 `core` 与 `platform` 跨平台接口，不直接调用 OS 原生 API | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
 
 ## 核心数据流
 
-系统存在两条主要闭环：**额度采集与展示流**（上游 -> UI/壳层）和**用户配置与交互控制流**（UI/壳层 -> 运行时状态与磁盘配置）。
+系统存在两条主要闭环：**额度及行情采集与展示流**（上游 -> UI/壳层）和**用户配置与交互控制流**（UI/壳层 -> 运行时状态与磁盘配置）。
 
 ```mermaid
 flowchart LR
@@ -87,6 +89,9 @@ flowchart LR
     Upstream["上游 API / CLI / SQLite"] -->|并发轮询| Providers["providers::QuotaProvider"]
     Providers -->|标准化 QuotaSnapshot| Store["SnapshotStore (快照 + version)"]
 
+    Scheduler -->|行情配置与独立刷新| Quotes["core::market"]
+    Feed["腾讯 / 新浪"] -->|批量报价与分时| Quotes
+    Quotes -->|独立行情快照| Store
     Store -->|版本变化通知| Observer["platform 观察循环"]
     Observer -->|提示/状态条刷新 + notify_ui| Shell["系统托盘 / 任务栏 / 菜单栏"]
     Observer -->|notify_ui & 布局状态| UiState["UiRuntimeState (状态 + ui_version + Notify)"]
@@ -100,6 +105,8 @@ flowchart LR
     Views -->|数据源变更触发重载/刷新| Store
     Shell -->|手动刷新| Store
 ```
+
+额度与行情共用后台 Tokio 运行时和快照版本通知。行情独立存储，桌面展板和悬停卡片复用行情组件，Windows 任务栏读取同一行情快照。额度峰值、边条色标和 CLI 额度诊断只消费额度快照。
 
 应用内更新为独立闭环：`UpdateManager`（`core`）拉取 `latest.json`、流式下载并校验暂存后写入自身状态快照与 `revision`；Release 构建的后台检查周期会自动检查并在发现新版本时下载暂存，将「更新已就绪」通知载荷入队等待平台壳层消费；`SettingsView` 与 Windows 托盘菜单 / tooltip 读取该快照展示状态与菜单文案，观察线程在 `revision` 变化时刷新托盘提示并投递待发通知；用户点击 Windows 更新就绪系统通知或托盘更新菜单项可直达设置窗「关于与更新」页；用户点击「安装并重启」后，`ui` 通过 `platform` 检查可写性并拉起平台替换助手，随后请求优雅退出，由助手完成备份覆盖、回滚与重启。
 

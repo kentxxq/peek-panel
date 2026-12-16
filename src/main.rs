@@ -55,8 +55,9 @@ fn main() {
         return;
     }
 
-    let store = start_scheduler(config.clone());
     let ui_state = UiRuntimeState::new(config.clone());
+    let market_ui = ui_state.clone();
+    let store = start_scheduler(config.clone(), move |market| market_ui.update_market(market, false));
     let update_manager = Arc::new(UpdateManager::new());
     {
         let background_manager = Arc::clone(&update_manager);

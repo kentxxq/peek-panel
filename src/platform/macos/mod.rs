@@ -191,6 +191,12 @@ pub fn start_macos_host(
 
                 // 主展板贴边滑出 / 收回
                 let over_board = point_in_nsrect(cursor, b_frame, 2.0);
+                if cfg.market.enabled && cfg.market.show_chart && !cfg.overlay.text_only {
+                    state_arc.set_chart_cursor((over_board && cur_display == BoardDisplayState::Expanded).then(|| {
+                        ((cursor.x - b_frame.origin.x).round() as i32,
+                         (b_frame.origin.y + b_frame.size.height - cursor.y).round() as i32)
+                    }));
+                }
                 let board_layout_sig = platform::board_layout_signature(
                     &snaps,
                     cfg.overlay.show_header,

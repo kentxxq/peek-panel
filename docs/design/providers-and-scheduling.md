@@ -48,7 +48,14 @@
 - **持久化位置**：通过 `directories::ProjectDirs("dev", "peek-panel", app_identity::APP_SLUG)` 定位 `config.toml`（正式版 Windows 默认为 `%APPDATA%\peek-panel\peek-panel\config\config.toml`，DEV 构建隔离至 `peek-panel-dev` 目录）；首次启动或文件不可解析时自动生成并写回默认配置。
 - **默认内置数据源**：默认启用 `codex`（180s）、`agy`（180s，默认开启 `show_claude_pool` 以展示 `Claude/GPT` 共享池）与 `opencode`（60s，附带日费用/日 Token 参考预算）；全局展示指标策略 `primary_metric` 默认为 `highest`（可切换为 `five_hour`），所有扩展字段均带默认值注解以保证旧版 `config.toml` 无损升级。
 - **轮询周期约束**：通过 `ProviderConfig::poll_interval_secs()` / 设置界面修改时强制下限为 15 秒（注：当前 `build_providers` 直接透传配置原始值，手改 TOML 时需遵循 `>= 15` 约定）。
-- **热重载范围**：后台调度器既支持外部显式 `trigger_reload()`，也按 5 秒周期检测 `config.toml` 修改时间（`mtime`）；检测到变更后终止旧轮询任务并按新配置重建已启用数据源列表。**注意**：当前磁盘 `mtime` 热重载仅作用于调度器内的 `providers` 列表，内存中的 `UiRuntimeState` 界面参数仍由 UI/托盘操作实时更新并写回磁盘。
+- **热重载范围**：后台调度器响应显式重载及每 5 秒一次的配置文件修改时间检查。只在额度配置改变时重建额度任务。行情通过独立配置通道取消旧任务并同步自选列表，磁盘变更也会更新界面中的行情配置。其余界面参数仍由 UI 或托盘操作生效。热重载遇到不完整配置时保留当前状态。
+
+### 股票行情
+
+- `[market]` 缺省关闭，关闭时停止报价、搜索及分时请求。自选列表按配置顺序存储市场前缀代码、名称和 Windows 任务栏置顶标记。搜索使用腾讯 Smartbox，输入稳定 300 毫秒后查询，保留支持的沪深 A 股、ETF 和美股，按规范代码去重，完整代码在格式校验后可直接通过报价接口验证。
+- 报价按市场交易时段批量获取，默认间隔 10 秒，可选 5、10、15、30、60 秒。请求超时 5 秒，支持 GBK 响应。指定腾讯或新浪时只从指定源获取报价，分时源独立选择。自动模式先查腾讯，缺项由新浪补齐，连续两轮缺项后优先使用新浪 5 分钟。报价时间按交易所本地日期、常规交易时段与分钟精度归一化后再比较：盘前与午休并入相邻交易时点，同日收盘后统一归一到收盘时点，跨源秒级/分钟级精度差异不造成误判；盘中分钟倒退、跨日旧值及缺少可靠时间仍视为缺项，自动模式继续补查，仍无有效报价则保留最近有效价格并标记过期，首次失败显示双横线。
+- 交易时钟按工作日和交易所时区运行，上海 09:30–11:30、13:00–15:00，纽约 09:30–16:00 随夏令时调整。开盘、休市切换、启动、长时间休眠恢复及手动刷新触发同步。交易日由返回数据确认，分时按最新交易日隔离，不拼接不同日期的数据。未维护节假日日历。
+- 开图时启动拉取当日分时，交易中每 60 秒同步，快照只临时更新末端。美股仅使用新浪一分钟 K 线，沪深优先腾讯分钟数据，缺失、单点、日期不符或末端倒退时再查新浪。两者均过滤非交易时段。仅合并最新请求返回的同交易日、末端未倒退的序列，保留本次缺失的历史分钟。禁图时清空序列并停止分时请求。搜索、行情和额度分别受控。
 
 ### 调度与退避规则
 
@@ -91,8 +98,9 @@
 | --- | --- |
 | `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离及全端 DEV 标识的唯一来源 |
 | `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h 识别）、`QuotaSnapshot`（含策略化主指标选取与可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
-| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`/`[update]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
+| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`/`[update]`/`[market]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
 | `core::logging` | 轻量线程安全文件日志：定位并确保日志目录、按本地日期滚动写入带毫秒时区与级别的单行日志、启动/跨天清理 7 天前旧日志，目录不可用或写盘失败时静默降级 |
+| `core::market` | 管理自选行情配置、交易时钟、报价及分时调度，`feed` 负责搜索和行情源协议适配 |
 | `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值、失败时保留同源旧数据与 `updated_at`，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询、轮询日志记录与配置重载循环 |
 | `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，提供就绪通知去重入队与一次性消费接口，并启动 Release 后台每 1 小时自动检查/下载线程 |
 | `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂、通用时间戳解析、错误 `source()` 链展开与 stderr 单行脱敏摘要辅助 |

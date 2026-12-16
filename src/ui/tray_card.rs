@@ -70,7 +70,7 @@ impl TrayCardView {
 }
 
 impl Render for TrayCardView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshots = self.store.list();
         let layout_sig = platform::snapshots_layout_signature(&snapshots);
         let metric_mode = self.ui_state.primary_metric();
@@ -123,7 +123,7 @@ impl Render for TrayCardView {
                                     .text_size(px(11.0))
                                     .text_color(theme::usage_color(peak))
                                     .whitespace_nowrap()
-                                    .child(format!("峰值 {:.0}%", peak)),
+                                    .when(!snapshots.is_empty(), |el| el.child(format!("峰值 {:.0}%", peak))),
                             )
                             .child(settings_btn),
                     ),
@@ -137,6 +137,12 @@ impl Render for TrayCardView {
             ));
         }
 
+        content = content.children(super::market::MarketCard::list(
+            &self.store, &theme::TextPalette::LIGHT, false, 1.,
+            self.ui_state.is_tray_card_visible() && !self.ui_state.is_quit_requested()
+                && self.ui_state.animation_style() != crate::core::config::AnimationStyle::None,
+            super::market::ChartPointer::Tray, window, cx));
+
         if let Some(footer) = theme::updated_at_footer(&snapshots, &theme::TextPalette::LIGHT) {
             content = content.child(footer);
         }
@@ -146,7 +152,7 @@ impl Render for TrayCardView {
             .flex()
             .flex_col()
             .size_full()
-            .overflow_hidden()
+
             .rounded(px(10.0))
             .bg(rgba(theme::BG_PANEL))
             .border_1()
@@ -158,6 +164,7 @@ impl Render for TrayCardView {
                     ui_for_measure.set_measured_tray_card_height(layout_sig, total_h);
                 }
             })
+            .id("tray-scroll").overflow_y_scroll().overflow_x_hidden()
             .child(content)
     }
 }
