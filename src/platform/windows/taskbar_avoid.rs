@@ -78,7 +78,7 @@ enum MoveDir {
     Right,
 }
 
-pub struct LayoutQuery {
+pub struct LayoutQuery<'a> {
     pub shell: HWND,
     pub self_hwnd: HWND,
     pub shell_rect: RECT,
@@ -88,6 +88,8 @@ pub struct LayoutQuery {
     pub tray_left_in_shell: i32,
     pub total_cells: usize,
     pub cell_w: i32,
+    /// 每项独立测宽后的物理宽度；为空时回退到旧版统一 `cell_w`
+    pub item_widths: &'a [i32],
     pub pad_x: i32,
     /// 额外固定宽度（DEV 构建下为紧凑 DEV 徽标宽度，正式版固定为 0）
     pub extra_width: i32,
@@ -150,7 +152,7 @@ impl AvoidancePlanner {
     }
 
     /// 计算最终的避让布局与稳定性输出
-    pub fn plan(&mut self, q: &LayoutQuery) -> StripPlacement {
+    pub fn plan(&mut self, q: &LayoutQuery<'_>) -> StripPlacement {
         let now = Instant::now();
         let shell_raw = q.shell.0 as isize;
         if shell_raw != self.last_shell_hwnd {
@@ -336,18 +338,42 @@ impl AvoidancePlanner {
     }
 }
 
-/// 在给定锚点右边界、左安全边界与合并后的障碍物区间下，计算最佳格数与相对 X 坐标
+fn strip_width_for_count(q: &LayoutQuery<'_>, count: usize) -> Option<i32> {
+    if count == 0 {
+        return None;
+    }
+    let content_w = if !q.item_widths.is_empty() {
+        let widths = q.item_widths.get(..count)?;
+        widths.iter().try_fold(0_i32, |acc, width| acc.checked_add(*width))?
+    } else {
+        (count as i32).checked_mul(q.cell_w)?
+    };
+    content_w.checked_add(q.pad_x * 2 + q.extra_width)
+}
+
+/// 在给定锚点右边界、左安全边界与合并后的障碍物区间下，计算最佳完整项前缀与相对 X 坐标
 fn compute_raw_placement(
-    q: &LayoutQuery,
+    q: &LayoutQuery<'_>,
     base_right: i32,
     safe_left: i32,
     obstacles: &[(i32, i32)],
 ) -> Option<(usize, i32, i32)> {
     let merged = merge_obstacles(obstacles, base_right);
-    let max_strip_w = (q.bar_w / 3).max(q.cell_w + q.pad_x * 2 + q.extra_width);
+    let first_w = if q.item_widths.is_empty() {
+        q.cell_w
+    } else {
+        q.item_widths.first().copied().unwrap_or(q.cell_w)
+    };
+    let max_strip_w = (q.bar_w / 3).max(first_w + q.pad_x * 2 + q.extra_width);
 
     for n in (1..=q.total_cells).rev() {
-        let strip_w = ((n as i32) * q.cell_w + q.pad_x * 2 + q.extra_width).min(max_strip_w);
+        let Some(strip_w) = strip_width_for_count(q, n) else {
+            continue;
+        };
+        // 空间不足时裁掉完整尾项，不挤压或裁切半项
+        if strip_w > max_strip_w {
+            continue;
+        }
         let mut cand_right = base_right;
         let mut cand_left = cand_right - strip_w;
 
@@ -928,7 +954,7 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::{HWND, RECT};
 
-    fn query(extra_width: i32) -> LayoutQuery {
+    fn query(extra_width: i32) -> LayoutQuery<'static> {
         LayoutQuery {
             shell: HWND::default(),
             self_hwnd: HWND::default(),
@@ -939,6 +965,7 @@ mod tests {
             tray_left_in_shell: 1000,
             total_cells: 3,
             cell_w: 42,
+            item_widths: &[],
             pad_x: 6,
             extra_width,
             gap: 8,
@@ -972,16 +999,16 @@ mod tests {
     }
 
     #[test]
-    fn compute_raw_placement_clamps_to_max_width_with_extra_width() {
+    fn compute_raw_placement_clips_whole_items_to_max_width_with_extra_width() {
         let mut q = query(28);
         q.bar_w = 500;
         q.total_cells = 5;
         q.tray_left_in_shell = 480;
         q.cell_w = 80;
-        // max_strip_w = max(500/3=166, 80+12+28=120) = 166
+        // max_strip_w = max(500/3=166, 80+12+28=120) = 166，仅容纳 1 个完整项（120px）
         let (items, x, w) = compute_raw_placement(&q, 480, 0, &[]).unwrap();
-        assert_eq!(items, 5);
-        assert_eq!(w, 166);
-        assert_eq!(x, 480 - 166);
+        assert_eq!(items, 1);
+        assert_eq!(w, 120);
+        assert_eq!(x, 480 - 120);
     }
 }

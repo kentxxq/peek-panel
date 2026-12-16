@@ -118,11 +118,25 @@ impl Quote {
         if self.previous <= 0. { return "--".into() }
         format!("{:+.2}%{}", self.change(self.price), if self.stale { "*" } else { "" })
     }
+    pub fn arrow(&self) -> &'static str {
+        if self.previous <= 0. { return ""; }
+        if self.price > self.previous { "↑" } else if self.price < self.previous { "↓" } else { "→" }
+    }
+    pub fn minimal_percent(&self) -> String {
+        let raw = self.percent();
+        if raw == "--" { return raw; }
+        format!("{}{}", self.arrow(), raw.replace('%', ""))
+    }
     pub fn color(&self, scheme: Colors) -> u32 {
         if self.price == self.previous { 0x9299ab }
         else if (self.price > self.previous) == (scheme == Colors::RedUp) { 0xef5056 }
         else { 0x21b684 }
     }
+}
+
+pub fn format_price(price: f64) -> String {
+    let s = format!("{price:.3}");
+    s.strip_suffix('0').unwrap_or(&s).to_owned()
 }
 
 mod feed;

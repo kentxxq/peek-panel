@@ -219,6 +219,48 @@ pub enum TaskbarBoundsMode {
     Uia,
 }
 
+/// Windows 任务栏 Token 状态条样式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarTokenStyle {
+    /// 紧凑单行
+    CompactSingle,
+    /// 双行（5h/7d 数值）
+    TwoLine,
+    /// 圆角胶囊
+    RoundedCapsule,
+    /// 大数字（小标识大数值）
+    BigDigits,
+    /// 组合双层信号柱（默认）
+    #[default]
+    SignalBars,
+    /// 双进度条
+    ProgressBars,
+    /// 双环（外 5h 内 7d）
+    Rings,
+}
+
+/// Windows 任务栏股票状态条样式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarStockStyle {
+    /// 紧凑单行
+    CompactSingle,
+    /// 双行（名称/涨跌幅）
+    TwoLine,
+    /// 圆角胶囊
+    RoundedCapsule,
+    /// 大数字（小标识大数值）
+    BigDigits,
+    /// 价格行情（默认）
+    #[default]
+    PriceQuote,
+    /// 分时走势
+    IntradayChart,
+    /// 极简涨跌
+    MinimalChange,
+}
+
 /// Windows 任务栏内联状态条配置（参考 Argus Taskbar Monitor）
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskbarConfig {
@@ -234,6 +276,12 @@ pub struct TaskbarConfig {
     /// 手动水平偏移兜底（逻辑像素，负值向左，正值向右）
     #[serde(default)]
     pub offset_x: i32,
+    /// Token 状态条样式（缺省兼容旧配置为组合双层信号柱）
+    #[serde(default)]
+    pub token_style: TaskbarTokenStyle,
+    /// 股票状态条样式（缺省兼容旧配置为价格行情）
+    #[serde(default)]
+    pub stock_style: TaskbarStockStyle,
 }
 
 impl TaskbarConfig {
@@ -251,6 +299,8 @@ impl Default for TaskbarConfig {
             avoid_overlap: true,
             bounds_mode: TaskbarBoundsMode::default(),
             offset_x: 0,
+            token_style: TaskbarTokenStyle::default(),
+            stock_style: TaskbarStockStyle::default(),
         }
     }
 }

@@ -74,7 +74,7 @@ flowchart TB
 | 子系统 | 职责概要 | 依赖边界 | 详细设计 |
 | --- | --- | --- | --- |
 | `main.rs` | 启动配置加载、`--probe-providers` 诊断模式、创建常驻窗口并交给平台层挂载、维护单例设置窗口监听 | 装配全部子系统，不承载具体业务或绘制逻辑 | 本文档 |
-| `core` | 通过 `core::app_identity` 提供统一应用身份与 DEV/正式版隔离常量，定义独立的额度与行情模型、配置结构与持久化、快照存储与后台轮询调度、运行日志落盘、常驻 `UpdateManager` 更新引擎 | 仅 `scheduler` 依赖 `providers` 抽象与工厂；`logging` 仅依赖 `app_identity` 与本机文件系统；`updater` 不依赖 `platform` 与 `ui` | [providers-and-scheduling.md](providers-and-scheduling.md) |
+| `core` | 通过 `core::app_identity` 提供统一应用身份与 DEV/正式版隔离常量，定义独立的额度与行情模型、任务栏样式展示数据、配置结构与持久化、快照存储与后台轮询调度、运行日志落盘、常驻 `UpdateManager` 更新引擎 | 仅 `scheduler` 依赖 `providers` 抽象与工厂；`logging` 仅依赖 `app_identity` 与本机文件系统；`updater` 不依赖 `platform` 与 `ui` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `providers` | 实现 `QuotaProvider` 接口，将不同上游来源归一化为 `QuotaSnapshot` | 仅依赖 `core::model` 与 `core::config` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `platform` | 维护跨线程交互状态 `UiRuntimeState`、布局尺寸估算/实测缓存，封装 Windows/macOS 原生窗口、托盘、任务栏、自启能力、外部链接/目录打开能力（Windows 在独立短生命周期线程内调用 `ShellExecuteW` 避免重入 GPUI 消息循环），以及更新可写性探测与替换重启助手 | 依赖 `core`；通过 `raw-window-handle` 绑定窗口，不反向依赖 `ui` 视图 | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
 | `ui` | 基于 GPUI 渲染主展板、托盘悬停卡片与设置主窗口（含「关于与更新」状态卡片），驱动弹簧过渡动画 | 依赖 `core` 与 `platform` 跨平台接口，不直接调用 OS 原生 API | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |

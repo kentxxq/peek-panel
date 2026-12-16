@@ -55,6 +55,7 @@
 - `[market]` 缺省关闭，关闭时停止报价、搜索及分时请求。自选列表按配置顺序存储市场前缀代码、名称和 Windows 任务栏置顶标记。搜索使用腾讯 Smartbox，输入稳定 300 毫秒后查询，保留支持的沪深 A 股、ETF 和美股，按规范代码去重，完整代码在格式校验后可直接通过报价接口验证。
 - 报价按市场交易时段批量获取，默认间隔 10 秒，可选 5、10、15、30、60 秒。请求超时 5 秒，支持 GBK 响应。指定腾讯或新浪时只从指定源获取报价，分时源独立选择。自动模式先查腾讯，缺项由新浪补齐，连续两轮缺项后优先使用新浪 5 分钟。报价时间按交易所本地日期、常规交易时段与分钟精度归一化后再比较：盘前与午休并入相邻交易时点，同日收盘后统一归一到收盘时点，跨源秒级/分钟级精度差异不造成误判；盘中分钟倒退、跨日旧值及缺少可靠时间仍视为缺项，自动模式继续补查，仍无有效报价则保留最近有效价格并标记过期，首次失败显示双横线。
 - 交易时钟按工作日和交易所时区运行，上海 09:30–11:30、13:00–15:00，纽约 09:30–16:00 随夏令时调整。开盘、休市切换、启动、长时间休眠恢复及手动刷新触发同步。交易日由返回数据确认，分时按最新交易日隔离，不拼接不同日期的数据。未维护节假日日历。
+- 任务栏展示保留涨跌配色方案、两位小数精度、过期 `*` 标记、`--` 无数据与已保留的历史有效行情；极简涨跌以方向箭头配合省略百分号的带符号数值展示，不改变底层行情请求节奏。
 - 开图时启动拉取当日分时，交易中每 60 秒同步，快照只临时更新末端。美股仅使用新浪一分钟 K 线，沪深优先腾讯分钟数据，缺失、单点、日期不符或末端倒退时再查新浪。两者均过滤非交易时段。仅合并最新请求返回的同交易日、末端未倒退的序列，保留本次缺失的历史分钟。禁图时清空序列并停止分时请求。搜索、行情和额度分别受控。
 
 ### 调度与退避规则
@@ -97,8 +98,9 @@
 | 模块 | 职责 |
 | --- | --- |
 | `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离及全端 DEV 标识的唯一来源 |
-| `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h 识别）、`QuotaSnapshot`（含策略化主指标选取与可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
-| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`/`[update]`/`[market]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
+| `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h/每周识别）、`QuotaSnapshot`（含策略化主指标与任务栏单/双指标选取、可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
+| `core::taskbar` | 为 Windows 任务栏状态条与设置样式预览提供共享的 Token/股票展示数据：Token 单指标按 5h → 周 → 最高选取、双指标同时保留 5h 与周并在缺一时简化为单层、均无周期回退最高；股票提供现价、保留精度与过期标记的涨跌幅、极简方向文案及已有分时点位，不发起额外请求 |
+| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`（含 `token_style`、`stock_style` 及缺省兼容默认值）/`[update]`/`[market]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
 | `core::logging` | 轻量线程安全文件日志：定位并确保日志目录、按本地日期滚动写入带毫秒时区与级别的单行日志、启动/跨天清理 7 天前旧日志，目录不可用或写盘失败时静默降级 |
 | `core::market` | 管理自选行情配置、交易时钟、报价及分时调度，`feed` 负责搜索和行情源协议适配 |
 | `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值、失败时保留同源旧数据与 `updated_at`，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询、轮询日志记录与配置重载循环 |

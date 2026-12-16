@@ -8,6 +8,7 @@ use tokio::sync::Notify;
 
 use crate::core::config::{
     AnimationStyle, AppConfig, DragModifier, OverlayTextTheme, TaskbarBoundsMode, TaskbarConfig,
+    TaskbarStockStyle, TaskbarTokenStyle,
 };
 use crate::core::model::{
     BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
@@ -790,6 +791,28 @@ impl UiRuntimeState {
                 cfg.taskbar.offset_x = clamped;
                 let _ = cfg.save();
             }
+            self.bump();
+        }
+    }
+
+    pub fn set_taskbar_token_style(&self, style: TaskbarTokenStyle) {
+        if let Ok(mut cfg) = self.config.lock()
+            && cfg.taskbar.token_style != style
+        {
+            cfg.taskbar.token_style = style;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    pub fn set_taskbar_stock_style(&self, style: TaskbarStockStyle) {
+        if let Ok(mut cfg) = self.config.lock()
+            && cfg.taskbar.stock_style != style
+        {
+            cfg.taskbar.stock_style = style;
+            let _ = cfg.save();
+            drop(cfg);
             self.bump();
         }
     }
