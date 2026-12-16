@@ -277,9 +277,9 @@ fn spawn_settings_window_watcher(
             let hwnd_out = Arc::clone(&settings_hwnd);
             hwnd_out.store(0, Ordering::Release);
 
-            let open_task = cx.open_window(options, move |window, cx| {
+            let open_task = cx.open_window(options, move |_window, cx| {
                 #[cfg(target_os = "windows")]
-                if let Some(h) = platform::windows::attach_settings_window(window) {
+                if let Some(h) = platform::windows::attach_settings_window(_window) {
                     hwnd_out.store(h, Ordering::Release);
                 }
                 cx.new(|cx| SettingsView::new(store_win, ui_win, update_win, open_about, cx))

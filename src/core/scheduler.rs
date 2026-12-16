@@ -118,6 +118,7 @@ impl SnapshotStore {
     }
 
     /// 获取全部有效数据源在指定主指标模式下的最高已用百分比（用于边条色标与托盘图标）
+    #[cfg(target_os = "windows")]
     pub fn peak_used_percent_for(&self, mode: PrimaryMetricMode) -> u8 {
         self.list()
             .into_iter()

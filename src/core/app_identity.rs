@@ -17,6 +17,7 @@ pub const SETTINGS_WINDOW_TITLE: &str = if IS_DEV {
 };
 
 /// 托盘右键菜单「退出」文案
+#[cfg(target_os = "windows")]
 pub const TRAY_QUIT_LABEL: &str = if IS_DEV { "退出 Peek Panel DEV" } else { "退出" };
 
 #[cfg(test)]
@@ -31,6 +32,7 @@ mod tests {
         assert_eq!(APP_NAME, "Peek Panel DEV");
         assert_eq!(APP_SLUG, "peek-panel-dev");
         assert_eq!(SETTINGS_WINDOW_TITLE, "Peek Panel DEV 设置");
+        #[cfg(target_os = "windows")]
         assert_eq!(TRAY_QUIT_LABEL, "退出 Peek Panel DEV");
     }
 }

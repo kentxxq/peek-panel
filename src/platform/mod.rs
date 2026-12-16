@@ -378,6 +378,7 @@ impl UiRuntimeState {
     }
 
     /// 按最近一次记录的快照结构指纹查询主展板实测高度（用于拖拽松手收敛等无 SnapshotStore 场景）
+    #[cfg(target_os = "windows")]
     pub fn current_measured_board_heights(&self) -> BoardMeasuredHeights {
         let sig = self.last_board_layout_sig.load(Ordering::Acquire);
         if sig == 0 {
@@ -477,6 +478,7 @@ impl UiRuntimeState {
     }
 
     /// 原子合并更新显示形态与布局，仅触发一次 UI 唤醒，避免双 bump() 竞态
+    #[cfg(target_os = "windows")]
     pub fn set_display_and_layout(&self, state: BoardDisplayState, layout: BoardLayoutMetrics) {
         let mut changed = false;
         {
@@ -572,6 +574,7 @@ impl UiRuntimeState {
         *self.dock_edge.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_dock_edge(&self, edge: DockEdge) {
         let mut guard = self.dock_edge.lock().unwrap_or_else(|e| e.into_inner());
         if *guard != edge {
@@ -787,6 +790,7 @@ impl UiRuntimeState {
     }
 
     /// 请求打开设置主窗口并直接定位到「关于与更新」
+    #[cfg(target_os = "windows")]
     pub fn request_open_settings_about(&self) {
         self.settings_about_requested.store(true, Ordering::Release);
         self.settings_open_requested.store(true, Ordering::Release);
@@ -1011,6 +1015,7 @@ impl UiRuntimeState {
             .clone()
     }
 
+    #[cfg(target_os = "windows")]
     pub fn save_position(&self, x: i32, y: i32) {
         if let Ok(mut cfg) = self.config.lock() {
             cfg.overlay.x = x;
