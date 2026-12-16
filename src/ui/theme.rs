@@ -276,6 +276,69 @@ fn provider_status_badge(snap: &QuotaSnapshot, palette: &TextPalette) -> Option<
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum QuotaDisplayPeriod {
+    Hour = 0,
+    Week = 1,
+    Month = 2,
+    Unknown = 3,
+}
+
+fn contains_hour_marker(text: &str) -> bool {
+    text.contains("hour")
+        || text.contains("hourly")
+        || text.contains("小时")
+        || text
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0].is_ascii_digit() && pair[1] == b'h')
+}
+
+fn classify_display_period(win: &QuotaWindow) -> QuotaDisplayPeriod {
+    if let Some(minutes) = win.window_minutes
+        && minutes > 0
+    {
+        if minutes < 24 * 60 {
+            return QuotaDisplayPeriod::Hour;
+        }
+        if (6 * 24 * 60..=10 * 24 * 60).contains(&minutes) {
+            return QuotaDisplayPeriod::Week;
+        }
+        if minutes >= 28 * 24 * 60 {
+            return QuotaDisplayPeriod::Month;
+        }
+    }
+    let id = win.id.to_ascii_lowercase();
+    let label = win.label.to_ascii_lowercase();
+    let text = format!("{id} {label}");
+    if contains_hour_marker(&text) {
+        QuotaDisplayPeriod::Hour
+    } else if text.contains("week")
+        || text.contains("7d")
+        || text.contains("7天")
+        || text.contains("每周")
+        || text.contains('周')
+    {
+        QuotaDisplayPeriod::Week
+    } else if text.contains("month")
+        || text.contains("30d")
+        || text.contains("31d")
+        || text.contains("28d")
+        || text.contains('月')
+    {
+        QuotaDisplayPeriod::Month
+    } else {
+        QuotaDisplayPeriod::Unknown
+    }
+}
+
+/// 仅在展示层按周期稳定排序：小时 → 周 → 月 → 未知，同周期保留原顺序
+pub fn ordered_windows_for_display(snap: &QuotaSnapshot) -> Vec<&QuotaWindow> {
+    let mut windows: Vec<&QuotaWindow> = snap.windows.iter().collect();
+    windows.sort_by_key(|win| classify_display_period(win));
+    windows
+}
+
 /// 展开态 / 托盘卡片的单个数据源完整区块
 pub fn detailed_provider_card(
     snap: &QuotaSnapshot,
@@ -340,7 +403,7 @@ pub fn detailed_provider_card(
             );
         }
     } else {
-        for win in &snap.windows {
+        for win in ordered_windows_for_display(snap) {
             card = card.child(window_row(win, palette));
         }
     }
@@ -404,7 +467,7 @@ pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &TextPalette)
             );
         }
     } else {
-        for win in &snap.windows {
+        for win in ordered_windows_for_display(snap) {
             block = block.child(window_text_row(win, palette));
         }
     }

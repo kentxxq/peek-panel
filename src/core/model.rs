@@ -99,6 +99,22 @@ impl QuotaWindow {
             || self.id.eq_ignore_ascii_case("five_hour")
             || self.label.to_ascii_lowercase().contains("5h")
     }
+
+    /// 判断是否为每周窗口（优先依据结构化时长，缺省按标识/标签兜底）
+    pub fn is_weekly(&self) -> bool {
+        if let Some(mins) = self.window_minutes {
+            return mins == 10_080;
+        }
+        let id = self.id.to_ascii_lowercase();
+        let label = self.label.to_ascii_lowercase();
+        id == "7d"
+            || id == "weekly"
+            || id == "week"
+            || label.contains("7d")
+            || label.contains("weekly")
+            || label.contains("week")
+            || self.label.contains('周')
+    }
 }
 
 /// 单个数据源的标准化快照
@@ -148,6 +164,43 @@ impl QuotaSnapshot {
             }
         }
     }
+
+    /// 任务栏样式取值：单指标优先 5h，其次周，再最高；双指标需 5h 与周同时存在，缺一简化为单层
+    pub fn select_taskbar_metrics(&self) -> TaskbarMetricSelection<'_> {
+        fn pick<'a>(
+            snap: &'a QuotaSnapshot,
+            pred: impl Fn(&QuotaWindow) -> bool + Copy,
+        ) -> Option<&'a QuotaWindow> {
+            max_used_window(snap.windows.iter().filter(|w| pred(w)))
+                .or_else(|| snap.primary.as_ref().filter(|w| pred(w)))
+        }
+        let five = pick(self, QuotaWindow::is_five_hour);
+        let weekly = pick(self, QuotaWindow::is_weekly);
+        let (primary, secondary) = match (five, weekly) {
+            (Some(f), Some(w)) => (Some(f), Some(w)),
+            (Some(f), None) => (Some(f), None),
+            (None, Some(w)) => (Some(w), None),
+            (None, None) => (pick(self, |_| true), None),
+        };
+        let primary_label = match primary {
+            Some(w) if w.is_five_hour() => "5h",
+            Some(w) if w.is_weekly() => "7d",
+            _ => "",
+        };
+        TaskbarMetricSelection {
+            primary,
+            secondary,
+            primary_label,
+        }
+    }
+}
+
+/// 任务栏 Token 指标选择结果
+#[derive(Clone, Copy, Debug)]
+pub struct TaskbarMetricSelection<'a> {
+    pub primary: Option<&'a QuotaWindow>,
+    pub secondary: Option<&'a QuotaWindow>,
+    pub primary_label: &'static str,
 }
 
 fn max_used_window<'a>(iter: impl Iterator<Item = &'a QuotaWindow>) -> Option<&'a QuotaWindow> {

@@ -55,6 +55,7 @@ const CMD_TOGGLE_TASKBAR: u32 = 1004;
 const CMD_TOGGLE_AUTOSTART: u32 = 1005;
 const CMD_OPEN_UPDATE: u32 = 1006;
 const CMD_TOGGLE_OVERLAY: u32 = 1007;
+const CMD_OPEN_SETTINGS: u32 = 1008;
 const CMD_QUIT: u32 = 1099;
 
 /// 托盘右键菜单条目的纯数据描述，便于单元测试覆盖分组、顺序与文案
@@ -511,6 +512,7 @@ fn build_tray_menu_entries(
             autostart_label.to_string(),
             autostart_available,
         ),
+        item(CMD_OPEN_SETTINGS, "打开设置".to_string(), true),
         item(
             CMD_OPEN_UPDATE,
             format_update_menu_label(update_status),
@@ -577,6 +579,7 @@ fn show_context_menu(hwnd: HWND) {
         let _ = DestroyMenu(menu);
 
         match cmd {
+            CMD_OPEN_SETTINGS => ctx.ui_state.request_open_settings(),
             CMD_OPEN_UPDATE => {
                 ctx.ui_state.request_open_settings_about();
                 let current_phase = ctx.update_manager.status().phase;
@@ -762,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_menu_entries_keep_four_groups_order_and_no_open_settings() {
+    fn tray_menu_entries_keep_four_groups_order_and_open_settings_before_update() {
         let status = update_status(UpdatePhase::Idle, None);
         let entries = build_tray_menu_entries(
             true,
@@ -810,6 +813,11 @@ mod tests {
                     enabled: false,
                 },
                 TrayMenuEntry::Item {
+                    cmd: CMD_OPEN_SETTINGS,
+                    label: "打开设置".to_string(),
+                    enabled: true,
+                },
+                TrayMenuEntry::Item {
                     cmd: CMD_OPEN_UPDATE,
                     label: "检查更新".to_string(),
                     enabled: true,
@@ -829,11 +837,9 @@ mod tests {
                 .count(),
             3
         );
-        assert!(
-            item_labels(&entries)
-                .iter()
-                .all(|label| !label.contains("打开设置"))
-        );
+        let labels = item_labels(&entries);
+        let open_idx = labels.iter().position(|label| *label == "打开设置").unwrap();
+        assert_eq!(labels[open_idx + 1], "检查更新");
 
         let toggled = build_tray_menu_entries(
             false,
@@ -853,6 +859,7 @@ mod tests {
                 "临时关闭点击穿透",
                 "显示任务栏状态条",
                 "开机自启 ✓",
+                "打开设置",
                 "检查更新",
                 app_identity::TRAY_QUIT_LABEL,
             ]

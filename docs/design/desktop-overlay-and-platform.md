@@ -70,14 +70,23 @@
 
 ### Windows 托盘菜单与更新通知规则
 
+- **托盘与状态条共用右键菜单**：系统托盘图标与任务栏状态条的右键菜单共用同一份菜单构建与处理逻辑。
 - **托盘右键菜单分组顺序**：由纯函数 `build_tray_menu_entries` 组装固定 4 组、组间以 `MF_SEPARATOR` 分隔（共 3 条分隔线）：
   1. 快捷操作组：`立即刷新额度`；
   2. UI 设置组：`隐藏桌面展板` / `显示桌面展板`、`靠边自动隐藏 ✓` / `靠边自动隐藏`、`临时关闭点击穿透` / `开启点击穿透`、`隐藏任务栏状态条` / `显示任务栏状态条`；
-  3. 功能设置组：`开机自启 ✓` / `开机自启`（`!is_autostart_available()` 时置灰禁用）与常驻更新项；
+  3. 功能设置组：`开机自启 ✓` / `开机自启`（`!is_autostart_available()` 时置灰禁用）、`打开设置` 与常驻更新项；
   4. 退出组：`退出`（DEV 构建为 `退出 Peek Panel DEV`，来自 `app_identity::TRAY_QUIT_LABEL`）。
-- **常驻更新菜单项**：不再提供「打开设置」菜单项与默认菜单项（托盘左键双击仍打开设置）。更新项文案随 `UpdateManager` 状态变化：`Ready` 显示 `安装新版本 v{ver}`、`Available` 显示 `发现新版本 v{ver}`、`Downloading` 显示 `正在下载更新 v{ver}...`（无版本号时省略版本）、`Checking` 显示 `正在检查更新...`、`Installing` 显示 `正在安装更新...`，其余（`Idle` / `UpToDate` / `Error`）显示 `检查更新`；版本号展示统一去除已有 `v` 前缀避免重复 `vv`。点击该菜单项始终请求打开/切换设置窗到「关于与更新」，且当 phase 为 `Idle` / `UpToDate` / `Error` 且 `!update_manager.is_busy()` 时同步调用 `spawn_check` 立即开始检查。
+- **打开设置菜单项**：位于功能设置组中动态更新项正上方，点击复用托盘/状态条双击的 `request_open_settings` 入口打开或激活设置窗口。
+- **常驻更新菜单项**：更新项文案随 `UpdateManager` 状态变化：`Ready` 显示 `安装新版本 v{ver}`、`Available` 显示 `发现新版本 v{ver}`、`Downloading` 显示 `正在下载更新 v{ver}...`（无版本号时省略版本）、`Checking` 显示 `正在检查更新...`、`Installing` 显示 `正在安装更新...`，其余（`Idle` / `UpToDate` / `Error`）显示 `检查更新`；版本号展示统一去除已有 `v` 前缀避免重复 `vv`。点击该菜单项始终请求打开/切换设置窗到「关于与更新」，且当 phase 为 `Idle` / `UpToDate` / `Error` 且 `!update_manager.is_busy()` 时同步调用 `spawn_check` 立即开始检查。
 - **托盘 tooltip 就绪后缀**：`format_tray_tooltip` 在基础 `{APP_NAME} ({pct}%)` 之外，仅当 phase 为 `Ready` 时追加 ` · 新版本 v{ver} 已就绪`。
 - **系统通知与点击直达**：观察线程监听 `UpdateManager::revision()` 变化刷新托盘 tooltip，并检测 `has_pending_ready_notification()` 后通过 `TrayHandle::request_update_notification()` 投递 `WM_TRAY_NOTIFY_UPDATE`（宿主 `HWND` 尚未就绪时返回 `false` 并在后续 tick 重试，避免启动瞬间丢失通知）；托盘线程消费 `take_ready_notification()` 后以 `NIF_INFO` 修改托盘图标，标题为 `{APP_NAME} 更新已就绪`，正文为 `新版本 v{version} 已下载完成，点击前往更新页面安装。`，优先加载内嵌大图标并设置 `NIIF_USER | NIIF_LARGE_ICON`，加载失败回退 `NIIF_INFO`。收到 `NIN_BALLOONUSERCLICK` 时调用 `AllowSetForegroundWindow(当前进程 PID)` 并请求 `request_open_settings_about()`，直接打开/置顶设置窗口的「关于与更新」页以便点击「安装并重启」。
+
+### 任务栏状态条样式与渲染规则
+
+- **独立样式与兼容持久化**：`TaskbarConfig.token_style` 与 `TaskbarConfig.stock_style` 分别选择 Token 与股票状态条样式，字段缺省时按默认值兼容旧配置。Token 与股票各提供 7 套设置选择卡：共用紧凑单行、双行、圆角胶囊、大数字（小标识大数值）4 套，以及各自 3 套专属样式。Token 专属为组合双层信号柱（默认）、双进度条、双环；股票专属为价格行情（默认）、分时走势、极简涨跌。设置页卡片展示按真实样式绘制的效果预览，点击立即生效、持久化并触发状态条重绘。
+- **Token 指标选取与双指标**：单指标样式优先选取 5h 窗口，其次每周窗口，再回退至最高值；双指标样式同时展示 5h（上层或上半圆）与每周（下层或下半圆）已用比例并独立填充，只有其一存在时简化为单层展示，二者均无周期时回退至最高值单层。组合双层信号柱采用 iPhone 双卡式上下两层独立信号柱组：每层为 4 根从左到右逐级升高的竖向圆角柱，按已用比例从左到右依次填充并为未满一柱的进度做部分填充，上层为 5h、下层为周额度，单周期时仅居中显示单层，且与横向双进度条明显区分。双环样式在同一圆周、相同半径上以上下两段独立进度弧展示用量，扣除左右各 25° 间隙后的可用圆弧按上 1/3 分配给 5h、下 2/3 分配给每周额度（取消等长半圆），上弧以 12 点方向居中、下弧以 6 点方向居中，左右留出计入圆端后的可见小间隙，浅色底轨与圆端，底轨与进度分别使用各自弧长并按自身百分比填充，中心显示该数据源真实 App 图标且不再外置重复图标，不采用内外同心环；单周期时延续单环居中图标。任务栏绘制与设置页预览共用 `core::taskbar` 的角度计算。Token 专属双指标/图形样式不重复显示数字，悬停详情卡片保留精确数值与窗口明细；保留阈值配色、历史有效值与首次异常 `!`、正常无数据 `--` 语义。
+- **股票专属样式**：价格行情同时显示名称、现价与涨跌幅；分时走势显示名称涨跌幅并使用当日已有分时点位绘制迷你曲线，不触发额外请求；极简涨跌显示简称、方向箭头与省略百分号的带符号数值。共用与专属样式均保留红涨绿跌配色方案、两位小数精度、过期 `*` 标记与无数据 `--`。
+- **按项测宽与完整项裁剪**：Direct2D/DirectWrite 按每项样式与文本独立测量宽度，避让规划使用同一组项宽与真实窗口宽度；空间不足时只裁剪尾部的完整项，不挤压或裁切半项，保留股票置顶与数据源顺序、最大展示数量与悬停详情卡片，不修改桌面展板。
 
 ### 任务栏状态条避让与稳定性规则
 
@@ -101,6 +110,7 @@
   - 两者底部均右对齐展示最近更新时间 `更新于 HH:MM:SS`（存在有效 `updated_at > 0` 时渲染，`10.0px`，弱化文字色，共用 `ui::theme::updated_at_footer` / `ui::theme::updated_at_footer_with_dev`）。主展板在 `Expanded` 态展示该时间戳，`DockedEdge` 贴边细条不展示；关闭 `show_header` 仅隐藏顶栏与设置按钮热区，底部时间戳仍保留；DEV 构建下关闭 `show_header` 时在同一底部时间戳行内（不新增行高）展示 `DEV` 徽标。托盘悬停卡片设置按钮点击后唤起设置窗口并立即收起卡片。
   - `overlay.show_header`（默认 `true`）控制是否显示主展板顶部标题栏（仅在非贴边展开态 `Expanded` 渲染；关闭时不渲染、不占高度）。
   - `overlay.text_only`（默认 `false`）开启纯文字极简模式，展开态省略进度条与子卡片底框，仅渲染对齐文字与状态色。
+- **面板内额度行展示排序**：主展板展开态卡片、纯文字模式与托盘/任务栏悬停卡片对每个数据源内部所有额度行在展示层做稳定排序：所有小时项优先，其次周项，再月项，未知周期最后；同一周期保留原始顺序。优先依据 `window_minutes`（小时 `< 24h`、周约 `7d`、月 `>= 28d`），缺失时回退匹配 `id`/`label` 中的 `5h`、`7d`、`weekly`、`monthly`、`30d` 等标识。Agy 的 Gemini 与 Claude/GPT 等跨分组合并参与同一排序；仅影响展示顺序，不修改源数据、数据源顺序、过滤、主指标选取或任务栏选取。
 - **订阅套餐标签（`ui::theme::plan_tag`）**：
   - 桌面展板展开态与托盘/任务栏悬停卡片的 `detailed_provider_card`、纯文字展开态的 `detailed_provider_text_block`，以及设置「数据源」页 `render_provider_row`，均在数据源名称右侧紧跟展示可选的 `QuotaSnapshot::plan` 标签（无套餐时不渲染）。
   - 胶囊标签与 `dev_badge` 尺寸对齐：`px(4.5)`、`py(1.5)`、`rounded(4.0px)`、`text_size(9.5px)`、`FontWeight::MEDIUM`、`line_height(10.0px)`、`whitespace_nowrap()`、`flex_shrink_0()`；采用低侵入中性配色，`TextPalette::DARK` 背景为 `rgba(0x0F172A_14)`，其余（含设置页 `TextPalette::LIGHT`）背景为 `rgba(0x94A3B8_24)`，文字色统一为 `rgb(palette.text_secondary)`。
@@ -137,14 +147,14 @@
 | `platform::windows::desk` | 从 GPUI 窗口提取 `HWND`，配置无边框置顶/透明/DWM 外观，按 `overlay_enabled` 初始化主展板可见性，管理动态 `WS_EX_TRANSPARENT` 切换、主展板拖拽（开始处于 `DockedEdge` 直接切至 `Expanded`，松手未贴边落定 `Expanded`）与安全取消/松手贴边收敛，并为设置主窗口绑定统一内嵌应用图标 |
 | `platform::windows::dock` | 计算 DPI 缩放、显示器工作区、固定透明画布矩形（`canvas_rect`）、可见面板矩形（`visible_rect`）、三边吸附判定与悬停卡片锚点定位；统一以展开态尺寸计算画布与贴边单轴尺寸，并简化自由悬浮靠右/靠底钳制逻辑 |
 | `platform::windows::observer` | 统一观察循环：按版本号增量同步快照与配置，按当前主指标策略联动托盘提示/任务栏/UI 刷新，监听 `UpdateManager::revision()` 变化刷新托盘 tooltip 并在存在待发就绪通知时投递（`host_hwnd` 未就绪时后续 tick 重试），跟踪桌面展板显隐切换（关闭时取消拖拽、隐藏并设置穿透、跳过展板修饰键与悬停逻辑，开启时重算并同步画布后无焦点显示），探测修饰键与光标位置，仅驱动贴边态 `DockedEdge <-> Expanded` 延时滑出/收回与独立于展板开关的悬停卡片显隐，并消费卡片立即收起请求；通过 Shell 鼠标回调序号确认托盘图标真实悬停，避免隐藏图标时误命中 `^` 按钮 |
-| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 与就绪版本后缀的额度悬浮提示、通过定时防抖区分单击（仅桌面展板开启且 `dock_edge() != DockEdge::None` 时在 `DockedEdge <-> Expanded` 间切换）与双击（打开设置）、提供固定 4 组右键菜单（快捷操作 / UI 设置 / 含自启与常驻更新项的功能设置 / 退出，无「打开设置」项，按 `IS_DEV` 区分窗口类名/标题/退出文案，DEV 或无自启能力时置灰禁用自启项，点击更新项打开/切换「关于与更新」并在空闲/已是最新/错误且不忙碌时触发立即检查）、通过 `WM_TRAY_NOTIFY_UPDATE` 投递带内嵌大图标回退的 `NIF_INFO` 更新就绪系统通知并处理 `NIN_BALLOONUSERCLICK` 直达更新页，以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号，并处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 触发优雅退出 |
-| `platform::windows::taskbar` / `taskbar_avoid` | 独立 Win32 线程：在 `Shell_TrayWnd` 内创建分层子窗口（DEV 使用独立类名与标题）、锚定于 `TrayNotifyWnd` 左侧并避让其他任务栏插件与图标区，按全局主指标策略在线程内复用 WIC + Direct2D + DirectWrite 将 `assets/providers/` 官方内嵌图标位图、百分比与细进度条渲染至 32bpp 预乘 DIB 并通过 `UpdateLayeredWindow` 提交，监听 `TaskbarCreated` 应对 Explorer 重启；左键单击仅在桌面展板开启且处于贴边态时在 `DockedEdge <-> Expanded` 间切换；DEV 版通过 `LayoutQuery::extra_width` 预留左下 `DEV` 徽标槽位并叠加琥珀描边与橙底加粗 `DEV` 徽标，正式版 `extra_width == 0` 行为不变；另按需启动后台低频 UIA 线程缓存图标区右界 |
+| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 与就绪版本后缀的额度悬浮提示、通过定时防抖区分单击（仅桌面展板开启且 `dock_edge() != DockEdge::None` 时在 `DockedEdge <-> Expanded` 间切换）与双击（打开设置）、提供固定 4 组右键菜单（快捷操作 / UI 设置 / 含自启、打开设置与常驻更新项的功能设置 / 退出，按 `IS_DEV` 区分窗口类名/标题/退出文案，DEV 或无自启能力时置灰禁用自启项，点击打开设置复用双击入口，点击更新项打开/切换「关于与更新」并在空闲/已是最新/错误且不忙碌时触发立即检查）、通过 `WM_TRAY_NOTIFY_UPDATE` 投递带内嵌大图标回退的 `NIF_INFO` 更新就绪系统通知并处理 `NIN_BALLOONUSERCLICK` 直达更新页，以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号，并处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 触发优雅退出 |
+| `platform::windows::taskbar` / `taskbar_avoid` | 独立 Win32 线程：在 `Shell_TrayWnd` 内创建分层子窗口（DEV 使用独立类名与标题）、锚定于 `TrayNotifyWnd` 左侧并避让其他任务栏插件与图标区，在线程内复用 WIC + Direct2D + DirectWrite 按 `TaskbarConfig` 的 Token/股票样式将 `assets/providers/` 官方内嵌图标位图、数值/双层信号柱/双进度条/双环、股票行情/已有分时曲线/极简涨跌渲染至 32bpp 预乘 DIB 并通过 `UpdateLayeredWindow` 提交；每项独立测宽并让避让规划共用项宽，空间不足裁剪完整尾项，保留顺序数量与悬停详情；监听 `TaskbarCreated` 应对 Explorer 重启；左键单击仅在桌面展板开启且处于贴边态时在 `DockedEdge <-> Expanded` 间切换；DEV 版通过 `LayoutQuery::extra_width` 预留左下 `DEV` 徽标槽位并叠加琥珀描边与橙底加粗 `DEV` 徽标，正式版 `extra_width == 0` 行为不变；另按需启动后台低频 UIA 线程缓存图标区右界 |
 | `platform::windows::autostart` | 正式版读写 `HKCU\...\Run\PeekPanel` 登录自启注册表项；DEV 构建查询固定返回 `false` 且写入为空操作，绝不触碰正式版注册表项；同步查询 `SystemUsesLightTheme` 任务栏主题与 `AppsUseLightTheme` 应用深浅主题 |
 | `platform::macos` | 通过 `objc2` / `objc2-app-kit` 在 GPUI 主线程协程内按全局主指标策略更新 `NSStatusItem` 文本（DEV 版初始为 `Peek DEV`、摘要带 `DEV · ` 前缀）、检测系统外观主题并维护主展板/菜单栏卡片 `NSWindow` 属性、按钮热区与位置；同步维护桌面展板总开关显隐（隐藏时 `orderOut` 并跳过展板悬停，恢复时同步尺寸位置并 `orderFrontRegardless`）、仅贴边态 `DockedEdge <-> Expanded` 两态切换与悬停卡片收起请求 |
-| `ui::theme` | 集中维护深/浅两套文字与状态色板、`dev_badge` 统一 DEV 徽标、`plan_tag` 订阅套餐标签、进度条、展开明细卡片组件（含空可用池提示与数据源名称右侧套餐标签）、纯文字极简块组件，以及主展板与悬停卡片共享的齿轮图标常量、峰值计算、设置按钮与底部更新时间组件（支持同一行内附带 DEV 徽标） |
+| `ui::theme` | 集中维护深/浅两套文字与状态色板、`dev_badge` 统一 DEV 徽标、`plan_tag` 订阅套餐标签、进度条、展开明细卡片组件（含空可用池提示、数据源名称右侧套餐标签与额度行按小时/周/月/未知的稳定展示排序）、纯文字极简块组件，以及主展板与悬停卡片共享的齿轮图标常量、峰值计算、设置按钮与底部更新时间组件（支持同一行内附带 DEV 徽标） |
 | `ui::board` | `BoardView` 桌面主展板：事件驱动唤醒、按策略同步峰值色标、统一顶栏（标题、DEV 徽标、拖动模式、峰值、设置按钮）与底部更新时间（关闭标题栏时 DEV 徽标并入时间戳行）、设置按钮热区上报、支持顺滑/疾速临界阻尼弹簧及无动画单帧直达、画布锚边对齐、背景透明/无标题/纯文字渲染、非贴边统一展开态明细（定宽使用 `expanded_width`）与稳态实测高度上报 |
 | `ui::tray_card` | `TrayCardView` 悬停详情卡片：事件驱动唤醒、固定深色明细卡片外观，复用统一顶栏（标题后 DEV 徽标、峰值与设置按钮，点击设置立即请求收起卡片）、全量数据源明细（含名称右侧套餐标签）与底部更新时间，并通过 `on_children_prepainted` 上报实测内容高度 |
-| `ui::settings` | 单例设置窗口按导航、通用组件和各页拆分。应用设置组包含常规（自启、桌面和托盘悬停开关）、展板与贴边（外观、交互、动画、延迟）、Windows 任务栏（开关、数量、避让、边界探测、偏移）。数据源组包含 Token 数据（额度源、默认指标、刷新）和股票行情（搜索、自选拖排、置顶及独立刷新）。关于与更新固定在底部，保留红点与托盘跳转。 |
+| `ui::settings` | 单例设置窗口按导航、通用组件和各页拆分。应用设置组包含常规（自启、桌面和托盘悬停开关）、展板与贴边（外观、交互、动画、延迟）、Windows 任务栏（开关、数量、避让、边界探测、偏移及 Token/股票各 7 套带真实效果预览的样式选择卡）。数据源组包含 Token 数据（额度源、默认指标、刷新）和股票行情（搜索、自选拖排、置顶及独立刷新）。关于与更新固定在底部，保留红点与托盘跳转。 |
 
 ### 行情展示
 

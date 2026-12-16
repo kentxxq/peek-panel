@@ -39,10 +39,7 @@ impl MarketCard {
     }
 }
 
-fn price_text(price: f64) -> String {
-    let s = format!("{price:.3}");
-    s.strip_suffix('0').unwrap_or(&s).to_owned()
-}
+use crate::core::market::format_price as price_text;
 
 type Pos = Point<Pixels>;
 
