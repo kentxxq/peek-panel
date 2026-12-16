@@ -2,6 +2,13 @@
 
 ## 变更日志
 
+### v0.4.2 (2026-12-16)
+
+#### 发布工作流修复
+
+- 修复 v0.4.1 发布工作流中 `astral-sh/setup-uv` 版本引用无效导致双平台 Release 构建在 Set up job 阶段失败的问题，将 `setup-uv` 升级为可用版本 `astral-sh/setup-uv@v10.4.2`（保持关闭缓存）。
+- 同步更新 `providers-and-scheduling.md` 中 `setup-uv` 版本说明。
+
 ### v0.4.1 (2026-12-16)
 
 #### 任务栏状态条显示修复
