@@ -612,26 +612,22 @@ fn build_cells(
         .take(max_items)
         .map(|s| {
             let icon = resolve_icon_kind(&s.provider_id, &s.display_name, providers);
-            match (&s.status, s.select_primary(metric_mode)) {
-                (ProviderStatus::Ok, Some(w)) => StripCell {
+            match s.select_primary(metric_mode) {
+                // 优先展示有效数值；失败状态若由调度器保留了上次有效值，同样按正常用量渲染
+                Some(w) => StripCell {
                     icon,
                     value_text: format!("{:.0}%", w.used_percent),
                     percent: w.used_percent,
                     is_error: false,
                 },
-                (ProviderStatus::Ok, None) => StripCell {
+                None if matches!(s.status, ProviderStatus::Ok) => StripCell {
                     icon,
                     value_text: "--".to_string(),
                     percent: 0.0,
                     is_error: false,
                 },
-                (ProviderStatus::RateLimited, _) => StripCell {
-                    icon,
-                    value_text: "429".to_string(),
-                    percent: 100.0,
-                    is_error: true,
-                },
-                _ => StripCell {
+                // 首次失败且无历史数据时统一显示 !
+                None => StripCell {
                     icon,
                     value_text: "!".to_string(),
                     percent: 0.0,
