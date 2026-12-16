@@ -73,7 +73,7 @@ jobs:
           & (Join-Path $wixTools 'wix.exe') extension add --global WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
       - name: 安装 uv
         if: matrix.platform == 'macos-arm64'
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
       - name: 编译检查与单元测试
