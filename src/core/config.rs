@@ -271,7 +271,7 @@ impl Default for UpdateConfig {
 }
 
 /// 单个数据源配置
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProviderConfig {
     Codex {
@@ -438,6 +438,8 @@ impl ProviderConfig {
 /// 应用总配置
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub market: super::market::MarketConfig,
     pub overlay: OverlayConfig,
     pub dock: DockConfig,
     pub hover: HoverConfig,
@@ -452,6 +454,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            market: Default::default(),
             overlay: OverlayConfig::default(),
             dock: DockConfig::default(),
             hover: HoverConfig::default(),

@@ -337,7 +337,7 @@ fn parse_go_usage(
         return None;
     }
 
-    // 紧凑态 / 任务栏选取已用比例最高的窗口（均为 0% 时取 5h 窗口）
+    // 任务栏选取已用比例最高的窗口（均为 0% 时取 5h 窗口）
     let primary = windows
         .iter()
         .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))

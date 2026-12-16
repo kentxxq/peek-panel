@@ -313,6 +313,13 @@ fn run_observer_loop(
 
             if cursor_ok {
                 let over_board = point_in_rect(cursor, inflate_rect(geom.visible_rect, 2));
+                if cfg.market.enabled && cfg.market.show_chart && !cfg.overlay.text_only {
+                    ui_state.set_chart_cursor((over_board && cur_display == BoardDisplayState::Expanded).then(|| {
+                        let scale = dock::dpi_scale(board);
+                        (((cursor.x - geom.canvas_rect.left) as f32 / scale).round() as i32,
+                         ((cursor.y - geom.canvas_rect.top) as f32 / scale).round() as i32)
+                    }));
+                }
                 let over_settings_btn = !dragging
                     && over_board
                     && cur_display != BoardDisplayState::DockedEdge

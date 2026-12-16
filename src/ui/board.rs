@@ -19,9 +19,11 @@ const VEL_EPSILON_PX_S: f32 = 8.0;
 
 /// 桌面主展板视图（固定透明画布 + 临界阻尼弹簧 vsync 满帧动画）
 pub struct BoardView {
+    store: Arc<SnapshotStore>,
     ui_state: Arc<UiRuntimeState>,
     cached_snapshots: Vec<QuotaSnapshot>,
     cached_peak: f32,
+    chart_cursor: Option<(i32, i32)>,
     last_store_ver: u64,
     last_ui_ver: u64,
     initialized: bool,
@@ -71,6 +73,12 @@ impl BoardView {
                 let keep = this.update(cx, |view, cx| {
                     let store_changed = view.last_store_ver != sv;
                     let ui_changed = view.last_ui_ver != uv;
+                    let cursor = ui_watch.chart_cursor();
+                    if view.chart_cursor != cursor {
+                        view.chart_cursor = cursor;
+                        changed = true;
+                        cx.notify();
+                    }
                     if store_changed || ui_changed {
                         if store_changed {
                             view.last_store_ver = sv;
@@ -105,9 +113,11 @@ impl BoardView {
         let perf_log = std::env::var("PEEK_PANEL_PERF_LOG").is_ok_and(|v| v == "1");
 
         Self {
+            store,
             ui_state,
             cached_snapshots,
             cached_peak,
+            chart_cursor: None,
             last_store_ver,
             last_ui_ver,
             initialized: false,
@@ -136,7 +146,12 @@ impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.ui_state.display_state();
         let layout = self.ui_state.board_layout();
-        let anim_style = self.ui_state.animation_style();
+        let anim_style = if self.ui_state.is_overlay_enabled() && window.is_visible()
+            && !self.ui_state.is_quit_requested() {
+            self.ui_state.animation_style()
+        } else {
+            AnimationStyle::None
+        };
         let drag_unlocked = self.ui_state.is_drag_unlocked();
         let opacity = self.ui_state.opacity_ratio();
         let bg_opacity = self.ui_state.background_opacity_ratio();
@@ -481,7 +496,7 @@ impl Render for BoardView {
                                         .text_size(px(11.0))
                                         .text_color(palette.usage_color(peak))
                                         .whitespace_nowrap()
-                                        .child(format!("峰值 {:.0}%", peak)),
+                                        .when(!self.cached_snapshots.is_empty(), |el| el.child(format!("峰值 {:.0}%", peak))),
                                 )
                                 .child(
                                     div()
@@ -522,6 +537,10 @@ impl Render for BoardView {
                         };
                         content = content.child(item);
                     }
+                    content = content.children(super::market::MarketCard::list(
+                        &self.store, palette, text_only, bg_opacity,
+                        mode == BoardDisplayState::Expanded && anim_style != AnimationStyle::None,
+                        super::market::ChartPointer::Board(self.chart_cursor), window, cx));
                 }
                 BoardDisplayState::DockedEdge => {}
             }
@@ -552,7 +571,6 @@ impl Render for BoardView {
                 .flex_shrink_0()
                 .w(px(cur_w))
                 .h(px(cur_h))
-                .overflow_hidden()
                 .opacity(opacity)
                 .rounded(px(radius))
                 .bg(bg_color)
@@ -571,6 +589,7 @@ impl Render for BoardView {
                         }
                     })
                 })
+                .id("board-scroll").overflow_y_scroll().overflow_x_hidden()
                 .child(content)
                 .into_any_element()
         };

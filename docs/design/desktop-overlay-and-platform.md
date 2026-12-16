@@ -47,7 +47,7 @@
   - 当 `dock.enabled == true`：开启瞬间若面板当前已处于左/右/上任意边缘吸附阈值内，则立即吸附隐藏，否则保持原地自由悬浮；用户将面板拖至左/右/上任意一边松手且距对应工作区边缘 `<= snap_threshold_px`（按 DPI 缩放）时，自动吸附到该边并进入 `DockedEdge`；拖回屏幕中间松手则设 `dock.edge = None` 并落定 `Expanded` 自由悬浮（总开关维持开启）。
   - 当 `dock.enabled == false`：禁止拖拽触发吸附；关闭瞬间若面板正处于贴边状态，立即将 `dock.edge` 置为 `None` 并恢复 `Expanded` 自由悬浮态。
 - **展示两态规则**：
-  - `DockedEdge` 与 `Expanded` 为仅有的两种展示形态，不再提供紧凑态；非贴边状态统一固定为 `Expanded`。配置 `OverlayConfig` 已移除 `default_mode` / `compact_width` / `compact_height`，`HoverConfig` 仅保留 `animation_style`，旧版 `config.toml` 残留字段由 serde 忽略以保持无损升级。
+  - 展板仅有 `DockedEdge` 与 `Expanded` 两态，非贴边时固定展开。旧配置中未使用的字段由 serde 忽略。
   - `DockedEdge`：贴边收起态，仅在吸附边露出 `peek_strip_px` 细条，颜色映射全部有效数据源的最高已用百分比；左/右贴边尺寸为 `(peek_strip_px, expanded_h)`，顶贴边尺寸为 `(expanded_width, peek_strip_px)`，动效为单轴平滑滑出/收回。拖拽开始或关闭靠边自动隐藏时立即切回 `Expanded`。
   - `Expanded`：自由悬浮与贴边滑出的唯一明细形态，统一使用 `expanded_width` / `expanded_height` 与展开态定宽内容，展示各数据源全部窗口/模型明细、副标题与重置倒计时。
   - 主展板仅保留贴边态 `DockedEdge <-> Expanded` 的滑出与收回；自由悬浮态不再响应悬停切态，始终维持 `Expanded`。
@@ -144,7 +144,13 @@
 | `ui::theme` | 集中维护深/浅两套文字与状态色板、`dev_badge` 统一 DEV 徽标、`plan_tag` 订阅套餐标签、进度条、展开明细卡片组件（含空可用池提示与数据源名称右侧套餐标签）、纯文字极简块组件，以及主展板与悬停卡片共享的齿轮图标常量、峰值计算、设置按钮与底部更新时间组件（支持同一行内附带 DEV 徽标） |
 | `ui::board` | `BoardView` 桌面主展板：事件驱动唤醒、按策略同步峰值色标、统一顶栏（标题、DEV 徽标、拖动模式、峰值、设置按钮）与底部更新时间（关闭标题栏时 DEV 徽标并入时间戳行）、设置按钮热区上报、支持顺滑/疾速临界阻尼弹簧及无动画单帧直达、画布锚边对齐、背景透明/无标题/纯文字渲染、非贴边统一展开态明细（定宽使用 `expanded_width`）与稳态实测高度上报 |
 | `ui::tray_card` | `TrayCardView` 悬停详情卡片：事件驱动唤醒、固定深色明细卡片外观，复用统一顶栏（标题后 DEV 徽标、峰值与设置按钮，点击设置立即请求收起卡片）、全量数据源明细（含名称右侧套餐标签）与底部更新时间，并通过 `on_children_prepainted` 上报实测内容高度 |
-| `ui::settings` | `SettingsView` 单例设置主窗口：分为常规（含桌面悬浮展板开关、自动避让开关、DEV/无自启能力下置灰禁用的开机自启开关与全局默认展示指标切换）、展板与贴边（含显示桌面展板开关、透明外观、标题栏/纯文字、响应速度预设、动画效果与贴边滑出/移出收起/托盘弹窗延迟滑动条，不再提供默认视图模式与悬停展开开关）、数据源（含 Antigravity 的 `Claude/GPT 池子` 开关与数据源名称右侧套餐标签）、高级（任务栏边界探测与水平偏移）、关于与更新（当前版本行在 DEV 版附带 DEV 徽标）五个侧栏分区；侧栏品牌区正式版单行、DEV 版紧凑双行，修改后实时写入 `UiRuntimeState` 并按需触发数据源重载或异步更新检查 |
+| `ui::settings` | 单例设置窗口按导航、通用组件和各页拆分。应用设置组包含常规（自启、桌面和托盘悬停开关）、展板与贴边（外观、交互、动画、延迟）、Windows 任务栏（开关、数量、避让、边界探测、偏移）。数据源组包含 Token 数据（额度源、默认指标、刷新）和股票行情（搜索、自选拖排、置顶及独立刷新）。关于与更新固定在底部，保留红点与托盘跳转。 |
+
+### 行情展示
+
+桌面展板和悬停卡片按自选顺序在额度之后追加行情卡片，允许只显示股票。自然高度参与实测，超过屏幕工作区后可滚动。桌面纯文字模式省略分时图。默认红涨绿跌，可反转。Windows 任务栏优先展示置顶股票，简称或代码和涨跌幅占两行，省略进度条，按文本宽度参与避让，与额度共享最多五格。
+
+分时图使用 GPUI Canvas，整日横轴压缩午休，分别保留 11:30 和 13:00 两个相邻采样点，并为未来留白，纵轴以昨收为中心对称缩放。56px 高的图内以 1.5px 单调三次曲线连接连续分钟，缺失处断开，渐变填充并标记昨收。路径按数据和尺寸缓存，末端圆点随动画开关选择 250ms 缓动或立即定位。未返回正式分钟数据时，快照可在曲线末尾追加临时点。同一分钟的正式数据优先，悬停提示只吸附正式分钟点并避开指针。窗口隐藏、不可见或退出时停止请求动画帧。穿透展板通过平台观察循环获取相对坐标，保持非激活窗口语义。
 
 ## 流程
 
@@ -179,7 +185,7 @@ flowchart LR
    - `BoardView` 关闭非激活窗口的 30fps 节流，支持通过 `request_animation_frame()` 结合临界阻尼弹簧解析解推进宽高过渡（提供 `Smooth` 顺滑与高频 `Snappy` 疾速两档），也支持设置为 `None` 关闭动画实现单帧直达目标尺寸并跳过透明度渐隐过渡；同时在「展板与贴边」提供「标准 / 快速 / 极速」一键响应预设联动触发与收起延迟，并与「动画效果」解耦，确保选项语义、选中态与实际生效配置一致。
 3. **Windows 任务栏状态条通过 Direct2D + DirectWrite 与 `UpdateLayeredWindow` 实现清晰分层绘制与插件避让**
    - 嵌入 `Shell_TrayWnd` 并仅在初始化、Explorer 重启或被 XAML 宿主层遮挡时置于 `HWND_TOP`，以兼容 Windows 11 XAML 任务栏层；锚定于 `TrayNotifyWnd` 左侧，结合双通道障碍物扫描、可切换的轻量/异步 UIA 边界探测、缩格降级与迟滞防抖避让其他任务栏插件及应用图标；
-   - 单元格采用「官方原版内嵌图标 + 百分比数值 + 底部细进度条」紧凑布局（单格收窄至 `42px` 逻辑宽度），按全局 `primary_metric` 策略选取代表窗口并优先依据 `ProviderConfig` 类型精确映射图标（Codex / Antigravity / OpenCode 使用 `assets/providers/` 官方原版 PNG 并适配浅/深色任务栏，自定义扩展回退矢量脉搏图标）；渲染管线采用线程内复用的 WIC 解码并缓存 Direct2D `ID2D1Bitmap`、Direct2D `ID2D1DCRenderTarget`（`B8G8R8A8_UNORM` + `PREMULTIPLIED`）绑定 32bpp DIB 与 DirectWrite 灰度抗锯齿数字（优先 `Segoe UI Variable Text`，回退 `Segoe UI`），兼顾原版品牌辨识度、零每帧解码开销与 96 DPI 锐利清晰度。
+   - 额度单元格采用「官方原版内嵌图标 + 百分比数值 + 底部细进度条」紧凑布局（纯额度时单格逻辑宽度为 `42px`），按全局 `primary_metric` 策略选取代表窗口并优先依据 `ProviderConfig` 类型精确映射图标（Codex / Antigravity / OpenCode 使用 `assets/providers/` 官方原版 PNG 并适配浅/深色任务栏，自定义扩展回退矢量脉搏图标）；渲染管线采用线程内复用的 WIC 解码并缓存 Direct2D `ID2D1Bitmap`、Direct2D `ID2D1DCRenderTarget`（`B8G8R8A8_UNORM` + `PREMULTIPLIED`）绑定 32bpp DIB 与 DirectWrite 灰度抗锯齿数字（优先 `Segoe UI Variable Text`，回退 `Segoe UI`），兼顾原版品牌辨识度、零每帧解码开销与 96 DPI 锐利清晰度。
 4. **设置主窗口采用按需单例模式**
    - 设置窗口作为普通可缩放窗口由 `main.rs` 监听 `UiRuntimeState` 请求标记按需创建；已打开时再次触发仅激活并恢复置顶，关闭窗口时仅释放视图不退出常驻监控进程。
 5. **靠边自动隐藏开关与停靠边状态正交分离**

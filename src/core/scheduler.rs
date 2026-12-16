@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
+use super::market::{self, MarketConfig, Quote};
 
 use crate::core::config::AppConfig;
 use crate::core::logging;
@@ -17,6 +18,10 @@ pub struct SnapshotStore {
     version: AtomicU64,
     refresh_notify: Notify,
     reload_notify: Notify,
+    pub market: watch::Sender<MarketConfig>,
+    pub market_refresh: Notify,
+    quotes: RwLock<HashMap<String, Quote>>,
+    pub runtime: std::sync::OnceLock<tokio::runtime::Handle>,
 }
 
 impl SnapshotStore {
@@ -27,6 +32,10 @@ impl SnapshotStore {
             version: AtomicU64::new(1),
             refresh_notify: Notify::new(),
             reload_notify: Notify::new(),
+            market: watch::channel(MarketConfig::default()).0,
+            market_refresh: Notify::new(),
+            quotes: Default::default(),
+            runtime: Default::default(),
         });
         store.reset_providers(providers);
         store
@@ -90,6 +99,15 @@ impl SnapshotStore {
         self.version.fetch_add(1, Ordering::Release);
     }
 
+    pub fn quotes(&self) -> HashMap<String, Quote> {
+        self.quotes.read().unwrap().clone()
+    }
+
+    pub fn publish_market(&self, quotes: HashMap<String, Quote>) {
+        *self.quotes.write().unwrap() = quotes;
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
     pub fn version(&self) -> u64 {
         self.version.load(Ordering::Acquire)
     }
@@ -139,9 +157,13 @@ impl SnapshotStore {
 }
 
 /// 启动后台 Tokio 轮询运行时（带 429 指数退避与 config.toml 热重载）
-pub fn start_scheduler(config: AppConfig) -> Arc<SnapshotStore> {
+pub fn start_scheduler(
+    config: AppConfig,
+    on_market_reload: impl Fn(MarketConfig) + Send + 'static,
+) -> Arc<SnapshotStore> {
     let initial = build_providers(&config.providers);
     let store = SnapshotStore::new(&initial);
+    store.market.send_replace(config.market);
     let store_bg = Arc::clone(&store);
 
     std::thread::Builder::new()
@@ -156,54 +178,43 @@ pub fn start_scheduler(config: AppConfig) -> Arc<SnapshotStore> {
             };
 
             rt.block_on(async move {
-                let mut current_providers = initial;
+                let _ = store_bg.runtime.set(tokio::runtime::Handle::current());
+                tokio::spawn(market::run(store_bg.clone(), store_bg.market.subscribe()));
+                let mut provider_config = config.providers;
                 let config_path = AppConfig::config_path();
                 let mut last_mtime = std::fs::metadata(&config_path)
                     .and_then(|m| m.modified())
                     .ok();
 
+                let spawn_providers = |providers: Vec<Box<dyn QuotaProvider>>| {
+                    providers.into_iter().map(|provider| {
+                        tokio::spawn(run_provider_loop(provider, store_bg.clone()))
+                    }).collect::<Vec<_>>()
+                };
+                let mut handles = spawn_providers(initial);
                 loop {
-                    let mut handles = Vec::with_capacity(current_providers.len());
-                    for provider in current_providers {
-                        let store_item = Arc::clone(&store_bg);
-                        handles.push(tokio::spawn(async move {
-                            run_provider_loop(provider, store_item).await;
-                        }));
+                    let explicit = tokio::select! {
+                        _ = store_bg.reload_notify.notified() => true,
+                        _ = tokio::time::sleep(Duration::from_secs(5)) => false,
+                    };
+                    let mtime = std::fs::metadata(&config_path).and_then(|m| m.modified()).ok();
+                    if !explicit && (mtime.is_none() || mtime == last_mtime) { continue; }
+                    // 写入过程中的不完整文件留待下一轮读取，避免覆盖用户配置。
+                    let Some(reloaded) = std::fs::read_to_string(&config_path).ok()
+                        .and_then(|raw| toml::from_str::<AppConfig>(&raw).ok()) else { continue };
+                    last_mtime = mtime;
+                    if *store_bg.market.borrow() != reloaded.market {
+                        on_market_reload(reloaded.market.clone());
+                        store_bg.market.send_replace(reloaded.market);
                     }
-
-                    // 监听手动重载通知或 config.toml 文件变更
-                    loop {
-                        tokio::select! {
-                            _ = store_bg.reload_notify.notified() => break,
-                            _ = tokio::time::sleep(Duration::from_secs(5)) => {
-                                let mtime = std::fs::metadata(&config_path)
-                                    .and_then(|m| m.modified())
-                                    .ok();
-                                if mtime.is_some() && mtime != last_mtime {
-                                    last_mtime = mtime;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    for h in handles {
-                        h.abort();
-                    }
-
-                    let reloaded = AppConfig::load_or_create();
-                    current_providers = build_providers(&reloaded.providers);
-                    let enabled_ids = current_providers
-                        .iter()
-                        .map(|p| p.id().to_string())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    logging::info(format!(
-                        "config reload file={} providers=[{}]",
-                        config_path.display(),
-                        enabled_ids
-                    ));
-                    store_bg.reset_providers(&current_providers);
+                    if provider_config == reloaded.providers { continue; }
+                    provider_config = reloaded.providers;
+                    for h in handles { h.abort(); }
+                    let providers = build_providers(&provider_config);
+                    let enabled_ids = providers.iter().map(|p| p.id()).collect::<Vec<_>>().join(",");
+                    logging::info(format!("config reload file={} providers=[{}]", config_path.display(), enabled_ids));
+                    store_bg.reset_providers(&providers);
+                    handles = spawn_providers(providers);
                 }
             });
         })

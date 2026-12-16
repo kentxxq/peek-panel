@@ -107,7 +107,7 @@ pub struct QuotaSnapshot {
     pub provider_id: String,
     pub display_name: String,
     pub status: ProviderStatus,
-    /// 紧凑态与托盘图标主指标
+    /// 任务栏与托盘图标主指标
     pub primary: Option<QuotaWindow>,
     /// Hover 展开态展示的全部窗口/模型明细
     pub windows: Vec<QuotaWindow>,

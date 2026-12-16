@@ -293,6 +293,7 @@ unsafe fn run_taskbar_loop(
                 layout_and_paint(
                     hwnd,
                     &snaps,
+                    &store,
                     &cfg.providers,
                     max_items,
                     metric_mode,
@@ -403,6 +404,7 @@ unsafe extern "system" fn taskbar_wnd_proc(
 fn layout_and_paint(
     hwnd: HWND,
     snapshots: &[QuotaSnapshot],
+    store: &SnapshotStore,
     providers: &[ProviderConfig],
     max_items: usize,
     metric_mode: PrimaryMetricMode,
@@ -443,14 +445,34 @@ fn layout_and_paint(
     let dpi = unsafe { GetDpiForWindow(shell) };
     let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
 
-    let cells = build_cells(snapshots, providers, max_items, metric_mode);
+    let mut cells = Vec::new();
+    let market = store.market.borrow().clone();
+    if market.enabled {
+        let quotes = store.quotes();
+        for stock in market.watchlist.iter().filter(|s| s.taskbar).take(max_items) {
+            let quote = quotes.get(&stock.symbol).cloned().unwrap_or_default();
+            let label = if stock.name.is_empty() { stock.code() } else { &stock.name };
+            cells.push(StripCell {
+                stock: Some((label.chars().take(5).collect(), quote.color(market.color_scheme))),
+                icon: ProviderIconKind::Generic,
+                value_text: quote.percent(),
+                percent: 0.,
+                is_error: false,
+            });
+        }
+    }
+    cells.extend(build_cells(snapshots, providers, max_items - cells.len(), metric_mode));
     if cells.is_empty() {
         hide_strip(hwnd, planner, paint_state);
         return;
     }
 
-    // 顶部采用紧凑矢量图标替代文字简写，单元格宽度由 54px 收窄至 42px
-    let cell_w = (42.0 * scale).round() as i32;
+    // 避让规划与绘制共用等宽单元格，按最长行情标签和百分比扩展。
+    let logical_width = cells.iter().filter_map(|cell| {
+        let (name, _) = cell.stock.as_ref()?;
+        Some((name.chars().count() * 13).max(cell.value_text.len() * 8) + 8)
+    }).max().unwrap_or(42).max(42);
+    let cell_w = (logical_width as f32 * scale).round() as i32;
     let pad_x = (6.0 * scale).round() as i32;
     let gap = (8.0 * scale).round() as i32;
     // DEV 版在状态条最左侧预留紧凑 DEV 徽标宽度（含徽标本体与右侧间距）
@@ -475,6 +497,11 @@ fn layout_and_paint(
             .unwrap_or(bar_w - (160.0 * scale).round() as i32)
     };
 
+    // 保留避让器既有的宽度裁剪契约，行情文本仅按能完整容纳的格数参与布局。
+    if cells.first().is_some_and(|cell| cell.stock.is_some()) {
+        let capacity = ((bar_w / 3 - 2 * pad_x - extra_width) / cell_w).max(1);
+        cells.truncate(capacity as usize);
+    }
     let placement = planner.plan(&LayoutQuery {
         shell,
         self_hwnd: hwnd,
@@ -564,7 +591,7 @@ fn layout_and_paint(
             scale,
             light,
             hovered,
-            &cells[..items],
+            &cells[..items.min(cells.len())],
             renderer,
         );
         paint_state.last_items = items;
@@ -595,6 +622,7 @@ enum ProviderIconKind {
 }
 
 struct StripCell {
+    stock: Option<(String, u32)>,
     icon: ProviderIconKind,
     value_text: String,
     percent: f32,
@@ -615,12 +643,14 @@ fn build_cells(
             match s.select_primary(metric_mode) {
                 // 优先展示有效数值；失败状态若由调度器保留了上次有效值，同样按正常用量渲染
                 Some(w) => StripCell {
+                    stock: None,
                     icon,
                     value_text: format!("{:.0}%", w.used_percent),
                     percent: w.used_percent,
                     is_error: false,
                 },
                 None if matches!(s.status, ProviderStatus::Ok) => StripCell {
+                    stock: None,
                     icon,
                     value_text: "--".to_string(),
                     percent: 0.0,
@@ -628,6 +658,7 @@ fn build_cells(
                 },
                 // 首次失败且无历史数据时统一显示 !
                 None => StripCell {
+                    stock: None,
                     icon,
                     value_text: "!".to_string(),
                     percent: 0.0,
@@ -1149,6 +1180,20 @@ fn draw_strip_d2d(
             let cx0 = cells_x0 + (i as f32) * cell_w;
             let bx0 = cx0 + bar_margin;
             let bw = (cell_w - bar_margin * 2.0).max(10.0);
+
+            if let Some((name, color)) = &cell.stock {
+                let change = rgba_f((color >> 16) as u8, (color >> 8) as u8, *color as u8, 255);
+                for (text, top, bottom, ink) in [
+                    (name, icon_top, val_y0, val_color),
+                    (&cell.value_text, val_y0, bar_y + bar_h, change),
+                ] {
+                    brush.SetColor(&ink);
+                    let rect = D2D_RECT_F { left: cx0, top, right: cx0 + cell_w, bottom };
+                    rt.DrawText(&text.encode_utf16().collect::<Vec<_>>(), fmt_val, &rect, brush,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                }
+                continue;
+            }
 
             // 进度条轨道
             let track_rr = D2D1_ROUNDED_RECT {

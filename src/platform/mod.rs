@@ -106,6 +106,10 @@ fn estimate_expanded_logical_height(
         return cfg.overlay.expanded_height;
     };
 
+    let market_h = if cfg.market.enabled {
+        cfg.market.watchlist.len() as i32 * if text_only { 26 } else if cfg.market.show_chart { 100 } else { 44 }
+    } else { 0 };
+    if list.is_empty() && market_h > 0 { return (24 + header_h + market_h).max(64); }
     if list.is_empty() {
         return (24 + header_h + 40).max(80);
     }
@@ -141,6 +145,7 @@ fn estimate_expanded_logical_height(
         h.max(min_h)
     };
     // 存在有效更新时间时统一追加底部时间戳行高度（普通模式 +24，纯文字模式 +20）
+    let base = base + market_h;
     let has_timestamp = list.iter().any(|s| s.updated_at > 0);
     if has_timestamp {
         base + if text_only { 20 } else { 24 }
@@ -250,6 +255,8 @@ pub struct UiRuntimeState {
     measured_heights: Mutex<MeasuredHeightsCache>,
     /// 主展板标题栏「设置」按钮热区（窗口内逻辑像素；关闭标题栏或贴边收起态时无效）
     settings_button_rect: Mutex<Option<LogicalRect>>,
+    /// 穿透时由平台只读采集鼠标位置，坐标相对展板画布。
+    chart_cursor: Mutex<Option<(i32, i32)>>,
     /// 最近一次主展板快照结构指纹（供无 SnapshotStore 引用的拖拽收敛读取匹配的实测高度）
     last_board_layout_sig: AtomicU64,
     /// 打开或激活设置主窗口的请求标记
@@ -317,6 +324,7 @@ impl UiRuntimeState {
             board_layout: Mutex::new(initial_layout),
             measured_heights: Mutex::new(MeasuredHeightsCache::default()),
             settings_button_rect: Mutex::new(None),
+            chart_cursor: Mutex::new(None),
             last_board_layout_sig: AtomicU64::new(0),
             settings_open_requested: AtomicBool::new(false),
             settings_about_requested: AtomicBool::new(false),
@@ -512,6 +520,19 @@ impl UiRuntimeState {
     }
 
     /// 获取当前有效的标题栏「设置」按钮热区（仅开启标题栏且处于非贴边收起态时返回）
+    pub fn set_chart_cursor(&self, cursor: Option<(i32, i32)>) {
+        let mut last = self.chart_cursor.lock().unwrap();
+        if *last != cursor {
+            *last = cursor;
+            drop(last);
+            self.notify_ui();
+        }
+    }
+
+    pub fn chart_cursor(&self) -> Option<(i32, i32)> {
+        *self.chart_cursor.lock().unwrap()
+    }
+
     pub fn settings_button_rect(&self) -> Option<LogicalRect> {
         if !self.is_overlay_enabled()
             || !self.show_header()
@@ -1006,6 +1027,14 @@ impl UiRuntimeState {
             return true;
         }
         false
+    }
+
+    pub fn update_market(&self, market: crate::core::market::MarketConfig, persist: bool) {
+        if let Ok(mut cfg) = self.config.lock() {
+            cfg.market = market;
+            if persist { let _ = cfg.save(); }
+        }
+        self.bump();
     }
 
     pub fn config_snapshot(&self) -> AppConfig {

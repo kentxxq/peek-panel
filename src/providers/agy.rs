@@ -174,7 +174,7 @@ fn parse_agy_usage(
         }
     }
 
-    // 选取已用比例最高（最紧张）的桶作为紧凑态主显示指标；全部过滤时保持 None
+    // 选取已用比例最高（最紧张）的桶作为主显示指标；全部过滤时保持 None
     let primary = windows
         .iter()
         .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
