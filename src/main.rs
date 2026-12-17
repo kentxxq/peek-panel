@@ -1,18 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+extern crate gpui_kit as gpui;
+
 mod core;
 mod platform;
 mod providers;
 mod ui;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    App, AsyncApp, Bounds, Point, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, prelude::*, px, size,
+    App, AsyncApp, Bounds, Entity, Point, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, prelude::*, px, size,
 };
+use gpui_kit::base::Root;
+use gpui_kit::component::Theme;
 
 use crate::core::config::AppConfig;
 use crate::core::logging;
@@ -67,7 +73,11 @@ fn main() {
         });
     }
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        Theme::sync_system_appearance(None, cx);
         let store_all = Arc::clone(&store);
         let ui_all = Arc::clone(&ui_state);
         let update_all = Arc::clone(&update_manager);
@@ -112,7 +122,9 @@ fn main() {
                 {
                     board_hwnd_out.store(h, Ordering::Release);
                 }
-                cx.new(|cx| BoardView::new(store_board, ui_board, cx))
+                let view = cx.new(|cx| BoardView::new(store_board, ui_board, cx));
+                // 透明浮窗显式覆盖 Root 默认主题背景，避免固定透明画布被整块底色填充
+                cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
             });
             if let Err(err) = board_task.await {
                 eprintln!("open board window failed: {err:?}");
@@ -163,7 +175,8 @@ fn main() {
                 if let Some(h) = platform::macos::attach_tray_card_window(window) {
                     card_hwnd_out.store(h, Ordering::Release);
                 }
-                cx.new(|cx| TrayCardView::new(store_card, ui_card, cx))
+                let view = cx.new(|cx| TrayCardView::new(store_card, ui_card, cx));
+                cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
             });
             if let Err(err) = card_task.await {
                 eprintln!("open tray card window failed: {err:?}");
@@ -204,7 +217,7 @@ fn main() {
             spawn_settings_window_watcher(store_all, ui_all, update_all, cx);
         })
         .detach();
-    });
+        });
 }
 
 /// 监听设置主窗口唤起请求（已打开则激活置顶，关闭仅关闭窗口不退出程序）
@@ -215,7 +228,8 @@ fn spawn_settings_window_watcher(
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let mut settings_handle: Option<WindowHandle<SettingsView>> = None;
+        let mut settings_handle: Option<WindowHandle<Root>> = None;
+        let mut settings_view: Option<Entity<SettingsView>> = None;
         let settings_hwnd = Arc::new(AtomicIsize::new(0));
 
         loop {
@@ -234,10 +248,11 @@ fn spawn_settings_window_watcher(
 
             // 若设置主窗口已存在，直接激活并恢复置顶
             if let Some(handle) = settings_handle {
+                let view = settings_view.clone();
                 let alive = handle
-                    .update(cx, |view, window, cx| {
-                        if open_about {
-                            view.show_about_section(cx);
+                    .update(cx, |_root, window, _cx| {
+                        if open_about && let Some(view) = &view {
+                            let _ = view.update(_cx, |view, cx| view.show_about_section(cx));
                         }
                         window.activate_window();
                     })
@@ -248,6 +263,7 @@ fn spawn_settings_window_watcher(
                     continue;
                 }
                 settings_handle = None;
+                settings_view = None;
                 settings_hwnd.store(0, Ordering::Release);
             }
 
@@ -276,19 +292,26 @@ fn spawn_settings_window_watcher(
             let ui_win = Arc::clone(&ui_state);
             let update_win = Arc::clone(&update_manager);
             let hwnd_out = Arc::clone(&settings_hwnd);
+            let view_out: Rc<RefCell<Option<Entity<SettingsView>>>> = Rc::new(RefCell::new(None));
+            let view_slot = Rc::clone(&view_out);
             hwnd_out.store(0, Ordering::Release);
 
-            let open_task = cx.open_window(options, move |_window, cx| {
+            let open_task = cx.open_window(options, move |window, cx| {
                 #[cfg(target_os = "windows")]
-                if let Some(h) = platform::windows::attach_settings_window(_window) {
+                if let Some(h) = platform::windows::attach_settings_window(window) {
                     hwnd_out.store(h, Ordering::Release);
                 }
-                cx.new(|cx| SettingsView::new(store_win, ui_win, update_win, open_about, cx))
+                let view = cx.new(|cx| {
+                    SettingsView::new(store_win, ui_win, update_win, open_about, window, cx)
+                });
+                *view_slot.borrow_mut() = Some(view.clone());
+                cx.new(|cx| Root::new(view, window, cx))
             });
 
             match open_task.await {
                 Ok(handle) => {
                     settings_handle = Some(handle);
+                    settings_view = view_out.borrow_mut().take();
                     #[cfg(target_os = "windows")]
                     platform::windows::bring_window_to_front(settings_hwnd.load(Ordering::Acquire));
                 }

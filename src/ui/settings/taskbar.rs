@@ -1,4 +1,5 @@
 use super::*;
+use gpui::{Bounds, FontWeight, Pixels, relative, rgb, rgba};
 use crate::core::config::{
     ProviderConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
@@ -640,53 +641,41 @@ fn render_style_card(
     title: &'static str,
     selected: bool,
     preview: AnyElement,
+    title_color: gpui::Hsla,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    div()
-        .id(id)
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .w(px(148.0))
+    Button::new(id)
+        .ghost()
+        .selected(selected)
+        .w(px(180.0))
+        .h(px(86.0))
         .p(px(8.0))
         .rounded(px(8.0))
-        .cursor_pointer()
-        .bg(if selected {
-            rgba(BG_ACCENT_SOFT)
-        } else {
-            rgba(BG_CONTROL)
-        })
-        .border_1()
-        .border_color(if selected {
-            rgb(theme::COLOR_INFO)
-        } else {
-            rgba(theme::BORDER_SUBTLE)
-        })
-        .hover(|style| style.bg(rgba(BG_CONTROL_HOVER)))
-        .on_click(on_click)
         .child(
-            div()
-                .h(px(48.0))
+            v_flex()
                 .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.0))
-                .bg(rgb(0x101827))
-                .overflow_hidden()
-                .child(preview),
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .h(px(48.0))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.0))
+                        .bg(rgb(0x101827))
+                        .overflow_hidden()
+                        .child(preview),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(title_color)
+                        .child(title),
+                ),
         )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if selected {
-                    rgb(theme::COLOR_INFO)
-                } else {
-                    rgb(theme::TEXT_PRIMARY)
-                })
-                .child(title),
-        )
+        .on_click(on_click)
         .into_any_element()
 }
 
@@ -797,8 +786,13 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn render_taskbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_taskbar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let cfg = self.ui_state.config_snapshot();
+        let foreground = cx.theme().foreground;
         let taskbar_on = self.ui_state.is_taskbar_enabled();
         let avoid_overlap = self.ui_state.is_taskbar_avoid_overlap();
         let max_items = cfg.taskbar.max_items.clamp(1, 5);
@@ -808,154 +802,178 @@ impl SettingsView {
         let stock_style = cfg.taskbar.stock_style;
         let text_size = cfg.taskbar.text_size;
 
-        let size_options = [
-            (TaskbarTextSize::Large, "大", 0),
-            (TaskbarTextSize::Small, "小", 1),
-        ];
-        let mut size_group = div().flex().items_center().gap(px(4.0));
-        for (size, label, idx) in size_options {
-            size_group = size_group.child(segment_button(
-                ElementId::named_usize("tb-text-size", idx),
-                label.to_string(),
-                text_size == size,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_taskbar_text_size(size);
-                    cx.notify();
-                }),
-            ));
-        }
+        sync_slider(&self.taskbar_offset_slider, offset_x as f32, window, cx);
 
-        let modes = [
-            (TaskbarBoundsMode::Lightweight, "轻量估算", 0),
-            (TaskbarBoundsMode::Uia, "UIA 精准", 1),
-        ];
-        let mut mode_group = div().flex().items_center().gap(px(4.0));
-        for (mode, label, idx) in modes {
-            mode_group = mode_group.child(segment_button(
-                ElementId::named_usize("tb-bounds-mode", idx),
-                label.to_string(),
-                bounds_mode == mode,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_taskbar_bounds_mode(mode);
-                    cx.notify();
-                }),
-            ));
-        }
+        let size_selected = if text_size == TaskbarTextSize::Large {
+            0
+        } else {
+            1
+        };
+        let size_group = button_group(
+            "tb-text-size",
+            &["大", "小"],
+            Some(size_selected),
+            cx,
+            move |this, ix, cx| {
+                let size = if ix == 0 {
+                    TaskbarTextSize::Large
+                } else {
+                    TaskbarTextSize::Small
+                };
+                this.ui_state.set_taskbar_text_size(size);
+                cx.notify();
+            },
+        )
+        .into_any_element();
+
+        let max_group = button_group(
+            "taskbar-max",
+            &["1", "2", "3", "4", "5"],
+            Some(max_items - 1),
+            cx,
+            move |this, ix, cx| {
+                this.ui_state.set_taskbar_max_items(ix + 1);
+                cx.notify();
+            },
+        )
+        .into_any_element();
+
+        let basic_group = form_group(
+            "group-taskbar-basic",
+            "基础",
+            foreground,
+            vec![
+                field_right(
+                    "任务栏状态条",
+                    switch_control(
+                        "toggle-taskbar",
+                        taskbar_on,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.is_taskbar_enabled();
+                            this.ui_state.set_taskbar_enabled(next);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+                field_right("任务栏展示数量", max_group),
+                field_right("文字大小", size_group),
+            ],
+        );
+
+        let modes = [TaskbarBoundsMode::Lightweight, TaskbarBoundsMode::Uia];
+        let mode_selected = modes
+            .iter()
+            .position(|&mode| mode == bounds_mode);
+        let mode_group = button_group(
+            "tb-bounds-mode",
+            &["轻量估算", "UIA 精准"],
+            mode_selected,
+            cx,
+            move |this, ix, cx| {
+                this.ui_state.set_taskbar_bounds_mode(modes[ix]);
+                cx.notify();
+            },
+        )
+        .into_any_element();
 
         let offset_label = if offset_x > 0 {
             format!("+{offset_x}px")
         } else {
             format!("{offset_x}px")
         };
-        let offset_control = div()
-            .flex()
+        let offset_control = h_flex()
             .items_center()
             .gap(px(8.0))
-            .child(stepper_control(
-                "tb-offset-dec",
-                "tb-offset-inc",
+            .child(slider_control(
+                &self.taskbar_offset_slider,
+                "任务栏水平偏移",
                 offset_label,
-                offset_x > TASKBAR_OFFSET_X_MIN,
-                offset_x < TASKBAR_OFFSET_X_MAX,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state
-                        .set_taskbar_offset_x((offset_x - 8).max(TASKBAR_OFFSET_X_MIN));
-                    cx.notify();
-                }),
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state
-                        .set_taskbar_offset_x((offset_x + 8).min(TASKBAR_OFFSET_X_MAX));
-                    cx.notify();
-                }),
+                180.0,
             ))
             .when(offset_x != 0, |el| {
-                el.child(action_button(
-                    "tb-offset-reset",
-                    "重置",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.ui_state.set_taskbar_offset_x(0);
-                        cx.notify();
-                    }),
-                ))
+                el.child(
+                    Button::new("tb-offset-reset")
+                        .small()
+                        .outline()
+                        .label("重置")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ui_state.set_taskbar_offset_x(0);
+                            cx.notify();
+                        })),
+                )
             })
             .into_any_element();
 
-        let card = section_card()
-            .child(setting_row(
-                "任务栏状态条",
-                toggle_switch(
-                    "toggle-taskbar",
-                    taskbar_on,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ui_state.is_taskbar_enabled();
-                        this.ui_state.set_taskbar_enabled(next);
-                        cx.notify();
-                    }),
+        let position_group = form_group(
+            "group-taskbar-position",
+            "位置避让",
+            foreground,
+            vec![
+                field_right(
+                    "自动避让其他任务栏插件",
+                    switch_control(
+                        "toggle-taskbar-avoid",
+                        avoid_overlap,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.is_taskbar_avoid_overlap();
+                            this.ui_state.set_taskbar_avoid_overlap(next);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
                 ),
-            ))
-            .child(row_divider())
-            .child(setting_row(
-                "自动避让其他任务栏插件",
-                toggle_switch(
-                    "toggle-taskbar-avoid",
-                    avoid_overlap,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ui_state.is_taskbar_avoid_overlap();
-                        this.ui_state.set_taskbar_avoid_overlap(next);
-                        cx.notify();
-                    }),
-                ),
-            ))
-            .child(row_divider())
-            .child(setting_row(
-                "任务栏展示数量",
-                stepper_control(
-                    "taskbar-max-dec",
-                    "taskbar-max-inc",
-                    format!("{max_items}"),
-                    max_items > 1,
-                    max_items < 5,
-                    cx.listener(move |this, _, _, cx| {
-                        this.ui_state.set_taskbar_max_items(max_items.saturating_sub(1));
-                        cx.notify();
-                    }),
-                    cx.listener(move |this, _, _, cx| {
-                        this.ui_state.set_taskbar_max_items(max_items + 1);
-                        cx.notify();
-                    }),
-                ),
-            ))
-            .child(row_divider())
-            .child(setting_row("文字大小", size_group.into_any_element()))
-            .child(row_divider())
-            .child(setting_row("任务栏边界探测", mode_group.into_any_element()))
-            .child(row_divider())
-            .child(setting_row("任务栏水平偏移", offset_control));
+                field_right("任务栏边界探测", mode_group),
+                field_right("任务栏水平偏移", offset_control),
+            ],
+        );
 
         let token_preview = self.token_preview_data();
         let token_icon = self.token_preview_icon();
         let stock_preview = self.stock_preview_data();
-        let mut token_cards = div().flex().flex_wrap().gap(px(8.0));
+        let primary = cx.theme().primary;
+        let token_title_color = if token_style == TaskbarTokenStyle::default() {
+            primary
+        } else {
+            foreground
+        };
+        let stock_title_color = if stock_style == TaskbarStockStyle::default() {
+            primary
+        } else {
+            foreground
+        };
+        let mut token_cards = h_flex().w_full().flex_wrap().gap(px(8.0));
         for (idx, style) in TOKEN_STYLES.into_iter().enumerate() {
             token_cards = token_cards.child(render_style_card(
                 ElementId::named_usize("tb-token-style", idx),
                 token_style_label(style),
                 token_style == style,
                 preview_token_style(style, &token_preview, token_icon, text_size),
+                if token_style == style {
+                    primary
+                } else {
+                    token_title_color
+                },
                 cx.listener(move |this, _, _, cx| {
                     this.ui_state.set_taskbar_token_style(style);
                     cx.notify();
                 }),
             ));
         }
-        let mut stock_cards = div().flex().flex_wrap().gap(px(8.0));
+        let mut stock_cards = h_flex().w_full().flex_wrap().gap(px(8.0));
         for (idx, style) in STOCK_STYLES.into_iter().enumerate() {
             stock_cards = stock_cards.child(render_style_card(
                 ElementId::named_usize("tb-stock-style", idx),
                 stock_style_label(style),
                 stock_style == style,
                 preview_stock_style(style, &stock_preview, text_size),
+                if stock_style == style {
+                    primary
+                } else {
+                    stock_title_color
+                },
                 cx.listener(move |this, _, _, cx| {
                     this.ui_state.set_taskbar_stock_style(style);
                     cx.notify();
@@ -963,40 +981,16 @@ impl SettingsView {
             ));
         }
 
-        let style_card = section_card()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .py(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .child("Token 样式"),
-                    )
-                    .child(token_cards),
-            )
-            .child(row_divider())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .py(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .child("股票样式"),
-                    )
-                    .child(stock_cards),
-            );
+        let token_group = group_box("group-taskbar-token", "Token 样式", foreground)
+            .child(token_cards.into_any_element())
+            .into_any_element();
+        let stock_group = group_box("group-taskbar-stock", "股票样式", foreground)
+            .child(stock_cards.into_any_element())
+            .into_any_element();
 
         section_page(
             "Windows 任务栏",
-            vec![card.into_any_element(), style_card.into_any_element()],
+            vec![basic_group, token_group, stock_group, position_group],
         )
     }
 }

@@ -1,5 +1,7 @@
 use super::*;
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+
 /// 设置主窗口左侧分组
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsSection {
@@ -32,6 +34,17 @@ impl SettingsSection {
         }
     }
 
+    fn icon(self) -> IconName {
+        match self {
+            Self::General => IconName::Settings2,
+            Self::Overlay => IconName::LayoutDashboard,
+            Self::Taskbar => IconName::PanelBottom,
+            Self::Providers => IconName::ChartPie,
+            Self::Market => IconName::Globe,
+            Self::About => IconName::Info,
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
             Self::General => "nav-general",
@@ -44,130 +57,151 @@ impl SettingsSection {
     }
 }
 
+fn sidebar_menu_item(
+    section: SettingsSection,
+    active: bool,
+    dot: bool,
+    cx: &mut Context<SettingsView>,
+) -> SidebarMenuItem {
+    let item = SidebarMenuItem::new(section.label())
+        .id(section.id())
+        .icon(Icon::new(section.icon()).with_size(px(16.0)))
+        .active(active)
+        .min_h(px(36.0));
+    let item = if dot {
+        item.suffix(|_, cx| {
+            div()
+                .size(px(7.0))
+                .rounded(px(3.5))
+                .bg(cx.theme().primary)
+                .into_any_element()
+        })
+    } else {
+        item
+    };
+    item.on_click(cx.listener(move |this, _, _, cx| {
+        this.switch_section(section, cx);
+    }))
+}
+
 impl SettingsView {
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_sidebar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let update_status = self.update_manager.status();
         let about_dot = matches!(
             update_status.phase,
             UpdatePhase::Available | UpdatePhase::Ready
         ) || (update_status.phase == UpdatePhase::Error
             && update_status.staged_path.is_some());
-        // 品牌区：正式版保持单行；DEV 版采用紧凑双行，避免在 164px 侧栏内被挤压截断
-        let brand = if app_identity::IS_DEV {
-            div()
-                .px(px(10.0))
-                .py(px(8.0))
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme::TEXT_PRIMARY))
-                        .child("Peek Panel"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(rgb(theme::TEXT_MUTED))
-                                .child(format!("v{CURRENT_VERSION}")),
-                        )
-                        .child(theme::dev_badge(&theme::TextPalette::LIGHT)),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .px(px(10.0))
-                .py(px(8.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme::TEXT_PRIMARY))
-                        .child("Peek Panel"),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child(format!("v{CURRENT_VERSION}")),
-                )
-                .into_any_element()
-        };
-        let mut nav = div()
-            .flex()
-            .flex_col()
-            .w(px(164.0))
-            .h_full()
-            .flex_shrink_0()
-            .bg(rgb(BG_SIDEBAR))
-            .border_r_1()
-            .border_color(rgba(theme::BORDER_SUBTLE))
-            .p(px(12.0))
-            .gap(px(4.0))
-            .child(brand);
+        let active = self.active_section;
+        let sidebar_fg = cx.theme().sidebar_foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let separator_color = cx.theme().sidebar_border;
 
+        let mut version_row = h_flex().items_center().gap(px(5.0)).child(
+            div()
+                .text_xs()
+                .text_color(muted_fg)
+                .child(format!("v{CURRENT_VERSION}")),
+        );
+        if app_identity::IS_DEV {
+            version_row = version_row.child(
+                Tag::warning()
+                    .xsmall()
+                    .rounded_full()
+                    .child("DEV"),
+            );
+        }
+
+        let brand = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                gpui::img(std::sync::Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    APP_ICON_PNG.to_vec(),
+                )))
+                .size(px(20.0))
+                .flex_shrink_0(),
+            )
+            .child(
+                v_flex()
+                    .min_w(px(0.0))
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(sidebar_fg)
+                            .child("Peek Panel"),
+                    )
+                    .child(version_row),
+            )
+            .into_any_element();
+
+        let mut top_items = Vec::new();
         for section in SettingsSection::ALL {
+            if matches!(
+                section,
+                SettingsSection::Providers | SettingsSection::Market | SettingsSection::About
+            ) {
+                continue;
+            }
             if section == SettingsSection::Taskbar && !cfg!(target_os = "windows") {
                 continue;
             }
-            if section == SettingsSection::About {
-                nav = nav.child(div().flex_1());
-            }
-            if section == SettingsSection::Providers {
-                nav = nav.child(div().h(px(8.0)));
-            }
-            let active = self.active_section == section;
-            let mut content = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .w_full()
-                .child(section.label());
-            if section == SettingsSection::About && about_dot {
-                content = content.child(
-                    div()
-                        .w(px(7.0))
-                        .h(px(7.0))
-                        .rounded(px(3.5))
-                        .bg(rgb(theme::COLOR_INFO)),
-                );
-            }
-            let item = div()
-                .id(section.id())
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .text_size(px(13.0))
-                .when(active, |el| {
-                    el.bg(rgba(BG_ACCENT_SOFT))
-                        .text_color(rgb(theme::COLOR_INFO))
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .when(!active, |el| {
-                    el.text_color(rgb(theme::TEXT_SECONDARY))
-                        .hover(|s| s.bg(rgba(BG_CONTROL)))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.active_section = section;
-                    cx.notify();
-                }))
-                .child(content);
-            nav = nav.child(item);
+            top_items.push(sidebar_menu_item(
+                section,
+                section == active,
+                false,
+                cx,
+            ));
         }
+        let mut bottom_items = Vec::new();
+        for section in [SettingsSection::Providers, SettingsSection::Market] {
+            bottom_items.push(sidebar_menu_item(
+                section,
+                section == active,
+                false,
+                cx,
+            ));
+        }
+        let about_item = sidebar_menu_item(
+            SettingsSection::About,
+            active == SettingsSection::About,
+            about_dot,
+            cx,
+        );
 
-        nav.into_any_element()
+        let footer = div()
+            .w_full()
+            .child(SidebarMenu::new().w_full().child(about_item).render(
+                "sidebar-about-menu",
+                window,
+                cx,
+            ))
+            .into_any_element();
+
+        Sidebar::new("settings-sidebar")
+            .w(px(180.0))
+            .collapsible(false)
+            .collapsed(false)
+            .header(brand)
+            .footer(footer)
+            .child(SidebarMenu::new().w_full().children(top_items))
+            .child(
+                SidebarMenu::new()
+                    .w_full()
+                    .mt(px(4.0))
+                    .pt(px(14.0))
+                    .border_t_1()
+                    .border_color(separator_color)
+                    .children(bottom_items),
+            )
+            .into_any_element()
     }
-
 }

@@ -1,291 +1,133 @@
 use super::*;
+use gpui::Hsla;
 
 pub(super) fn section_page(title: &'static str, blocks: Vec<AnyElement>) -> AnyElement {
-    let mut col = div()
-        .flex()
-        .flex_col()
+    let mut col = v_flex()
         .w_full()
         .min_w(px(0.0))
         .gap(px(14.0))
-        .child(
-            div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme::TEXT_PRIMARY))
-                .child(title),
-        );
-    for b in blocks {
-        col = col.child(b);
+        .child(div().text_lg().font_semibold().child(title));
+    for block in blocks {
+        col = col.child(block);
     }
     col.into_any_element()
 }
 
-pub(super) fn section_card() -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .min_w(px(0.0))
-        .px(px(14.0))
-        .py(px(8.0))
-        .rounded(px(10.0))
-        .bg(rgba(theme::BG_CARD))
-        .border_1()
-        .border_color(rgba(theme::BORDER_SUBTLE))
-}
-
-pub(super) fn row_divider() -> gpui::Div {
-    div()
-        .w_full()
-        .h(px(1.0))
-        .bg(rgba(theme::BORDER_SUBTLE))
-}
-
-pub(super) fn setting_row(label: &'static str, control: AnyElement) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .min_w(px(0.0))
-        .py(px(8.0))
-        .gap(px(12.0))
-        .child(
+pub(super) fn group_box(id: &'static str, title: &'static str, foreground: Hsla) -> GroupBox {
+    GroupBox::new()
+        .id(id)
+        .fill()
+        .title(
             div()
-                .flex_shrink_0()
-                .text_size(px(13.0))
-                .text_color(rgb(theme::TEXT_PRIMARY))
-                .child(label),
+                .text_sm()
+                .font_semibold()
+                .text_color(foreground)
+                .child(title),
         )
+}
+
+pub(super) fn form_group(
+    id: &'static str,
+    title: &'static str,
+    foreground: Hsla,
+    fields: Vec<Field>,
+) -> AnyElement {
+    group_box(id, title, foreground)
         .child(
-            div()
-                .min_w(px(0.0))
-                .flex_shrink_1()
-                .child(control),
+            Form::horizontal()
+                .label_width(px(132.0))
+                .children(fields),
         )
         .into_any_element()
 }
 
-pub(super) fn disabled_toggle_switch(checked: bool) -> AnyElement {
-    div()
-        .flex()
+pub(super) fn field_right(label: &'static str, control: AnyElement) -> Field {
+    Field::new()
+        .label(label)
         .items_center()
-        .w(px(40.0))
-        .h(px(22.0))
-        .px(px(3.0))
-        .rounded(px(11.0))
-        .opacity(0.45)
-        .when(checked, |el| el.bg(rgb(theme::COLOR_INFO)).justify_end())
-        .when(!checked, |el| el.bg(rgba(BG_CONTROL)).justify_start())
-        .child(
-            div()
-                .w(px(16.0))
-                .h(px(16.0))
-                .rounded(px(8.0))
-                .bg(rgb(theme::TEXT_MUTED)),
-        )
-        .into_any_element()
+        .child(div().flex().w_full().justify_end().child(control))
 }
 
-pub(super) fn toggle_switch(
+pub(super) fn field_full(label: &'static str, control: AnyElement) -> Field {
+    Field::new()
+        .label(label)
+        .child(div().w_full().child(control))
+}
+
+pub(super) fn switch_control(
     id: impl Into<ElementId>,
     checked: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .w(px(40.0))
-        .h(px(22.0))
-        .px(px(3.0))
-        .rounded(px(11.0))
-        .cursor_pointer()
-        .when(checked, |el| el.bg(rgb(theme::COLOR_INFO)).justify_end())
-        .when(!checked, |el| el.bg(rgba(BG_CONTROL)).justify_start())
+    disabled: bool,
+    on_click: impl Fn(&bool, &mut Window, &mut gpui::App) + 'static,
+) -> Switch {
+    Switch::new(id)
+        .checked(checked)
+        .disabled(disabled)
         .on_click(on_click)
+}
+
+pub(super) fn button_group(
+    id: &'static str,
+    labels: &[&'static str],
+    selected: Option<usize>,
+    cx: &mut Context<SettingsView>,
+    on_change: impl Fn(&mut SettingsView, usize, &mut Context<SettingsView>) + 'static,
+) -> ButtonGroup {
+    let group = ButtonGroup::new(id)
+        .small()
+        .on_click(cx.listener(
+            move |this, clicks: &Vec<usize>, _window, cx| {
+                if let Some(&ix) = clicks.first() {
+                    on_change(this, ix, cx);
+                }
+            },
+        ));
+    labels
+        .iter()
+        .enumerate()
+        .fold(group, |group, (ix, label)| {
+            group.child(
+                Button::new(ElementId::named_usize(format!("{id}-opt"), ix))
+                    .label(*label)
+                    .selected(selected == Some(ix)),
+            )
+        })
+}
+
+pub(super) fn slider_control(
+    state: &Entity<SliderState>,
+    accessibility_label: &'static str,
+    value_text: String,
+    width: f32,
+) -> AnyElement {
+    h_flex()
+        .items_center()
+        .gap(px(8.0))
         .child(
             div()
-                .w(px(16.0))
-                .h(px(16.0))
-                .rounded(px(8.0))
-                .bg(rgb(theme::TEXT_PRIMARY)),
+                .w(px(width))
+                .child(Slider::new(state).accessibility_label(accessibility_label)),
         )
-        .into_any_element()
-}
-
-pub(super) fn segment_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .px(px(9.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .text_size(px(12.0))
-        .when(selected, |el| {
-            el.bg(rgb(theme::COLOR_INFO))
-                .text_color(rgb(TEXT_ON_ACCENT))
-                .font_weight(FontWeight::MEDIUM)
-        })
-        .when(!selected, |el| {
-            el.bg(rgba(BG_CONTROL))
-                .text_color(rgb(theme::TEXT_SECONDARY))
-                .hover(|s| s.bg(rgba(BG_CONTROL_HOVER)))
-        })
-        .on_click(on_click)
-        .child(label.into())
-        .into_any_element()
-}
-
-pub(super) fn segment_status(label: impl Into<SharedString>, selected: bool) -> AnyElement {
-    div()
-        .px(px(9.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
-        .text_size(px(12.0))
-        .when(selected, |el| {
-            el.bg(rgb(theme::COLOR_INFO))
-                .text_color(rgb(TEXT_ON_ACCENT))
-                .font_weight(FontWeight::MEDIUM)
-        })
-        .when(!selected, |el| {
-            el.bg(rgba(BG_CONTROL))
-                .text_color(rgb(theme::TEXT_MUTED))
-        })
-        .child(label.into())
-        .into_any_element()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn stepper_control(
-    dec_id: impl Into<ElementId>,
-    inc_id: impl Into<ElementId>,
-    value: impl Into<SharedString>,
-    can_dec: bool,
-    can_inc: bool,
-    on_dec: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    on_inc: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let dec = div()
-        .id(dec_id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(24.0))
-        .h(px(24.0))
-        .rounded(px(5.0))
-        .bg(rgba(BG_CONTROL))
-        .text_size(px(13.0))
-        .when(can_dec, |el| {
-            el.cursor_pointer()
-                .text_color(rgb(theme::TEXT_PRIMARY))
-                .hover(|s| s.bg(rgba(BG_CONTROL_HOVER)))
-                .on_click(on_dec)
-        })
-        .when(!can_dec, |el| el.text_color(rgb(theme::TEXT_MUTED)))
-        .child("-");
-
-    let inc = div()
-        .id(inc_id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(24.0))
-        .h(px(24.0))
-        .rounded(px(5.0))
-        .bg(rgba(BG_CONTROL))
-        .text_size(px(13.0))
-        .when(can_inc, |el| {
-            el.cursor_pointer()
-                .text_color(rgb(theme::TEXT_PRIMARY))
-                .hover(|s| s.bg(rgba(BG_CONTROL_HOVER)))
-                .on_click(on_inc)
-        })
-        .when(!can_inc, |el| el.text_color(rgb(theme::TEXT_MUTED)))
-        .child("+");
-
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .child(dec)
         .child(
             div()
-                .min_w(px(40.0))
+                .min_w(px(44.0))
                 .flex()
-                .justify_center()
+                .justify_end()
                 .text_size(px(12.0))
-                .text_color(rgb(theme::TEXT_PRIMARY))
-                .child(value.into()),
+                .child(value_text),
         )
-        .child(inc)
         .into_any_element()
 }
 
-pub(super) fn action_button(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    primary: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    action_button_enabled(id, label, primary, true, on_click)
-}
-
-pub(super) fn action_button_enabled(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    primary: bool,
-    enabled: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let mut button = div()
-        .id(id)
-        .px(px(12.0))
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .text_size(px(12.0));
-    if enabled {
-        button = button.cursor_pointer();
-        button = if primary {
-            button
-                .bg(rgb(theme::COLOR_INFO))
-                .text_color(rgb(TEXT_ON_ACCENT))
-                .font_weight(FontWeight::MEDIUM)
-        } else {
-            button
-                .bg(rgba(BG_CONTROL))
-                .text_color(rgb(theme::TEXT_PRIMARY))
-                .hover(|s| s.bg(rgba(BG_CONTROL_HOVER)))
-        };
-        button = button.on_click(on_click);
-    } else {
-        button = button
-            .bg(rgba(BG_CONTROL))
-            .text_color(rgb(theme::TEXT_MUTED));
+pub(super) fn sync_slider(
+    state: &Entity<SliderState>,
+    value: f32,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    if (state.read(cx).value().end() - value).abs() > 0.01 {
+        state.update(cx, |state, cx| state.set_value(value, window, cx));
     }
-    button.child(label).into_any_element()
-}
-
-pub(super) fn prev_poll_preset(current: u64) -> Option<u64> {
-    POLL_PRESETS.iter().copied().rev().find(|&v| v < current)
-}
-
-pub(super) fn next_poll_preset(current: u64) -> Option<u64> {
-    POLL_PRESETS.iter().copied().find(|&v| v > current)
-}
-
-pub(super) fn snap_slider_ms(bounds: Bounds<Pixels>, cursor_x: Pixels, max_ms: u64, step_ms: u64) -> u64 {
-    let left = f32::from(bounds.origin.x);
-    let width = f32::from(bounds.size.width).max(1.0);
-    let ratio = ((f32::from(cursor_x) - left) / width).clamp(0.0, 1.0);
-    let raw = ratio * max_ms as f32;
-    let snapped = ((raw / step_ms as f32).round() as u64) * step_ms;
-    snapped.min(max_ms)
 }
 
 pub(super) fn format_interval(secs: u64) -> String {

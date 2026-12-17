@@ -1,5 +1,10 @@
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement, Rgba, div, prelude::*, px, relative, rgb, rgba, svg,
+    AnyElement, ElementId, FontWeight, IntoElement, Rgba, div, prelude::*, px, rgb, rgba, svg,
+};
+use gpui_kit::component::{
+    Disableable, Icon, IconName, Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    progress::Progress,
 };
 
 use crate::core::app_identity;
@@ -9,7 +14,6 @@ use crate::core::model::{
 
 pub const BG_PANEL: u32 = 0x1316_20EB;
 pub const BG_CARD: u32 = 0x1C20_30DD;
-pub const BG_TRACK: u32 = 0x2B31_47FF;
 pub const BORDER_SUBTLE: u32 = 0x333B_57CC;
 pub const BORDER_DRAG: u32 = 0x60A5_FAFF;
 
@@ -21,9 +25,6 @@ pub const COLOR_OK: u32 = 0x34D399;
 pub const COLOR_WARN: u32 = 0xFBBF24;
 pub const COLOR_CRIT: u32 = 0xFB7185;
 pub const COLOR_INFO: u32 = 0x60A5FA;
-
-/// 标题栏设置按钮齿轮图标（SVG 轮廓，由 GPUI 按文本色着色渲染）
-pub const SETTINGS_GEAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>"##;
 
 /// 数据源刷新失败但保留旧值时的紧凑黄色警示三角图标
 pub const WARNING_TRIANGLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>"##;
@@ -38,7 +39,6 @@ pub struct TextPalette {
     pub color_warn: u32,
     pub color_crit: u32,
     pub color_info: u32,
-    pub track_bg: u32,
 }
 
 impl TextPalette {
@@ -51,7 +51,6 @@ impl TextPalette {
         color_warn: COLOR_WARN,
         color_crit: COLOR_CRIT,
         color_info: COLOR_INFO,
-        track_bg: BG_TRACK,
     };
 
     /// 深色文字色板（高对比度色阶，适配浅色桌面透明底）
@@ -63,7 +62,6 @@ impl TextPalette {
         color_warn: 0xB45309,
         color_crit: 0xDC2626,
         color_info: 0x2563EB,
-        track_bg: 0x0F17_2A26,
     };
 
     /// 按已用百分比返回当前色板下的状态色（绿 / 黄 / 红）
@@ -93,37 +91,21 @@ pub fn settings_icon_button(
     interactive: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let dark_text = palette.text_primary == TextPalette::DARK.text_primary;
-    let btn_hover_bg = if dark_text {
-        rgba(0x0F17_2A14)
-    } else {
-        rgba(0xFFFF_FF1A)
-    };
-    let text_primary_color = palette.text_primary;
-    let mut button = div()
-        .id(id)
-        .group(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(20.0))
-        .h(px(20.0))
-        .rounded(px(5.0));
+    let mut button = Button::new(id)
+        .ghost()
+        .icon(Icon::new(IconName::Settings).with_size(px(12.0)))
+        .size(px(20.0))
+        .rounded(px(5.0))
+        .p_0()
+        .text_color(rgb(palette.text_secondary));
     if interactive {
         button = button
             .cursor_pointer()
-            .hover(move |s| s.bg(btn_hover_bg))
             .on_click(on_click);
+    } else {
+        button = button.disabled(true).selected(false);
     }
-    button
-        .child(
-            svg()
-                .data(SETTINGS_GEAR_SVG)
-                .size(px(12.0))
-                .text_color(rgb(palette.text_secondary))
-                .group_hover(id, move |s| s.text_color(rgb(text_primary_color))),
-        )
-        .into_any_element()
+    button.into_any_element()
 }
 
 /// 紧凑 DEV 徽标（跟随文字色板在深浅背景间切换前景色）
@@ -202,22 +184,18 @@ pub fn usage_color(used_percent: f32) -> Rgba {
     TextPalette::LIGHT.usage_color(used_percent)
 }
 
-/// 精简进度条组件
-pub fn progress_bar(used_percent: f32, height_px: f32, palette: &TextPalette) -> Div {
-    let ratio = (used_percent / 100.0).clamp(0.0, 1.0);
-    div()
-        .w_full()
-        .h(px(height_px))
-        .rounded(px(height_px / 2.0))
-        .bg(rgba(palette.track_bg))
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(relative(ratio))
-                .rounded(px(height_px / 2.0))
-                .bg(palette.usage_color(used_percent)),
-        )
+/// 精简进度条组件（使用 GPUI Kit 内置 Progress）
+pub fn progress_bar(
+    id: impl Into<ElementId>,
+    used_percent: f32,
+    height_px: f32,
+    palette: &TextPalette,
+) -> AnyElement {
+    Progress::new(id)
+        .value(used_percent.clamp(0.0, 100.0))
+        .color(palette.usage_color(used_percent))
+        .with_size(px(height_px))
+        .into_any_element()
 }
 
 /// 订阅套餐类型低侵入中性胶囊标签
@@ -438,7 +416,7 @@ pub fn detailed_provider_card(
 
     if snap.windows.is_empty() {
         if let Some(primary) = &snap.primary {
-            card = card.child(window_row(primary, palette));
+            card = card.child(window_row(primary, palette, format!("{}-primary", snap.provider_id)));
         } else if matches!(snap.status, ProviderStatus::Ok) {
             card = card.child(
                 div()
@@ -448,8 +426,12 @@ pub fn detailed_provider_card(
             );
         }
     } else {
-        for win in ordered_windows_for_display(snap) {
-            card = card.child(window_row(win, palette));
+        for (idx, win) in ordered_windows_for_display(snap).into_iter().enumerate() {
+            card = card.child(window_row(
+                win,
+                palette,
+                format!("{}-{idx}-{}", snap.provider_id, win.id),
+            ));
         }
     }
 
@@ -532,8 +514,9 @@ fn format_window_meta(win: &QuotaWindow) -> String {
     meta.join(" · ")
 }
 
-fn window_row(win: &QuotaWindow, palette: &TextPalette) -> AnyElement {
+fn window_row(win: &QuotaWindow, palette: &TextPalette, id: impl Into<ElementId>) -> AnyElement {
     let meta_text = format_window_meta(win);
+    let progress_id = id.into();
 
     div()
         .flex()
@@ -571,7 +554,7 @@ fn window_row(win: &QuotaWindow, palette: &TextPalette) -> AnyElement {
                         ),
                 ),
         )
-        .child(progress_bar(win.used_percent, 4.0, palette))
+        .child(progress_bar(progress_id, win.used_percent, 4.0, palette))
         .into_any_element()
 }
 

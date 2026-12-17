@@ -1,97 +1,13 @@
 use super::*;
 
 impl SettingsView {
-    pub(super) fn apply_slider_x(&mut self, kind: DelaySliderKind, cursor_x: Pixels, cx: &mut Context<Self>) {
-        let bounds = self.slider_tracks[kind.index()].get();
-        if f32::from(bounds.size.width) <= 1.0 {
-            return;
-        }
-        let ms = snap_slider_ms(bounds, cursor_x, kind.max_ms(), 10);
-        match kind {
-            DelaySliderKind::Trigger => self.ui_state.set_hover_trigger_delay_ms(ms),
-            DelaySliderKind::Leave => self.ui_state.set_hover_leave_delay_ms(ms),
-            DelaySliderKind::TrayHover => self.ui_state.set_tray_hover_delay_ms(ms),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn render_delay_slider(
+    pub(super) fn render_overlay(
         &self,
-        kind: DelaySliderKind,
-        current_ms: u64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let max_ms = kind.max_ms();
-        let ratio = (current_ms as f32 / max_ms as f32).clamp(0.0, 1.0);
-        let track_slot = Rc::clone(&self.slider_tracks[kind.index()]);
-
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .w(px(214.0))
-                    .h(px(22.0))
-                    .px(px(7.0))
-                    .cursor_pointer()
-                    .on_children_prepainted(move |bounds, _window, _app| {
-                        if let Some(track_bounds) = bounds.first() {
-                            track_slot.set(*track_bounds);
-                        }
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                            this.dragging_slider = Some(kind);
-                            this.apply_slider_x(kind, event.position.x, cx);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(6.0))
-                            .rounded(px(3.0))
-                            .bg(rgba(theme::BG_TRACK))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio))
-                                    .rounded(px(3.0))
-                                    .bg(rgb(theme::COLOR_INFO)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(-4.0))
-                                    .left(relative(ratio))
-                                    .ml(px(-7.0))
-                                    .w(px(14.0))
-                                    .h(px(14.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgb(theme::TEXT_PRIMARY))
-                                    .border_1()
-                                    .border_color(rgb(theme::COLOR_INFO)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .min_w(px(46.0))
-                    .flex()
-                    .justify_end()
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
-                    .child(format!("{current_ms}ms")),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn render_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let cfg = self.ui_state.config_snapshot();
+        let foreground = cx.theme().foreground;
         let opacity_pct = (self.ui_state.opacity_ratio() * 100.0).round() as i32;
         let bg_opacity_pct = (self.ui_state.background_opacity_ratio() * 100.0).round() as i32;
         let show_header = self.ui_state.show_header();
@@ -107,122 +23,194 @@ impl SettingsView {
         let tray_hover_ms = cfg.tray.hover_delay_ms;
         let tray_leave_ms = cfg.tray.hide_delay_ms;
 
-        // 整体透明度预设 + 微调步进
-        let mut opacity_presets = div().flex().items_center().gap(px(4.0));
-        for pct in [55_i32, 70, 85, 100] {
-            let selected = (opacity_pct - pct).abs() <= 2;
-            opacity_presets = opacity_presets.child(segment_button(
-                ElementId::named_usize("opacity-preset", pct as usize),
-                format!("{pct}%"),
-                selected,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_opacity_ratio(pct as f32 / 100.0);
-                    cx.notify();
-                }),
-            ));
-        }
-        let opacity_control = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        sync_slider(&self.opacity_slider, opacity_pct as f32, window, cx);
+        sync_slider(&self.background_slider, bg_opacity_pct as f32, window, cx);
+        sync_slider(
+            &self.delay_sliders[DelaySliderKind::Trigger.index()],
+            trigger_ms.min(DelaySliderKind::Trigger.max_ms()) as f32,
+            window,
+            cx,
+        );
+        sync_slider(
+            &self.delay_sliders[DelaySliderKind::Leave.index()],
+            leave_ms.min(DelaySliderKind::Leave.max_ms()) as f32,
+            window,
+            cx,
+        );
+        sync_slider(
+            &self.delay_sliders[DelaySliderKind::TrayHover.index()],
+            tray_hover_ms.min(DelaySliderKind::TrayHover.max_ms()) as f32,
+            window,
+            cx,
+        );
+
+        let opacity_selected = OPACITY_PRESETS
+            .iter()
+            .position(|&pct| (opacity_pct - pct).abs() <= 2);
+        let opacity_presets = button_group(
+            "opacity-preset",
+            &["55%", "70%", "85%", "100%"],
+            opacity_selected,
+            cx,
+            move |this, ix, cx| {
+                this.ui_state
+                    .set_opacity_ratio(OPACITY_PRESETS[ix] as f32 / 100.0);
+                cx.notify();
+            },
+        )
+        .into_any_element();
+        let opacity_control = v_flex()
+            .items_end()
+            .gap(px(6.0))
             .child(opacity_presets)
-            .child(stepper_control(
-                "opacity-dec",
-                "opacity-inc",
+            .child(slider_control(
+                &self.opacity_slider,
+                "整体透明度",
                 format!("{opacity_pct}%"),
-                opacity_pct > 20,
-                opacity_pct < 100,
-                cx.listener(move |this, _, _, cx| {
-                    let next = ((opacity_pct - 5).max(20)) as f32 / 100.0;
-                    this.ui_state.set_opacity_ratio(next);
-                    cx.notify();
-                }),
-                cx.listener(move |this, _, _, cx| {
-                    let next = ((opacity_pct + 5).min(100)) as f32 / 100.0;
-                    this.ui_state.set_opacity_ratio(next);
-                    cx.notify();
-                }),
+                200.0,
             ))
             .into_any_element();
 
-        // 背景透明度预设 + 微调步进（0% 为彻底透明无框）
-        let mut bg_opacity_presets = div().flex().items_center().gap(px(4.0));
-        for pct in [0_i32, 35, 70, 100] {
-            let selected = (bg_opacity_pct - pct).abs() <= 2;
-            bg_opacity_presets = bg_opacity_presets.child(segment_button(
-                ElementId::named_usize("bg-opacity-preset", pct as usize),
-                format!("{pct}%"),
-                selected,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_background_opacity_ratio(pct as f32 / 100.0);
-                    cx.notify();
-                }),
-            ));
-        }
-        let bg_opacity_control = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+        let bg_opacity_selected = BG_OPACITY_PRESETS
+            .iter()
+            .position(|&pct| (bg_opacity_pct - pct).abs() <= 2);
+        let bg_opacity_presets = button_group(
+            "bg-opacity-preset",
+            &["0%", "35%", "70%", "100%"],
+            bg_opacity_selected,
+            cx,
+            move |this, ix, cx| {
+                this.ui_state
+                    .set_background_opacity_ratio(BG_OPACITY_PRESETS[ix] as f32 / 100.0);
+                cx.notify();
+            },
+        )
+        .into_any_element();
+        let bg_opacity_control = v_flex()
+            .items_end()
+            .gap(px(6.0))
             .child(bg_opacity_presets)
-            .child(stepper_control(
-                "bg-opacity-dec",
-                "bg-opacity-inc",
+            .child(slider_control(
+                &self.background_slider,
+                "背景透明度",
                 format!("{bg_opacity_pct}%"),
-                bg_opacity_pct > 0,
-                bg_opacity_pct < 100,
-                cx.listener(move |this, _, _, cx| {
-                    let next = ((bg_opacity_pct - 5).max(0)) as f32 / 100.0;
-                    this.ui_state.set_background_opacity_ratio(next);
-                    cx.notify();
-                }),
-                cx.listener(move |this, _, _, cx| {
-                    let next = ((bg_opacity_pct + 5).min(100)) as f32 / 100.0;
-                    this.ui_state.set_background_opacity_ratio(next);
-                    cx.notify();
-                }),
+                200.0,
             ))
             .into_any_element();
 
-        // 文字配色分段按钮
-        let text_themes = [
-            (OverlayTextTheme::Auto, "自动", 0),
-            (OverlayTextTheme::Light, "浅色", 1),
-            (OverlayTextTheme::Dark, "深色", 2),
+        let themes = [
+            OverlayTextTheme::Auto,
+            OverlayTextTheme::Light,
+            OverlayTextTheme::Dark,
         ];
-        let mut text_theme_group = div().flex().items_center().gap(px(4.0));
-        for (item, label, idx) in text_themes {
-            text_theme_group = text_theme_group.child(segment_button(
-                ElementId::named_usize("text-theme", idx),
-                label.to_string(),
-                text_theme == item,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_text_theme(item);
-                    cx.notify();
-                }),
-            ));
-        }
+        let theme_selected = themes.iter().position(|&theme| theme == text_theme);
+        let text_theme_group = button_group(
+            "text-theme",
+            &["自动", "浅色", "深色"],
+            theme_selected,
+            cx,
+            move |this, ix, cx| {
+                this.ui_state.set_text_theme(themes[ix]);
+                cx.notify();
+            },
+        )
+        .into_any_element();
 
-        // 拖拽解锁修饰键
         let modifiers = [
-            (DragModifier::Alt, "Alt", 0),
-            (DragModifier::Ctrl, "Ctrl", 1),
-            (DragModifier::Shift, "Shift", 2),
-            (DragModifier::CtrlAlt, "Ctrl+Alt", 3),
+            DragModifier::Alt,
+            DragModifier::Ctrl,
+            DragModifier::Shift,
+            DragModifier::CtrlAlt,
         ];
-        let mut modifier_group = div().flex().items_center().gap(px(4.0));
-        for (item, label, idx) in modifiers {
-            modifier_group = modifier_group.child(segment_button(
-                ElementId::named_usize("drag-mod", idx),
-                label.to_string(),
-                modifier == item,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_drag_modifier(item);
-                    cx.notify();
-                }),
-            ));
-        }
+        let modifier_selected = modifiers.iter().position(|&item| item == modifier);
+        let modifier_group = button_group(
+            "drag-mod",
+            &["Alt", "Ctrl", "Shift", "Ctrl+Alt"],
+            modifier_selected,
+            cx,
+            move |this, ix, cx| {
+                this.ui_state.set_drag_modifier(modifiers[ix]);
+                cx.notify();
+            },
+        )
+        .into_any_element();
 
-        // 响应速度预设（仅联动有效响应延迟，与动画效果解耦）
+        let appearance_group = form_group(
+            "group-overlay-appearance",
+            "外观",
+            foreground,
+            vec![
+                field_right("整体透明度", opacity_control),
+                field_right("背景透明度", bg_opacity_control),
+                field_right(
+                    "显示标题栏",
+                    switch_control(
+                        "toggle-show-header",
+                        show_header,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.show_header();
+                            this.ui_state.set_show_header(next);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+                field_right(
+                    "纯文字模式",
+                    switch_control(
+                        "toggle-text-only",
+                        text_only,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.is_text_only();
+                            this.ui_state.set_text_only(next);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+                field_right("文字配色", text_theme_group),
+            ],
+        );
+
+        let interaction_group = form_group(
+            "group-overlay-interaction",
+            "交互",
+            foreground,
+            vec![
+                field_right(
+                    "点击穿透",
+                    switch_control(
+                        "toggle-click-through",
+                        click_through,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.is_click_through();
+                            this.ui_state.set_click_through(next);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+                field_right("拖拽解锁键", modifier_group),
+                field_right(
+                    "靠边自动隐藏",
+                    switch_control(
+                        "toggle-dock-enabled",
+                        dock_enabled,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.is_dock_enabled();
+                            this.ui_state.set_dock_enabled(next);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+            ],
+        );
+
         let is_standard = trigger_ms == 90
             && leave_ms == 260
             && tray_hover_ms == 120
@@ -236,127 +224,88 @@ impl SettingsView {
             && tray_hover_ms == 0
             && tray_leave_ms == 0;
         let is_custom = !is_standard && !is_fast && !is_turbo;
-
-        let speed_presets = [
-            ("标准", is_standard, 90_u64, 260_u64, 120_u64, 0_usize),
-            ("快速", is_fast, 40, 150, 50, 1),
-            ("极速", is_turbo, 0, 0, 0, 2),
-        ];
-        let mut speed_group = div().flex().items_center().gap(px(4.0));
-        for (label, selected, t_ms, leave_ms, tr_ms, idx) in speed_presets {
-            speed_group = speed_group.child(segment_button(
-                ElementId::named_usize("speed-preset", idx),
-                label.to_string(),
-                selected,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.apply_speed_preset(t_ms, leave_ms, tr_ms);
-                    cx.notify();
-                }),
-            ));
+        let speed_selected = if is_standard {
+            Some(0)
+        } else if is_fast {
+            Some(1)
+        } else if is_turbo {
+            Some(2)
+        } else {
+            None
+        };
+        let speed_group = button_group(
+            "speed-preset",
+            &["标准", "快速", "极速"],
+            speed_selected,
+            cx,
+            move |this, ix, cx| {
+                let (trigger, leave, tray) = match ix {
+                    0 => (90, 260, 120),
+                    1 => (40, 150, 50),
+                    _ => (0, 0, 0),
+                };
+                this.ui_state.apply_speed_preset(trigger, leave, tray);
+                cx.notify();
+            },
+        );
+        let mut speed_control = h_flex().items_center().gap(px(8.0)).child(speed_group);
+        if is_custom {
+            speed_control = speed_control.child(Tag::secondary().xsmall().child("自定义"));
         }
-        speed_group = speed_group.child(segment_status("自定义", is_custom));
 
-        // 动画效果（独立控制展开/收起动画曲线，不修改响应延迟预设）
         let anim_styles = [
-            (AnimationStyle::Smooth, "顺滑", 0),
-            (AnimationStyle::Snappy, "疾速", 1),
-            (AnimationStyle::None, "关闭", 2),
+            AnimationStyle::Smooth,
+            AnimationStyle::Snappy,
+            AnimationStyle::None,
         ];
-        let mut anim_group = div().flex().items_center().gap(px(4.0));
-        for (style, label, idx) in anim_styles {
-            anim_group = anim_group.child(segment_button(
-                ElementId::named_usize("anim-style", idx),
-                label.to_string(),
-                anim_style == style,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_animation_style(style);
-                    cx.notify();
-                }),
-            ));
-        }
+        let anim_selected = anim_styles.iter().position(|&style| style == anim_style);
+        let anim_group = button_group(
+            "anim-style",
+            &["顺滑", "疾速", "关闭"],
+            anim_selected,
+            cx,
+            move |this, ix, cx| {
+                this.ui_state.set_animation_style(anim_styles[ix]);
+                cx.notify();
+            },
+        )
+        .into_any_element();
 
-        // 悬停触发延迟 / 移出收起延迟 / 托盘弹窗延迟（滑动条，支持 0ms 及 10ms 步长吸附）
-        let trigger_slider = self.render_delay_slider(DelaySliderKind::Trigger, trigger_ms, cx);
-        let leave_slider = self.render_delay_slider(DelaySliderKind::Leave, leave_ms, cx);
-        let tray_delay_slider =
-            self.render_delay_slider(DelaySliderKind::TrayHover, tray_hover_ms, cx);
+        let trigger_slider = slider_control(
+            &self.delay_sliders[DelaySliderKind::Trigger.index()],
+            "贴边滑出延迟",
+            format!("{trigger_ms}ms"),
+            210.0,
+        );
+        let leave_slider = slider_control(
+            &self.delay_sliders[DelaySliderKind::Leave.index()],
+            "移出收起延迟",
+            format!("{leave_ms}ms"),
+            210.0,
+        );
+        let tray_delay_slider = slider_control(
+            &self.delay_sliders[DelaySliderKind::TrayHover.index()],
+            "托盘弹窗延迟",
+            format!("{tray_hover_ms}ms"),
+            210.0,
+        );
 
-        let base_card = section_card()
-            .child(setting_row("整体透明度", opacity_control))
-            .child(row_divider())
-            .child(setting_row("背景透明度", bg_opacity_control))
-            .child(row_divider())
-            .child(setting_row(
-                "显示标题栏",
-                toggle_switch(
-                    "toggle-show-header",
-                    show_header,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ui_state.show_header();
-                        this.ui_state.set_show_header(next);
-                        cx.notify();
-                    }),
-                ),
-            ))
-            .child(row_divider())
-            .child(setting_row(
-                "纯文字模式",
-                toggle_switch(
-                    "toggle-text-only",
-                    text_only,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ui_state.is_text_only();
-                        this.ui_state.set_text_only(next);
-                        cx.notify();
-                    }),
-                ),
-            ))
-            .child(row_divider())
-            .child(setting_row("文字配色", text_theme_group.into_any_element()))
-            .child(row_divider())
-            .child(setting_row(
-                "点击穿透",
-                toggle_switch(
-                    "toggle-click-through",
-                    click_through,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ui_state.is_click_through();
-                        this.ui_state.set_click_through(next);
-                        cx.notify();
-                    }),
-                ),
-            ))
-            .child(row_divider())
-            .child(setting_row("拖拽解锁键", modifier_group.into_any_element()))
-            .child(row_divider())
-            .child(setting_row(
-                "靠边自动隐藏",
-                toggle_switch(
-                    "toggle-dock-enabled",
-                    dock_enabled,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.ui_state.is_dock_enabled();
-                        this.ui_state.set_dock_enabled(next);
-                        cx.notify();
-                    }),
-                ),
-            ));
-
-        let speed_card = section_card()
-            .child(setting_row("响应速度预设", speed_group.into_any_element()))
-            .child(row_divider())
-            .child(setting_row("动画效果", anim_group.into_any_element()))
-            .child(row_divider())
-            .child(setting_row("贴边滑出延迟", trigger_slider))
-            .child(row_divider())
-            .child(setting_row("移出收起延迟", leave_slider))
-            .child(row_divider())
-            .child(setting_row("托盘弹窗延迟", tray_delay_slider));
+        let delay_group = form_group(
+            "group-overlay-delay",
+            "贴边动画与延迟",
+            foreground,
+            vec![
+                field_right("响应速度预设", speed_control.into_any_element()),
+                field_right("动画效果", anim_group),
+                field_right("贴边滑出延迟", trigger_slider),
+                field_right("移出收起延迟", leave_slider),
+                field_right("托盘弹窗延迟", tray_delay_slider),
+            ],
+        );
 
         section_page(
             "展板与贴边",
-            vec![base_card.into_any_element(), speed_card.into_any_element()],
+            vec![appearance_group, interaction_group, delay_group],
         )
     }
-
 }

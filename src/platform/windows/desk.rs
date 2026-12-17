@@ -268,7 +268,7 @@ pub fn load_embedded_app_icon(cx: i32, cy: i32) -> Option<HICON> {
 
 /// 初始化设置主窗口外观（深色标题栏、Win11 圆角与全局统一应用图标）
 pub fn install_settings_window(hwnd: HWND) {
-    let dark = BOOL::from(true);
+    let dark = BOOL::from(!crate::platform::is_system_light_theme());
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,

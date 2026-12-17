@@ -1,42 +1,48 @@
+use std::collections::HashMap;
+
 use super::*;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 
 impl SettingsView {
     pub(super) fn render_providers(&self, cx: &mut Context<Self>) -> AnyElement {
         let cfg = self.ui_state.config_snapshot();
+        let foreground = cx.theme().foreground;
         let metric_mode = self.ui_state.primary_metric();
+        let metric_modes = [PrimaryMetricMode::FiveHour, PrimaryMetricMode::Highest];
+        let metric_selected = metric_modes.iter().position(|&mode| mode == metric_mode);
+        let metric_group = button_group(
+            "primary-metric",
+            &["5h 窗口", "最高值"],
+            metric_selected,
+            cx,
+            move |this, ix, cx| {
+                this.ui_state.set_primary_metric(metric_modes[ix]);
+                cx.notify();
+            },
+        )
+        .into_any_element();
 
-        let metric_modes = [
-            (PrimaryMetricMode::FiveHour, "5h 窗口", 0),
-            (PrimaryMetricMode::Highest, "最高值", 1),
-        ];
-        let mut metric_group = div().flex().items_center().gap(px(4.0));
-        for (mode, label, idx) in metric_modes {
-            metric_group = metric_group.child(segment_button(
-                ElementId::named_usize("primary-metric", idx),
-                label.to_string(),
-                metric_mode == mode,
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_primary_metric(mode);
-                    cx.notify();
-                }),
-            ));
-        }
-
-        let controls = section_card()
-            .child(setting_row("默认展示指标", metric_group.into_any_element()))
-            .child(row_divider())
-            .child(setting_row(
-                "额度数据",
-                action_button(
-                    "btn-refresh-now",
-                    "立即刷新",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.store.trigger_refresh();
-                        cx.notify();
-                    }),
+        let controls_group = form_group(
+            "group-tokens-controls",
+            "额度展示",
+            foreground,
+            vec![
+                field_right("默认展示指标", metric_group),
+                field_right(
+                    "额度数据",
+                    Button::new("btn-refresh-now")
+                        .small()
+                        .outline()
+                        .label("立即刷新")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.trigger_refresh();
+                            cx.notify();
+                        }))
+                        .into_any_element(),
                 ),
-            ));
+            ],
+        );
+
         let snap_map: HashMap<String, QuotaSnapshot> = self
             .store
             .list()
@@ -44,15 +50,18 @@ impl SettingsView {
             .map(|s| (s.provider_id.clone(), s))
             .collect();
 
-        let mut list = section_card();
+        let mut list = group_box("group-tokens-providers", "数据源", foreground);
         for (idx, provider) in cfg.providers.iter().enumerate() {
             if idx > 0 {
-                list = list.child(row_divider());
+                list = list.child(Separator::horizontal().w_full().h(px(1.0)));
             }
             list = list.child(self.render_provider_row(idx, provider, snap_map.get(provider.id()), cx));
         }
 
-        section_page("Token 数据", vec![controls.into_any_element(), list.into_any_element()])
+        section_page(
+            "Token 数据",
+            vec![controls_group, list.into_any_element()],
+        )
     }
 
     pub(super) fn render_provider_row(
@@ -66,106 +75,89 @@ impl SettingsView {
         let enabled = provider.enabled();
         let interval = provider.poll_interval_secs();
 
-        let (status_text, status_color) = if !enabled {
-            ("已停用", rgb(theme::TEXT_MUTED))
+        let status_tag = if !enabled {
+            Tag::secondary().xsmall().child("已停用")
         } else if let Some(snap) = snapshot {
             match &snap.status {
-                ProviderStatus::Ok => ("正常", rgb(theme::COLOR_OK)),
-                ProviderStatus::AuthMissing => ("未登录", rgb(theme::COLOR_WARN)),
-                ProviderStatus::RateLimited => ("429 限流", rgb(theme::COLOR_CRIT)),
-                ProviderStatus::Error(_) => ("异常", rgb(theme::COLOR_CRIT)),
+                ProviderStatus::Ok => Tag::success().xsmall().child("正常"),
+                ProviderStatus::AuthMissing => Tag::warning().xsmall().child("未登录"),
+                ProviderStatus::RateLimited => Tag::danger().xsmall().child("429 限流"),
+                ProviderStatus::Error(_) => Tag::danger().xsmall().child("异常"),
             }
         } else {
-            ("等待拉取", rgb(theme::TEXT_MUTED))
+            Tag::secondary().xsmall().child("等待拉取")
         };
 
         let plan_tag = snapshot
-            .and_then(|s| s.plan.as_deref())
-            .map(|plan| theme::plan_tag(plan, &theme::TextPalette::LIGHT));
+            .and_then(|s| s.plan.clone())
+            .map(|plan| Tag::secondary().xsmall().child(plan).into_any_element());
 
-        let prev_interval = prev_poll_preset(interval);
-        let next_interval = next_poll_preset(interval);
-        let id_dec = id.clone();
-        let id_inc = id.clone();
         let id_toggle = id.clone();
-        let id_pool = id;
+        let id_pool = id.clone();
+        let id_poll = id.clone();
+        let ui_state = Arc::clone(&self.ui_state);
+        let store = Arc::clone(&self.store);
 
-        let main_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let poll_button = Button::new(ElementId::named_usize("prov-int", idx))
+            .small()
+            .outline()
+            .label(format_interval(interval))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu: PopupMenu, _window, _cx| {
+                POLL_PRESETS.iter().fold(menu, |menu, &secs| {
+                    let ui_state = Arc::clone(&ui_state);
+                    let store = Arc::clone(&store);
+                    let provider_id = id_poll.clone();
+                    menu.item(
+                        PopupMenuItem::new(format_interval(secs))
+                            .checked(secs == interval)
+                            .on_click(move |_, _, _| {
+                                if ui_state.set_provider_poll_interval(&provider_id, secs) {
+                                    store.trigger_reload();
+                                }
+                            }),
+                    )
+                })
+            })
+            .into_any_element();
+
+        let main_row = h_flex()
             .w_full()
             .min_w(px(0.0))
-            .py(px(6.0))
+            .justify_between()
             .gap(px(12.0))
+            .py(px(2.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_flex()
+                    .flex_1()
                     .min_w(px(0.0))
-                    .flex_shrink_1()
+                    .gap(px(8.0))
+                    .flex_wrap()
                     .child(
                         div()
                             .min_w(px(0.0))
-                            .whitespace_normal()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .text_sm()
+                            .font_medium()
                             .child(provider.display_name().to_string()),
                     )
                     .when_some(plan_tag, |el, tag| el.child(tag))
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(rgba(BG_CONTROL))
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                        Tag::secondary()
+                            .xsmall()
                             .child(provider.kind_label()),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .text_color(status_color)
-                            .child(status_text),
-                    ),
+                    .child(status_tag),
             )
             .child(
-                div()
-                    .flex()
+                h_flex()
                     .items_center()
                     .flex_shrink_0()
-                    .gap(px(12.0))
-                    .child(stepper_control(
-                        ElementId::named_usize("prov-int-dec", idx),
-                        ElementId::named_usize("prov-int-inc", idx),
-                        format_interval(interval),
-                        prev_interval.is_some(),
-                        next_interval.is_some(),
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(secs) = prev_interval
-                                && this.ui_state.set_provider_poll_interval(&id_dec, secs)
-                            {
-                                this.store.trigger_reload();
-                                cx.notify();
-                            }
-                        }),
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(secs) = next_interval
-                                && this.ui_state.set_provider_poll_interval(&id_inc, secs)
-                            {
-                                this.store.trigger_reload();
-                                cx.notify();
-                            }
-                        }),
-                    ))
-                    .child(toggle_switch(
+                    .gap(px(10.0))
+                    .child(poll_button)
+                    .child(switch_control(
                         ElementId::named_usize("prov-toggle", idx),
                         enabled,
+                        false,
                         cx.listener(move |this, _, _, cx| {
                             if this.ui_state.set_provider_enabled(&id_toggle, !enabled) {
                                 this.store.trigger_reload();
@@ -175,39 +167,34 @@ impl SettingsView {
                     )),
             );
 
-        let mut container = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w(px(0.0))
-            .child(main_row);
+        let mut container = v_flex().w_full().min_w(px(0.0)).child(main_row);
         if let ProviderConfig::Agy {
             show_claude_pool, ..
         } = provider
         {
             let show = *show_claude_pool;
             container = container.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_flex()
                     .w_full()
                     .min_w(px(0.0))
-                    .pl(px(14.0))
-                    .pt(px(2.0))
-                    .pb(px(6.0))
+                    .justify_between()
+                    .pl(px(10.0))
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
                             .child("Claude/GPT 池子"),
                     )
-                    .child(toggle_switch(
+                    .child(switch_control(
                         ElementId::named_usize("prov-agy-claude-pool", idx),
                         show,
+                        false,
                         cx.listener(move |this, _, _, cx| {
-                            if this.ui_state.set_agy_show_claude_pool(&id_pool, !show) {
+                            if this
+                                .ui_state
+                                .set_agy_show_claude_pool(&id_pool, !show)
+                            {
                                 this.store.trigger_reload();
                                 cx.notify();
                             }
@@ -218,5 +205,4 @@ impl SettingsView {
 
         container.into_any_element()
     }
-
 }

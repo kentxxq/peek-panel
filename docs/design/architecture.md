@@ -32,7 +32,7 @@ flowchart TB
         Board["BoardView (桌面主展板)"]
         TrayCard["TrayCardView (悬停详情卡片)"]
         Settings["SettingsView (单例设置主窗口)"]
-        Theme["theme (共享样式与卡片组件)"]
+        Theme["theme (GPUI Kit 主题、共享组件与卡片)"]
     end
 
     subgraph Platform["platform (运行时状态与平台壳层)"]
@@ -73,11 +73,11 @@ flowchart TB
 
 | 子系统 | 职责概要 | 依赖边界 | 详细设计 |
 | --- | --- | --- | --- |
-| `main.rs` | 启动配置加载、`--probe-providers` 诊断模式、创建常驻窗口并交给平台层挂载、维护单例设置窗口监听 | 装配全部子系统，不承载具体业务或绘制逻辑 | 本文档 |
+| `main.rs` | 启动配置加载、GPUI Kit 初始化（内置资源包、主题与 Root）、`--probe-providers` 诊断模式、创建常驻窗口并交给平台层挂载、维护单例设置窗口监听 | 装配全部子系统，不承载具体业务或绘制逻辑 | 本文档 |
 | `core` | 通过 `core::app_identity` 提供统一应用身份与 DEV/正式版隔离常量，定义独立的额度与行情模型、任务栏样式展示数据、配置结构与持久化、快照存储与后台轮询调度、运行日志落盘、常驻 `UpdateManager` 更新引擎 | 仅 `scheduler` 依赖 `providers` 抽象与工厂；`logging` 仅依赖 `app_identity` 与本机文件系统；`updater` 不依赖 `platform` 与 `ui` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `providers` | 实现 `QuotaProvider` 接口，将不同上游来源归一化为 `QuotaSnapshot` | 仅依赖 `core::model` 与 `core::config` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `platform` | 维护跨线程交互状态 `UiRuntimeState`、布局尺寸估算/实测缓存，封装 Windows/macOS 原生窗口、托盘、任务栏、自启能力、外部链接/目录打开能力（Windows 在独立短生命周期线程内调用 `ShellExecuteW` 避免重入 GPUI 消息循环），以及更新可写性探测与替换重启助手 | 依赖 `core`；通过 `raw-window-handle` 绑定窗口，不反向依赖 `ui` 视图 | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
-| `ui` | 基于 GPUI 渲染主展板、托盘悬停卡片与设置主窗口（含「关于与更新」状态卡片），驱动弹簧过渡动画 | 依赖 `core` 与 `platform` 跨平台接口，不直接调用 OS 原生 API | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
+| `ui` | 基于 GPUI Kit 1.0（单套 GPUI 0.3、内置组件与资源主题）渲染主展板、托盘悬停卡片与设置主窗口（含「关于与更新」状态卡片），设置页采用内置通用控件与 Root 宿主，驱动弹簧过渡与设置页淡入动画 | 依赖 `core` 与 `platform` 跨平台接口，不直接调用 OS 原生 API | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
 
 ## 核心数据流
 
@@ -131,15 +131,15 @@ flowchart LR
    - 视觉区分由构建脚本与各端视觉规则共同完成：Windows 构建期生成叠加橙色 `DEV` 像素角标的 `icon-dev.ico` 并嵌入资源 ID `1`，托盘/任务栏窗口使用独立 DEV 类名与标题，macOS 菜单栏带 `DEV` 前缀，GPUI 界面按统一规则渲染 `DEV` 徽标，详见 [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md)。
 
 1. **GPUI 负责界面渲染，原生壳层负责窗口语义与系统集成**
-   - GPUI 提供高性能 GPU 渲染与一致的深色界面组件，但桌面级非激活穿透浮窗、多显示器贴边几何、系统托盘图标与悬浮提示、Windows 任务栏嵌入依赖 OS 原生能力。
-   - 因此由 `main.rs` 通过 GPUI 创建窗口后提取原生窗口句柄（Win32 `HWND` / AppKit `NSWindow`），交由 `platform` 层接管窗口扩展样式与壳层交互，避免在 UI 层泄漏平台细节。
+   - GPUI Kit 1.0.0 统一封装 GPUI 0.3、Base Root、资源包与组件库，提供一致的主题、内置图标和通用控件，但桌面级非激活穿透浮窗、多显示器贴边几何、系统托盘图标与悬浮提示、Windows 任务栏嵌入依赖 OS 原生能力。
+   - 因此由 `main.rs` 初始化 GPUI Kit 资源、主题并用 Root 承载窗口，其中透明浮窗（主展板与托盘悬停卡片）显式覆盖 Root 透明背景以隔离内置组件的默认主题底色，设置窗口沿用主题背景；随后提取原生窗口句柄（Win32 `HWND` / AppKit `NSWindow`），交由 `platform` 层接管窗口扩展样式与壳层交互，避免在 UI 层泄漏平台细节。
 
 2. **以版本号 + 共享存储解耦采集层与渲染层**
    - `SnapshotStore` 与 `UiRuntimeState` 各自维护单调递增版本号（`version` / `ui_version`），采集线程和平台观察线程不直接持有 GPUI 视图句柄。
    - 视图层仅在版本号变化时重绘或刷新缓存，既降低锁竞争，也隔离了后台网络 I/O 波动对渲染帧率的影响。
 
 3. **常驻无焦点浮窗与按需单例设置窗分离**
-   - 主展板与托盘悬停卡片在启动时常驻创建（均不抢焦点、不占任务栏）；设置窗口仅在用户显式触发时按需创建且保持单例，关闭设置窗口不会终止后台监控进程，真正退出由托盘菜单或退出信号触发。
+   - 主展板与托盘悬停卡片在启动时常驻创建（均不抢焦点、不占任务栏）；设置窗口仅在用户显式触发时按需创建且保持单例，关闭设置窗口不会终止后台监控进程，真正退出由托盘菜单或退出信号触发。主展板与托盘卡片同样通过 Root 承载，但保持透明背景与非激活语义，不引入焦点抢占或点击拦截。
 
 4. **跨平台能力分层演进**
    - Windows 与 macOS 共用全部 `core`、`providers`、`ui` 代码及 `platform/mod.rs` 状态契约；系统壳层能力按平台特性独立实现（Windows 侧重任务栏状态条与托盘图标，macOS 侧重菜单栏 `NSStatusItem`）。

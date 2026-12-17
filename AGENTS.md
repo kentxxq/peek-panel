@@ -6,7 +6,7 @@
 
 - **项目名称**：`peek-panel`（Rust Edition 2024）
 - **定位**：轻量级桌面 AI 编程工具额度/用量悬浮监控面板，提供桌面悬浮展板、系统托盘/菜单栏悬停卡片、Windows 任务栏内联状态条与独立设置窗口。
-- **核心技术栈**：`gpui` + `tokio` + `reqwest` + `rusqlite` + `serde`/`toml`；平台壳层在 Windows 使用 `windows` crate，在 macOS 使用 `objc2` / `objc2-app-kit`。
+- **核心技术栈**：`gpui-kit`（单套 GPUI 0.3、Base Root、组件库与资源主题）+ `tokio` + `reqwest` + `rusqlite` + `serde`/`toml`；平台壳层在 Windows 使用 `windows` crate，在 macOS 使用 `objc2` / `objc2-app-kit`。
 - **构建、运行与打包说明**：见 [README.md](README.md)。
 
 ## 文档导航

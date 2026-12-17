@@ -74,7 +74,7 @@
 - **记录内容**：`main()` 启动早期初始化日志并记录版本、系统与日志路径；调度器配置重载记录一行配置文件路径与启用数据源列表；`run_provider_loop` 在每次 `provider.fetch().await` 后记录一条轮询日志，包含 provider id、结果（`ok` / `auth_missing` / `rate_limited` / `error`）与耗时 ms，成功附主指标 `used_percent` 与窗口摘要，失败附完整错误原因。
 - **错误原因增强**：HTTP 错误（Codex / OpenCode 直连 / 通用 `HttpProvider`）统一展开 `std::error::Error::source()` 链，以在日志中暴露 `error sending request` 背后的 DNS / 连接 / TLS / 代理 / 超时等底层原因；OpenCode 直连失败与 CLI 回退失败两段原因合并进入最终错误；CLI 型数据源（`agy`、`opencode` CLI 回退、`CommandProvider`）失败时保留退出码与 stderr 单行摘要。
 - **安全边界**：日志绝不记录凭据、token（包括 `auth.json` 中的 access token）、请求头或请求/响应 body；stderr 摘要折叠空白并截断，同时对 `Bearer` 与常见 `token=` / `key=` 形式做基础脱敏。
-- **日志目录入口**：设置页「关于与更新」的 `info_card` 增加“运行日志”行与“打开日志目录”按钮，点击经 `platform::open_directory` 打开 `logging::logs_dir()`，失败仅写日志不崩溃。`open_directory` 会先 `create_dir_all` 确保目录存在；Windows 在名为 `peek-panel-open-dir` 的独立短生命周期线程中执行 `CoInitializeEx`（仅初始化成功时退出前配对 `CoUninitialize`）与 `ShellExecuteW`，返回码 `<= 32` 时回退 `explorer.exe` 并在仍失败时记录错误日志，macOS 保持 `open`；`open_external_url` 校验 `https://` / `http://` 前缀后，Windows 同样在 `peek-panel-open-url` 后台线程中执行 `CoInitializeEx` + `ShellExecuteW` 并记录失败日志，避免同步系统调用重入 GPUI 主线程导致闪退。
+- **日志目录入口**：设置页「关于与更新」的「关于」分组（内置 `GroupBox`/`Form`）包含“运行日志”行与内置 `Button`“打开日志目录”，点击经 `platform::open_directory` 打开 `logging::logs_dir()`，失败仅写日志不崩溃。`open_directory` 会先 `create_dir_all` 确保目录存在；Windows 在名为 `peek-panel-open-dir` 的独立短生命周期线程中执行 `CoInitializeEx`（仅初始化成功时退出前配对 `CoUninitialize`）与 `ShellExecuteW`，返回码 `<= 32` 时回退 `explorer.exe` 并在仍失败时记录错误日志，macOS 保持 `open`；`open_external_url` 校验 `https://` / `http://` 前缀后，Windows 同样在 `peek-panel-open-url` 后台线程中执行 `CoInitializeEx` + `ShellExecuteW` 并记录失败日志，避免同步系统调用重入 GPUI 主线程导致闪退。
 
 ### 更新清单与安全下载规则
 
