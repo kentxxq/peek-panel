@@ -600,26 +600,27 @@ fn probe_directory_writable(directory: &Path) -> Result<(), String> {
         std::process::id()
     ));
     fs::write(&probe_path, b"probe")
-        .map_err(|_| "当前程序目录不可写，请检查文件权限。".to_string())?;
+        .map_err(|_| crate::tr!("platform.dir_write_probe_failed").into_owned())?;
     if fs::remove_file(&probe_path).is_err() {
         let _ = fs::remove_file(&probe_path);
-        return Err("无法清理更新可写性探针文件。".to_string());
+        return Err(crate::tr!("platform.probe_cleanup_failed").into_owned());
     }
     Ok(())
 }
 
 /// 探测当前程序（`*.app` 所在父目录或裸二进制所在目录）是否可写
 pub fn check_self_update_writable() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|_| "无法定位当前程序路径。".to_string())?;
+    let exe = std::env::current_exe()
+        .map_err(|_| crate::tr!("platform.exe_path_failed").into_owned())?;
     let directory = if let Some(app_bundle) = current_app_bundle(&exe) {
         app_bundle
             .parent()
             .map(Path::to_path_buf)
-            .ok_or_else(|| "无法定位当前应用所在目录。".to_string())?
+            .ok_or_else(|| crate::tr!("platform.app_dir_failed").into_owned())?
     } else {
         exe.parent()
             .map(Path::to_path_buf)
-            .ok_or_else(|| "无法定位当前程序所在目录。".to_string())?
+            .ok_or_else(|| crate::tr!("platform.current_dir_failed").into_owned())?
     };
     probe_directory_writable(&directory)
 }
@@ -627,19 +628,20 @@ pub fn check_self_update_writable() -> Result<(), String> {
 /// 写入并拉起独立 `/bin/sh` 替换助手，等待当前进程退出后覆盖安装并重启
 pub fn launch_staged_update_installer(staged_path: &Path) -> Result<(), String> {
     if !staged_path.exists() {
-        return Err("暂存的更新包不存在。".to_string());
+        return Err(crate::tr!("platform.staged_pkg_missing").into_owned());
     }
-    let current_exe = std::env::current_exe().map_err(|_| "无法定位当前程序路径。".to_string())?;
+    let current_exe = std::env::current_exe()
+        .map_err(|_| crate::tr!("platform.exe_path_failed").into_owned())?;
     let app_bundle = current_app_bundle(&current_exe);
 
     let (mode, source, target, work_dir) = if let Some(app) = app_bundle {
         if !staged_path.is_dir() {
-            return Err("暂存的更新不是有效的应用程序包。".to_string());
+            return Err(crate::tr!("platform.staged_not_app").into_owned());
         }
         let work_dir = app
             .parent()
             .map(Path::to_path_buf)
-            .ok_or_else(|| "无法定位当前应用所在目录。".to_string())?;
+            .ok_or_else(|| crate::tr!("platform.app_dir_failed").into_owned())?;
         (
             "app",
             staged_path.to_path_buf(),
@@ -653,7 +655,7 @@ pub fn launch_staged_update_installer(staged_path: &Path) -> Result<(), String> 
                 .join("MacOS")
                 .join("peek-panel");
             if !binary.is_file() {
-                return Err("暂存更新包中未找到可执行文件。".to_string());
+                return Err(crate::tr!("platform.pkg_exe_missing").into_owned());
             }
             binary
         } else {
@@ -662,19 +664,20 @@ pub fn launch_staged_update_installer(staged_path: &Path) -> Result<(), String> 
         let work_dir = current_exe
             .parent()
             .map(Path::to_path_buf)
-            .ok_or_else(|| "无法定位当前程序所在目录。".to_string())?;
+            .ok_or_else(|| crate::tr!("platform.current_dir_failed").into_owned())?;
         ("bin", source, current_exe, work_dir)
     };
 
     let updates_dir = crate::core::updater::updates_root_dir();
-    fs::create_dir_all(&updates_dir).map_err(|_| "无法创建更新助手目录。".to_string())?;
+    fs::create_dir_all(&updates_dir)
+        .map_err(|_| crate::tr!("platform.helper_dir_failed").into_owned())?;
     let script_path = updates_dir.join("apply-update.sh");
     fs::write(&script_path, APPLY_UPDATE_SCRIPT)
-        .map_err(|_| "无法写入更新替换脚本。".to_string())?;
+        .map_err(|_| crate::tr!("platform.script_write_failed").into_owned())?;
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))
-            .map_err(|_| "无法设置更新替换脚本权限。".to_string())?;
+            .map_err(|_| crate::tr!("platform.script_chmod_failed").into_owned())?;
     }
 
     let script_arg = script_path.to_string_lossy().to_string();
@@ -695,7 +698,7 @@ pub fn launch_staged_update_installer(staged_path: &Path) -> Result<(), String> 
         .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|_| "启动更新替换助手失败。".to_string())
+        .map_err(|_| crate::tr!("platform.helper_start_failed").into_owned())
 }
 
 #[allow(dead_code)]

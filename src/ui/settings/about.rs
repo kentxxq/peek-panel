@@ -20,8 +20,9 @@ impl SettingsView {
             return;
         }
         let Some(staged_path) = self.update_manager.status().staged_path else {
-            self.update_manager
-                .report_install_failed("未找到已下载的更新包，请重新下载。");
+            self.update_manager.report_install_failed(
+                &crate::tr!("settings.about.missing_staged").into_owned(),
+            );
             cx.notify();
             return;
         };
@@ -34,8 +35,9 @@ impl SettingsView {
                 self.ui_state.request_quit();
             }
             Err(message) => {
-                self.update_manager
-                    .report_install_failed(&format!("启动更新助手失败：{message}"));
+                self.update_manager.report_install_failed(
+                    &crate::tr!("settings.about.helper_failed", message = message).into_owned(),
+                );
             }
         }
         cx.notify();
@@ -44,7 +46,7 @@ impl SettingsView {
     pub(super) fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
         let repo = self.ui_state.config_snapshot().update.github_repo;
         let repo_display = if repo.trim().is_empty() {
-            "未配置".to_string()
+            crate::tr!("common.unconfigured").into_owned()
         } else {
             repo.trim().to_string()
         };
@@ -66,14 +68,21 @@ impl SettingsView {
             );
         }
 
-        let info_group = group_box("group-about-info", "关于", foreground)
+        let info_group = group_box(
+            "group-about-info",
+            crate::tr!("settings.about.info"),
+            foreground,
+        )
             .child(
                 Form::horizontal()
                     .label_width(px(132.0))
                     .children(vec![
-                        field_right("当前版本", version_row.into_any_element()),
                         field_right(
-                            "更新仓库",
+                            crate::tr!("settings.about.current_version"),
+                            version_row.into_any_element(),
+                        ),
+                        field_right(
+                            crate::tr!("settings.about.repo"),
                             div()
                                 .min_w(px(0.0))
                                 .whitespace_normal()
@@ -83,11 +92,11 @@ impl SettingsView {
                                 .into_any_element(),
                         ),
                         field_right(
-                            "运行日志",
+                            crate::tr!("settings.about.logs"),
                             Button::new("btn-open-logs-dir")
                                 .small()
                                 .outline()
-                                .label("打开日志目录")
+                                .label(crate::tr!("settings.about.open_logs").into_owned())
                                 .on_click(cx.listener(|_, _, _, _| {
                                     let dir = logging::logs_dir();
                                     if let Err(err) = platform::open_directory(&dir) {
@@ -105,9 +114,9 @@ impl SettingsView {
             UpdatePhase::Checking | UpdatePhase::Downloading | UpdatePhase::Installing
         ) || self.update_manager.is_busy();
         let check_label = if status.phase == UpdatePhase::Checking {
-            "检查中..."
+            crate::tr!("settings.about.checking").into_owned()
         } else {
-            "检查更新"
+            crate::tr!("settings.about.check_update").into_owned()
         };
         let check_btn = Button::new("btn-check-update")
             .small()
@@ -119,31 +128,60 @@ impl SettingsView {
             }));
 
         let (status_text, status_color) = match status.phase {
-            UpdatePhase::Idle => ("可手动检查新版本".to_string(), muted),
-            UpdatePhase::Checking => ("正在检查更新...".to_string(), muted),
-            UpdatePhase::UpToDate => ("当前已是最新版本".to_string(), cx.theme().success),
-            UpdatePhase::Available => ("发现新版本".to_string(), cx.theme().info),
-            UpdatePhase::Downloading => ("正在下载更新...".to_string(), cx.theme().info),
-            UpdatePhase::Ready => (
-                "更新已下载，等待安装".to_string(),
+            UpdatePhase::Idle => (
+                crate::tr!("settings.about.status_idle").into_owned(),
+                muted,
+            ),
+            UpdatePhase::Checking => (
+                crate::tr!("settings.about.status_checking").into_owned(),
+                muted,
+            ),
+            UpdatePhase::UpToDate => (
+                crate::tr!("settings.about.status_uptodate").into_owned(),
                 cx.theme().success,
             ),
-            UpdatePhase::Installing => ("正在安装更新...".to_string(), cx.theme().info),
+            UpdatePhase::Available => (
+                crate::tr!("settings.about.status_available").into_owned(),
+                cx.theme().info,
+            ),
+            UpdatePhase::Downloading => (
+                crate::tr!("settings.about.status_downloading").into_owned(),
+                cx.theme().info,
+            ),
+            UpdatePhase::Ready => (
+                crate::tr!("settings.about.status_ready").into_owned(),
+                cx.theme().success,
+            ),
+            UpdatePhase::Installing => (
+                crate::tr!("settings.about.status_installing").into_owned(),
+                cx.theme().info,
+            ),
             UpdatePhase::Error => match status.error_code {
-                Some(UpdateErrorCode::RepoNotConfigured) => {
-                    ("未配置更新仓库".to_string(), cx.theme().warning)
-                }
-                Some(UpdateErrorCode::NoReleaseYet) => {
-                    ("暂无已发布版本".to_string(), muted)
-                }
-                Some(UpdateErrorCode::Busy) => {
-                    ("更新操作正在进行".to_string(), muted)
-                }
-                _ => ("更新未完成".to_string(), cx.theme().danger),
+                Some(UpdateErrorCode::RepoNotConfigured) => (
+                    crate::tr!("settings.about.err_repo_missing").into_owned(),
+                    cx.theme().warning,
+                ),
+                Some(UpdateErrorCode::NoReleaseYet) => (
+                    crate::tr!("settings.about.err_no_release").into_owned(),
+                    muted,
+                ),
+                Some(UpdateErrorCode::Busy) => (
+                    crate::tr!("settings.about.err_busy").into_owned(),
+                    muted,
+                ),
+                _ => (
+                    crate::tr!("settings.about.err_incomplete").into_owned(),
+                    cx.theme().danger,
+                ),
             },
         };
 
-        let mut update_group = group_box("group-about-update", "版本更新", foreground).child(
+        let mut update_group = group_box(
+            "group-about-update",
+            crate::tr!("settings.about.update"),
+            foreground,
+        )
+        .child(
             h_flex()
                 .w_full()
                 .min_w(px(0.0))
@@ -164,10 +202,15 @@ impl SettingsView {
         if let Some(latest) = status.latest_version.as_deref()
             && !matches!(status.phase, UpdatePhase::Idle | UpdatePhase::UpToDate)
         {
-            let mut label = format!("新版本 v{latest}");
-            if let Some(date) = status.published_at.as_deref().and_then(|s| s.get(..10)) {
-                label.push_str(&format!("（{date}）"));
-            }
+            let label = match status.published_at.as_deref().and_then(|s| s.get(..10)) {
+                Some(date) => crate::tr!(
+                    "settings.about.latest_version_dated",
+                    version = latest,
+                    date = date
+                )
+                .into_owned(),
+                None => crate::tr!("settings.about.latest_version", version = latest).into_owned(),
+            };
             update_group = update_group
                 .child(Separator::horizontal().w_full().h(px(1.0)))
                 .child(
@@ -197,7 +240,7 @@ impl SettingsView {
                         div()
                             .text_sm()
                             .font_medium()
-                            .child("更新说明"),
+                            .child(crate::tr!("settings.about.notes").into_owned()),
                     )
                     .child(
                         div()
@@ -235,10 +278,11 @@ impl SettingsView {
                     status.downloaded_bytes as f64 / 1_048_576.0,
                     total as f64 / 1_048_576.0
                 ),
-                _ => format!(
-                    "已下载 {:.1} MiB",
-                    status.downloaded_bytes as f64 / 1_048_576.0
-                ),
+                _ => crate::tr!(
+                    "settings.about.downloaded_mib",
+                    size = format!("{:.1}", status.downloaded_bytes as f64 / 1_048_576.0)
+                )
+                .into_owned(),
             };
             update_group = update_group
                 .child(Separator::horizontal().w_full().h(px(1.0)))
@@ -291,11 +335,11 @@ impl SettingsView {
             && status.staged_path.is_some();
         let primary_install = install_retry || status.phase == UpdatePhase::Ready;
         let primary_label = if primary_install {
-            Some("安装并重启")
+            Some(crate::tr!("settings.about.install_restart").into_owned())
         } else if status.phase == UpdatePhase::Available
             || (status.phase == UpdatePhase::Error && status.can_download)
         {
-            Some("下载并更新")
+            Some(crate::tr!("settings.about.download_update").into_owned())
         } else {
             None
         };
@@ -329,7 +373,7 @@ impl SettingsView {
             Button::new("btn-open-releases")
                 .small()
                 .outline()
-                .label("前往 Releases")
+                .label(crate::tr!("settings.about.releases").into_owned())
                 .on_click(cx.listener(move |_, _, _, _| {
                     platform::open_external_url(&releases_url);
                 })),
@@ -339,7 +383,7 @@ impl SettingsView {
             .child(action_row.into_any_element());
 
         section_page(
-            "关于与更新",
+            crate::tr!("settings.about.page"),
             vec![info_group, update_group.into_any_element()],
         )
     }

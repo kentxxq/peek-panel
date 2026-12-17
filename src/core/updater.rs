@@ -449,7 +449,7 @@ impl UpdateManager {
         let mut status = self.status();
         status.phase = UpdatePhase::Error;
         status.error_code = Some(UpdateErrorCode::Busy);
-        status.error_message = Some("更新操作正在进行中，请稍后再试。".to_string());
+        status.error_message = Some(crate::tr!("updater.busy").into_owned());
         status
     }
 
@@ -492,7 +492,7 @@ impl UpdateManager {
             .connect_timeout(Duration::from_secs(20))
             .user_agent(format!("peek-panel/{CURRENT_VERSION}"))
             .build()
-            .map_err(|_| "初始化网络客户端失败。".to_string())
+            .map_err(|_| crate::tr!("updater.client_init_failed").into_owned())
     }
 
     /// 检查最新版本清单；忙碌时返回携带 Busy 的瞬态错误，不破坏正在进行的操作状态
@@ -511,7 +511,7 @@ impl UpdateManager {
             None => {
                 return self.fail(
                     UpdateErrorCode::RepoNotConfigured,
-                    "未配置有效的更新仓库（格式：owner/repo）。",
+                    crate::tr!("updater.repo_invalid").into_owned(),
                 );
             }
         };
@@ -554,7 +554,7 @@ impl UpdateManager {
                 if existing_staged.is_some() {
                     return self.status();
                 }
-                let (code, message) = classify_request_error(&err, "检查更新");
+                let (code, message) = classify_request_error(&err, "check");
                 return self.fail(code, message);
             }
         };
@@ -564,7 +564,10 @@ impl UpdateManager {
             if existing_staged.is_some() {
                 return self.status();
             }
-            return self.fail(UpdateErrorCode::NoReleaseYet, "暂无已发布版本。");
+            return self.fail(
+                UpdateErrorCode::NoReleaseYet,
+                crate::tr!("updater.no_release").into_owned(),
+            );
         }
         if !http_status.is_success() {
             if existing_staged.is_some() {
@@ -572,7 +575,11 @@ impl UpdateManager {
             }
             return self.fail(
                 UpdateErrorCode::Network,
-                format!("检查更新失败：接口返回状态码 {}。", http_status.as_u16()),
+                crate::tr!(
+                    "updater.check_http_status",
+                    status = http_status.as_u16().to_string()
+                )
+                .into_owned(),
             );
         }
 
@@ -582,7 +589,7 @@ impl UpdateManager {
                 if existing_staged.is_some() {
                     return self.status();
                 }
-                let (code, message) = classify_request_error(&err, "检查更新");
+                let (code, message) = classify_request_error(&err, "check");
                 return self.fail(code, message);
             }
         };
@@ -700,7 +707,7 @@ impl UpdateManager {
             Precheck::Missing => {
                 return self.fail(
                     UpdateErrorCode::ManifestInvalid,
-                    "请先检查更新后再下载更新包。",
+                    crate::tr!("updater.download_missing_pending").into_owned(),
                 );
             }
             Precheck::Pending(pending) => pending,
@@ -716,7 +723,7 @@ impl UpdateManager {
         {
             return self.fail(
                 UpdateErrorCode::TransportUnsafe,
-                "更新包下载地址未通过安全校验。",
+                crate::tr!("updater.transport_unsafe").into_owned(),
             );
         }
 
@@ -724,7 +731,7 @@ impl UpdateManager {
         if fs::create_dir_all(&tag_dir).is_err() {
             return self.fail_download(
                 UpdateErrorCode::ExtractFailed,
-                "无法创建更新缓存目录。",
+                crate::tr!("updater.cache_dir_failed").into_owned(),
             );
         }
         let tmp_path = tag_dir.join("download.tmp");
@@ -758,7 +765,7 @@ impl UpdateManager {
             Ok(response) => response,
             Err(err) => {
                 let _ = fs::remove_file(&tmp_path);
-                let (code, message) = classify_request_error(&err, "下载更新");
+                let (code, message) = classify_request_error(&err, "download");
                 return self.fail_download(code, message);
             }
         };
@@ -768,7 +775,11 @@ impl UpdateManager {
             let _ = fs::remove_file(&tmp_path);
             return self.fail_download(
                 UpdateErrorCode::Network,
-                format!("下载更新失败：服务器返回状态码 {status_code}。"),
+                crate::tr!(
+                    "updater.download_http_status",
+                    status = status_code.to_string()
+                )
+                .into_owned(),
             );
         }
 
@@ -784,7 +795,7 @@ impl UpdateManager {
             Err(_) => {
                 return self.fail_download(
                     UpdateErrorCode::ExtractFailed,
-                    "无法创建更新临时文件。",
+                    crate::tr!("updater.temp_create_failed").into_owned(),
                 );
             }
         };
@@ -801,7 +812,7 @@ impl UpdateManager {
                         let _ = fs::remove_file(&tmp_path);
                         return self.fail_download(
                             UpdateErrorCode::ExtractFailed,
-                            "写入更新临时文件失败。",
+                            crate::tr!("updater.temp_write_failed").into_owned(),
                         );
                     }
                     hasher.update(&chunk);
@@ -818,7 +829,7 @@ impl UpdateManager {
                 Err(err) => {
                     drop(file);
                     let _ = fs::remove_file(&tmp_path);
-                    let (code, message) = classify_request_error(&err, "下载更新");
+                    let (code, message) = classify_request_error(&err, "download");
                     return self.fail_download(code, message);
                 }
             }
@@ -829,7 +840,7 @@ impl UpdateManager {
             let _ = fs::remove_file(&tmp_path);
             return self.fail_download(
                 UpdateErrorCode::ExtractFailed,
-                "写入更新临时文件失败。",
+                crate::tr!("updater.temp_write_failed").into_owned(),
             );
         }
         drop(file);
@@ -847,9 +858,12 @@ impl UpdateManager {
             let _ = fs::remove_file(&tmp_path);
             return self.fail_download(
                 UpdateErrorCode::HashMismatch,
-                format!(
-                    "更新包大小校验失败（期望 {expected_size} 字节，实际 {downloaded} 字节）。"
-                ),
+                crate::tr!(
+                    "updater.size_mismatch",
+                    expected = expected_size.to_string(),
+                    actual = downloaded.to_string()
+                )
+                .into_owned(),
             );
         }
 
@@ -859,7 +873,7 @@ impl UpdateManager {
             let _ = fs::remove_file(&tmp_path);
             return self.fail_download(
                 UpdateErrorCode::HashMismatch,
-                "更新包 SHA256 校验失败，已阻止安装并清理临时文件。",
+                crate::tr!("updater.hash_mismatch").into_owned(),
             );
         }
 
@@ -915,7 +929,7 @@ impl UpdateManager {
         if !has_staged {
             data.status.phase = UpdatePhase::Error;
             data.status.error_code = Some(UpdateErrorCode::InstallFailed);
-            data.status.error_message = Some("未找到已下载的更新包，请重新下载。".to_string());
+            data.status.error_message = Some(crate::tr!("updater.staged_missing").into_owned());
             data.status.staged_path = None;
             refresh_can_download(&mut data);
             data.status.revision += 1;
@@ -989,7 +1003,7 @@ fn parse_and_validate_manifest(
     let manifest: LatestManifest = serde_json::from_str(body).map_err(|_| {
         (
             UpdateErrorCode::ManifestInvalid,
-            "更新清单格式无效。".to_string(),
+            crate::tr!("updater.manifest_invalid").into_owned(),
         )
     })?;
 
@@ -997,7 +1011,7 @@ fn parse_and_validate_manifest(
     if SemVer::parse(raw_version).is_none() {
         return Err((
             UpdateErrorCode::ManifestInvalid,
-            "更新清单版本号不是合法的 SemVer。".to_string(),
+            crate::tr!("updater.manifest_version_invalid").into_owned(),
         ));
     }
     let version_text = raw_version.trim_start_matches(['v', 'V']).to_string();
@@ -1006,14 +1020,14 @@ fn parse_and_validate_manifest(
     let Some(entry) = manifest.platforms.get(target_key()).cloned() else {
         return Err((
             UpdateErrorCode::PlatformUnsupported,
-            format!("当前平台 {} 暂无可用更新。", target_key()),
+            crate::tr!("updater.platform_unsupported", platform = target_key()).into_owned(),
         ));
     };
 
     if !is_valid_sha256(&entry.sha256) {
         return Err((
             UpdateErrorCode::ManifestInvalid,
-            "更新清单中的 SHA256 校验值无效。".to_string(),
+            crate::tr!("updater.manifest_sha_invalid").into_owned(),
         ));
     }
 
@@ -1027,7 +1041,7 @@ fn parse_and_validate_manifest(
     {
         return Err((
             UpdateErrorCode::TransportUnsafe,
-            "更新包下载地址未通过安全校验。".to_string(),
+            crate::tr!("updater.transport_unsafe").into_owned(),
         ));
     }
 
@@ -1099,20 +1113,27 @@ fn is_insecure_redirect_error(err: &reqwest::Error) -> bool {
 }
 
 fn classify_request_error(err: &reqwest::Error, action: &str) -> (UpdateErrorCode, String) {
+    let action_label = || {
+        if action == "download" {
+            crate::tr!("updater.action_download").into_owned()
+        } else {
+            crate::tr!("updater.action_check").into_owned()
+        }
+    };
     if is_insecure_redirect_error(err) {
         (
             UpdateErrorCode::TransportUnsafe,
-            format!("{action}发生非 HTTPS 重定向，已阻止。"),
+            crate::tr!("updater.redirect_blocked", action = action_label()).into_owned(),
         )
     } else if err.is_timeout() {
         (
             UpdateErrorCode::Network,
-            format!("{action}超时，请检查网络后重试。"),
+            crate::tr!("updater.timeout", action = action_label()).into_owned(),
         )
     } else {
         (
             UpdateErrorCode::Network,
-            format!("{action}失败，请检查网络后重试。"),
+            crate::tr!("updater.network_failed", action = action_label()).into_owned(),
         )
     }
 }
@@ -1161,11 +1182,11 @@ fn cleanup_old_updates(cache_root: &Path, current_version: &str) {
 #[cfg(any(target_os = "macos", test))]
 fn validate_archive_entry_path(name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.contains('\0') {
-        return Err("更新压缩包包含非法路径。".to_string());
+        return Err(crate::tr!("updater.archive_illegal_path").into_owned());
     }
     let normalized = name.replace('\\', "/");
     if normalized.starts_with('/') {
-        return Err("更新压缩包包含绝对路径。".to_string());
+        return Err(crate::tr!("updater.archive_absolute_path").into_owned());
     }
     let mut output = PathBuf::new();
     for part in normalized.split('/') {
@@ -1173,15 +1194,15 @@ fn validate_archive_entry_path(name: &str) -> Result<PathBuf, String> {
             continue;
         }
         if part == ".." {
-            return Err("更新压缩包包含路径穿越条目，已阻止解压。".to_string());
+            return Err(crate::tr!("updater.archive_traversal").into_owned());
         }
         if part.contains(':') {
-            return Err("更新压缩包包含非法盘符或流路径。".to_string());
+            return Err(crate::tr!("updater.archive_drive_path").into_owned());
         }
         output.push(part);
     }
     if output.as_os_str().is_empty() {
-        return Err("更新压缩包条目路径为空。".to_string());
+        return Err(crate::tr!("updater.archive_empty_entry").into_owned());
     }
     Ok(output)
 }
@@ -1193,23 +1214,23 @@ fn stage_downloaded_update(
 ) -> Result<PathBuf, String> {
     let size = fs::metadata(download_path)
         .map(|metadata| metadata.len())
-        .map_err(|_| "无法读取更新文件信息。".to_string())?;
+        .map_err(|_| crate::tr!("updater.metadata_failed").into_owned())?;
     if size == 0 || size > MAX_EXTRACTED_FILE_BYTES {
-        return Err("更新可执行文件为空或大小异常。".to_string());
+        return Err(crate::tr!("updater.exe_empty_or_size").into_owned());
     }
     fs::create_dir_all(staged_dir)
-        .map_err(|_| "无法创建更新暂存目录。".to_string())?;
+        .map_err(|_| crate::tr!("updater.stage_dir_failed").into_owned())?;
 
     let destination = staged_dir.join("peek-panel.exe");
     if fs::rename(download_path, &destination).is_err() {
         fs::copy(download_path, &destination)
-            .map_err(|_| "暂存更新可执行文件失败。".to_string())?;
+            .map_err(|_| crate::tr!("updater.stage_exe_failed").into_owned())?;
     }
     let length = fs::metadata(&destination)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
     if length == 0 {
-        return Err("更新可执行文件为空。".to_string());
+        return Err(crate::tr!("updater.exe_empty").into_owned());
     }
     Ok(destination)
 }
@@ -1221,66 +1242,69 @@ fn stage_downloaded_update(
 ) -> Result<PathBuf, String> {
     use std::io::{self, Read};
 
-    let file = File::open(archive_path).map_err(|_| "无法打开更新压缩包。".to_string())?;
+    let file = File::open(archive_path)
+        .map_err(|_| crate::tr!("updater.archive_open_failed").into_owned())?;
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
     fs::create_dir_all(staged_dir)
-        .map_err(|_| "无法创建更新暂存目录。".to_string())?;
+        .map_err(|_| crate::tr!("updater.stage_dir_failed").into_owned())?;
 
     let mut found_binary = false;
     let entries = archive
         .entries()
-        .map_err(|_| "更新压缩包格式无效。".to_string())?;
+        .map_err(|_| crate::tr!("updater.archive_format_invalid").into_owned())?;
     for entry_result in entries {
-        let mut entry = entry_result.map_err(|_| "读取更新压缩包失败。".to_string())?;
+        let mut entry = entry_result
+            .map_err(|_| crate::tr!("updater.archive_read_failed").into_owned())?;
         let path = entry
             .path()
-            .map_err(|_| "更新压缩包路径无效。".to_string())?;
+            .map_err(|_| crate::tr!("updater.archive_entry_path_invalid").into_owned())?;
         let name = path
             .to_str()
-            .ok_or_else(|| "更新压缩包路径不是合法 UTF-8。".to_string())?;
+            .ok_or_else(|| crate::tr!("updater.archive_path_utf8").into_owned())?;
         let relative = validate_archive_entry_path(name)?;
         let mut components = relative.components();
         let Some(std::path::Component::Normal(first)) = components.next() else {
-            return Err("更新压缩包包含非法顶层条目。".to_string());
+            return Err(crate::tr!("updater.archive_top_entry").into_owned());
         };
         if first.to_string_lossy() != "Peek Panel.app" {
-            return Err("更新压缩包内容不在 Peek Panel.app 内。".to_string());
+            return Err(crate::tr!("updater.archive_not_app").into_owned());
         }
 
         let entry_type = entry.header().entry_type();
         if entry_type.is_symlink() || entry_type.is_hard_link() {
-            return Err("更新压缩包包含不允许的符号链接或硬链接。".to_string());
+            return Err(crate::tr!("updater.archive_links").into_owned());
         }
         if !(entry_type.is_file() || entry_type.is_dir()) {
-            return Err("更新压缩包包含不支持的条目类型。".to_string());
+            return Err(crate::tr!("updater.archive_entry_type").into_owned());
         }
 
         let destination = staged_dir.join(&relative);
         if entry_type.is_dir() {
             fs::create_dir_all(&destination)
-                .map_err(|_| "无法创建应用目录。".to_string())?;
+                .map_err(|_| crate::tr!("updater.create_app_dir_failed").into_owned())?;
             continue;
         }
 
         let size = entry.size();
         if size > MAX_EXTRACTED_FILE_BYTES {
-            return Err("更新包内文件大小异常。".to_string());
+            return Err(crate::tr!("updater.package_file_size").into_owned());
         }
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|_| "无法创建应用目录。".to_string())?;
+            fs::create_dir_all(parent)
+                .map_err(|_| crate::tr!("updater.create_app_dir_failed").into_owned())?;
         }
-        let mut output =
-            File::create(&destination).map_err(|_| "无法写入应用文件。".to_string())?;
+        let mut output = File::create(&destination)
+            .map_err(|_| crate::tr!("updater.write_app_file_failed").into_owned())?;
         let mut limited = (&mut entry).take(MAX_EXTRACTED_FILE_BYTES + 1);
         let written = io::copy(&mut limited, &mut output)
-            .map_err(|_| "解压应用文件失败。".to_string())?;
+            .map_err(|_| crate::tr!("updater.unpack_app_file_failed").into_owned())?;
         if written > MAX_EXTRACTED_FILE_BYTES {
-            return Err("更新包内文件大小异常。".to_string());
+            return Err(crate::tr!("updater.package_file_size").into_owned());
         }
         output
             .flush()
-            .map_err(|_| "写入应用文件失败。".to_string())?;
+            .map_err(|_| crate::tr!("updater.write_app_file_failed").into_owned())?;
         if let Ok(mode) = entry.header().mode() {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(
@@ -1306,7 +1330,7 @@ fn stage_downloaded_update(
         .map(|metadata| metadata.len())
         .unwrap_or(0);
     if !found_binary || length == 0 {
-        return Err("更新包中未找到有效的 Peek Panel.app 可执行文件。".to_string());
+        return Err(crate::tr!("updater.app_binary_missing").into_owned());
     }
     Ok(app_path)
 }
@@ -1316,7 +1340,7 @@ fn stage_downloaded_update(
     _archive_path: &Path,
     _staged_dir: &Path,
 ) -> Result<PathBuf, String> {
-    Err("当前平台暂不支持应用内自动更新。".to_string())
+    Err(crate::tr!("updater.platform_auto_unsupported").into_owned())
 }
 
 /// 在后台线程中执行一次手动检查

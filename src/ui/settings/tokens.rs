@@ -10,9 +10,13 @@ impl SettingsView {
         let metric_mode = self.ui_state.primary_metric();
         let metric_modes = [PrimaryMetricMode::FiveHour, PrimaryMetricMode::Highest];
         let metric_selected = metric_modes.iter().position(|&mode| mode == metric_mode);
+        let metric_labels = [
+            crate::tr!("settings.tokens.metric_five_hour").into_owned(),
+            crate::tr!("settings.tokens.metric_highest").into_owned(),
+        ];
         let metric_group = button_group(
             "primary-metric",
-            &["5h 窗口", "最高值"],
+            &metric_labels,
             metric_selected,
             cx,
             move |this, ix, cx| {
@@ -24,16 +28,16 @@ impl SettingsView {
 
         let controls_group = form_group(
             "group-tokens-controls",
-            "额度展示",
+            crate::tr!("settings.tokens.controls"),
             foreground,
             vec![
-                field_right("默认展示指标", metric_group),
+                field_right(crate::tr!("settings.tokens.metric"), metric_group),
                 field_right(
-                    "额度数据",
+                    crate::tr!("settings.tokens.data_group"),
                     Button::new("btn-refresh-now")
                         .small()
                         .outline()
-                        .label("立即刷新")
+                        .label(crate::tr!("settings.tokens.refresh_now").into_owned())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.store.trigger_refresh();
                             cx.notify();
@@ -50,7 +54,11 @@ impl SettingsView {
             .map(|s| (s.provider_id.clone(), s))
             .collect();
 
-        let mut list = group_box("group-tokens-providers", "数据源", foreground);
+        let mut list = group_box(
+            "group-tokens-providers",
+            crate::tr!("settings.tokens.providers"),
+            foreground,
+        );
         for (idx, provider) in cfg.providers.iter().enumerate() {
             if idx > 0 {
                 list = list.child(Separator::horizontal().w_full().h(px(1.0)));
@@ -59,7 +67,7 @@ impl SettingsView {
         }
 
         section_page(
-            "Token 数据",
+            crate::tr!("settings.tokens.page"),
             vec![controls_group, list.into_any_element()],
         )
     }
@@ -76,16 +84,28 @@ impl SettingsView {
         let interval = provider.poll_interval_secs();
 
         let status_tag = if !enabled {
-            Tag::secondary().xsmall().child("已停用")
+            Tag::secondary()
+                .xsmall()
+                .child(crate::tr!("status.disabled").into_owned())
         } else if let Some(snap) = snapshot {
             match &snap.status {
-                ProviderStatus::Ok => Tag::success().xsmall().child("正常"),
-                ProviderStatus::AuthMissing => Tag::warning().xsmall().child("未登录"),
-                ProviderStatus::RateLimited => Tag::danger().xsmall().child("429 限流"),
-                ProviderStatus::Error(_) => Tag::danger().xsmall().child("异常"),
+                ProviderStatus::Ok => Tag::success()
+                    .xsmall()
+                    .child(crate::tr!("status.ok").into_owned()),
+                ProviderStatus::AuthMissing => Tag::warning()
+                    .xsmall()
+                    .child(crate::tr!("status.auth_missing").into_owned()),
+                ProviderStatus::RateLimited => Tag::danger()
+                    .xsmall()
+                    .child(crate::tr!("status.rate_limited").into_owned()),
+                ProviderStatus::Error(_) => Tag::danger()
+                    .xsmall()
+                    .child(crate::tr!("status.error").into_owned()),
             }
         } else {
-            Tag::secondary().xsmall().child("等待拉取")
+            Tag::secondary()
+                .xsmall()
+                .child(crate::tr!("status.waiting").into_owned())
         };
 
         let plan_tag = snapshot
@@ -184,7 +204,7 @@ impl SettingsView {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Claude/GPT 池子"),
+                            .child(crate::tr!("settings.tokens.agy_claude_pool").into_owned()),
                     )
                     .child(switch_control(
                         ElementId::named_usize("prov-agy-claude-pool", idx),

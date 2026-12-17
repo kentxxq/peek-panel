@@ -75,10 +75,11 @@ impl Render for TrayCardView {
         let layout_sig = platform::snapshots_layout_signature(&snapshots);
         let metric_mode = self.ui_state.primary_metric();
         let peak = theme::peak_from_snapshots(&snapshots, metric_mode);
+        let palette = theme::ThemePalette::for_light_surface(self.ui_state.is_app_light_theme());
         let ui_for_settings = Arc::clone(&self.ui_state);
         let settings_btn = theme::settings_icon_button(
             "tray-card-settings-btn",
-            &theme::TextPalette::LIGHT,
+            palette,
             true,
             move |_, _, _| {
                 ui_for_settings.request_open_settings();
@@ -106,11 +107,11 @@ impl Render for TrayCardView {
                             .child(
                                 div()
                                     .text_size(px(12.0))
-                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .text_color(rgb(palette.text.text_primary))
                                     .child("Peek Panel"),
                             )
                             .when(app_identity::IS_DEV, |el| {
-                                el.child(theme::dev_badge(&theme::TextPalette::LIGHT))
+                                el.child(theme::dev_badge(&palette.text))
                             }),
                     )
                     .child(
@@ -121,29 +122,31 @@ impl Render for TrayCardView {
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .text_color(theme::usage_color(peak))
+                                    .text_color(palette.text.usage_color(peak))
                                     .whitespace_nowrap()
-                                    .when(!snapshots.is_empty(), |el| el.child(format!("峰值 {:.0}%", peak))),
+                                    .when(!snapshots.is_empty(), |el| {
+                                        el.child(crate::tr!(
+                                            "common.peak",
+                                            value = format!("{peak:.0}")
+                                        )
+                                        .into_owned())
+                                    }),
                             )
                             .child(settings_btn),
                     ),
             );
 
         for snap in &snapshots {
-            content = content.child(theme::detailed_provider_card(
-                snap,
-                &theme::TextPalette::LIGHT,
-                1.0,
-            ));
+            content = content.child(theme::detailed_provider_card(snap, palette, 1.0));
         }
 
         content = content.children(super::market::MarketCard::list(
-            &self.store, &theme::TextPalette::LIGHT, false, 1.,
+            &self.store, palette, false, 1.,
             self.ui_state.is_tray_card_visible() && !self.ui_state.is_quit_requested()
                 && self.ui_state.animation_style() != crate::core::config::AnimationStyle::None,
             super::market::ChartPointer::Tray, window, cx));
 
-        if let Some(footer) = theme::updated_at_footer(&snapshots, &theme::TextPalette::LIGHT) {
+        if let Some(footer) = theme::updated_at_footer(&snapshots, palette) {
             content = content.child(footer);
         }
 
@@ -154,9 +157,9 @@ impl Render for TrayCardView {
             .size_full()
 
             .rounded(px(10.0))
-            .bg(rgba(theme::BG_PANEL))
+            .bg(rgba(palette.panel_bg))
             .border_1()
-            .border_color(rgba(theme::BORDER_SUBTLE))
+            .border_color(rgba(palette.border_subtle))
             .on_children_prepainted(move |bounds, _window, _app| {
                 if let Some(child_bounds) = bounds.first() {
                     // 内容区自然高度 + 外层上下 border_1（2px）

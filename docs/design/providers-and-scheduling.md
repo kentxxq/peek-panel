@@ -46,6 +46,7 @@
 ### 配置与热重载规则
 
 - **持久化位置**：通过 `directories::ProjectDirs("dev", "peek-panel", app_identity::APP_SLUG)` 定位 `config.toml`（正式版 Windows 默认为 `%APPDATA%\peek-panel\peek-panel\config\config.toml`，DEV 构建隔离至 `peek-panel-dev` 目录）；首次启动或文件不可解析时自动生成并写回默认配置。
+- **界面语言与主题偏好**：`AppConfig.language` 支持 `auto` / `zh_cn` / `en`，`AppConfig.theme` 支持 `auto` / `light` / `dark`，缺省与旧配置缺失均为 `auto`。`language = auto` 时系统语言为中文（`zh*`）取简体中文，否则取英文；`theme = auto` 时跟随系统应用深浅主题。设置页修改后立即持久化并递增 `UiRuntimeState` 版本即时刷新主展板、悬停卡片、设置页与托盘/任务栏菜单，无需重启；系统外观变化仅作用于 `auto` 主题，手动主题不被覆盖。任务栏状态条仍独立读取系统任务栏主题，不受应用主题设置影响。用户可见文案统一由 `locales/` 下的 rust-i18n 资源提供并同步 GPUI Kit 组件语言，保留产品名、数据源名、股票名、用户输入及上游原始错误文本，应用生成的错误前缀与状态文案按当前语言输出。
 - **默认内置数据源**：默认启用 `codex`（180s）、`agy`（180s，默认开启 `show_claude_pool` 以展示 `Claude/GPT` 共享池）与 `opencode`（60s，附带日费用/日 Token 参考预算）；全局展示指标策略 `primary_metric` 默认为 `highest`（可切换为 `five_hour`），所有扩展字段均带默认值注解以保证旧版 `config.toml` 无损升级。
 - **轮询周期约束**：通过 `ProviderConfig::poll_interval_secs()` / 设置界面修改时强制下限为 15 秒（注：当前 `build_providers` 直接透传配置原始值，手改 TOML 时需遵循 `>= 15` 约定）。
 - **热重载范围**：后台调度器响应显式重载及每 5 秒一次的配置文件修改时间检查。只在额度配置改变时重建额度任务。行情通过独立配置通道取消旧任务并同步自选列表，磁盘变更也会更新界面中的行情配置。其余界面参数仍由 UI 或托盘操作生效。热重载遇到不完整配置时保留当前状态。

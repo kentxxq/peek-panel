@@ -234,7 +234,7 @@ mod windows_impl {
                 let _ = InitializeProcThreadAttributeList(None, attribute_count, None, &mut size);
             }
             if size == 0 {
-                return Err("初始化进程属性列表失败: 无法获取所需大小".to_string());
+                return Err(crate::tr!("provider.command.proc_attr_size_failed").into_owned());
             }
             let word_size = std::mem::size_of::<usize>();
             let words = size.div_ceil(word_size);
@@ -248,7 +248,7 @@ mod windows_impl {
                     ptr,
                     initialized: true,
                 }),
-                Err(err) => Err(format!("初始化进程属性列表失败: {err}")),
+                Err(err) => Err(crate::tr!("provider.command.proc_attr_failed", error = err.to_string()).into_owned()),
             }
         }
 
@@ -314,7 +314,10 @@ mod windows_impl {
             Ok(ConptyAttempt::PseudoConsoleUnavailable) => {
                 run_fallback(&program_owned, &args_owned, timeout).await
             }
-            Err(err) => Err(CommandError::Spawn(format!("命令执行线程异常: {err}"))),
+            Err(err) => Err(CommandError::Spawn(
+                crate::tr!("provider.command.thread_failed", error = err.to_string())
+                    .into_owned(),
+            )),
         }
     }
 
@@ -439,7 +442,12 @@ mod windows_impl {
                 None,
             )
         }
-        .map_err(|err| RunError::Spawn(format!("设置伪控制台属性失败: {err}")))?;
+        .map_err(|err| {
+            RunError::Spawn(
+                crate::tr!("provider.command.pty_attr_failed", error = err.to_string())
+                    .into_owned(),
+            )
+        })?;
 
         let inherited_handles = [stdin_r.raw(), stdout_w.raw(), stderr_w.raw()];
         unsafe {
@@ -453,7 +461,12 @@ mod windows_impl {
                 None,
             )
         }
-        .map_err(|err| RunError::Spawn(format!("设置句柄继承列表失败: {err}")))?;
+        .map_err(|err| {
+            RunError::Spawn(
+                crate::tr!("provider.command.handle_list_failed", error = err.to_string())
+                    .into_owned(),
+            )
+        })?;
 
         // 5. 构造 STARTUPINFOEXW，指定三组标准流重定向句柄。
         let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -483,7 +496,13 @@ mod windows_impl {
             )
         };
         if let Err(err) = create_result {
-            return Err(RunError::Spawn(format!("CreateProcessW 失败: {err}")));
+            return Err(RunError::Spawn(
+                crate::tr!(
+                    "provider.command.create_process_failed",
+                    error = err.to_string()
+                )
+                .into_owned(),
+            ));
         }
         let process = OwnedHandle::new(process_info.hProcess);
         let thread = OwnedHandle::new(process_info.hThread);
@@ -493,15 +512,21 @@ mod windows_impl {
             unsafe {
                 let _ = TerminateProcess(process.raw(), 1);
             }
-            return Err(RunError::Spawn(format!(
-                "将子进程加入 Job Object 失败: {err}"
-            )));
+            return Err(RunError::Spawn(
+                crate::tr!(
+                    "provider.command.assign_job_failed",
+                    error = err.to_string()
+                )
+                .into_owned(),
+            ));
         }
         if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
             unsafe {
                 let _ = TerminateProcess(process.raw(), 1);
             }
-            return Err(RunError::Spawn("恢复子进程执行失败".to_string()));
+            return Err(RunError::Spawn(
+                crate::tr!("provider.command.resume_failed").into_owned(),
+            ));
         }
         drop(thread);
 
@@ -538,17 +563,28 @@ mod windows_impl {
 
     fn build_invocation(program: &str, args: &[String]) -> Result<Invocation, CommandError> {
         if program.is_empty() {
-            return Err(CommandError::Spawn("命令可执行文件为空".to_string()));
+            return Err(CommandError::Spawn(
+                crate::tr!("provider.command.empty_program").into_owned(),
+            ));
         }
         if program.contains('\0') {
-            return Err(CommandError::Spawn("命令路径包含非法空字符".to_string()));
+            return Err(CommandError::Spawn(
+                crate::tr!("provider.command.program_nul").into_owned(),
+            ));
         }
         if args.iter().any(|arg| arg.contains('\0')) {
-            return Err(CommandError::Spawn("命令参数包含非法空字符".to_string()));
+            return Err(CommandError::Spawn(
+                crate::tr!("provider.command.args_nul").into_owned(),
+            ));
         }
 
         let resolved = resolve_executable(program)
-            .ok_or_else(|| CommandError::Spawn(format!("未找到可执行文件: {program}")))?;
+            .ok_or_else(|| {
+                CommandError::Spawn(
+                    crate::tr!("provider.command.program_not_found", program = program)
+                        .into_owned(),
+                )
+            })?;
         let extension = resolved
             .extension()
             .and_then(OsStr::to_str)
@@ -715,7 +751,10 @@ mod windows_impl {
 
     fn create_job_object() -> Result<OwnedHandle, String> {
         let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
-            .map_err(|err| format!("创建 Job Object 失败: {err}"))?;
+            .map_err(|err| {
+                crate::tr!("provider.command.create_job_failed", error = err.to_string())
+                    .into_owned()
+            })?;
         let job = OwnedHandle::new(handle);
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -727,7 +766,10 @@ mod windows_impl {
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         }
-        .map_err(|err| format!("配置 Job Object 失败: {err}"))?;
+        .map_err(|err| {
+            crate::tr!("provider.command.config_job_failed", error = err.to_string())
+                .into_owned()
+        })?;
         Ok(job)
     }
 
@@ -735,7 +777,10 @@ mod windows_impl {
         let mut read = HANDLE(std::ptr::null_mut());
         let mut write = HANDLE(std::ptr::null_mut());
         unsafe { CreatePipe(&mut read, &mut write, None, 0) }
-            .map_err(|err| format!("创建管道失败: {err}"))?;
+            .map_err(|err| {
+                crate::tr!("provider.command.create_pipe_failed", error = err.to_string())
+                    .into_owned()
+            })?;
         Ok(Pipe {
             read: OwnedHandle::new(read),
             write: OwnedHandle::new(write),
@@ -744,7 +789,10 @@ mod windows_impl {
 
     fn set_handle_inheritable(handle: HANDLE) -> Result<(), String> {
         unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
-            .map_err(|err| format!("设置句柄继承属性失败: {err}"))
+            .map_err(|err| {
+                crate::tr!("provider.command.set_handle_failed", error = err.to_string())
+                    .into_owned()
+            })
     }
 
     fn read_pipe_to_end(handle: OwnedHandle, collect: bool) -> Vec<u8> {
@@ -798,7 +846,7 @@ mod windows_impl {
             return WaitOutcome {
                 exit_code: None,
                 timed_out: false,
-                error: Some("等待子进程退出失败".to_string()),
+                error: Some(crate::tr!("provider.command.wait_failed").into_owned()),
             };
         }
     }

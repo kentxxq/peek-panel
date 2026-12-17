@@ -65,7 +65,7 @@ impl SettingsView {
             .child(opacity_presets)
             .child(slider_control(
                 &self.opacity_slider,
-                "整体透明度",
+                crate::tr!("settings.overlay.opacity").into_owned(),
                 format!("{opacity_pct}%"),
                 200.0,
             ))
@@ -92,7 +92,7 @@ impl SettingsView {
             .child(bg_opacity_presets)
             .child(slider_control(
                 &self.background_slider,
-                "背景透明度",
+                crate::tr!("settings.overlay.background_opacity").into_owned(),
                 format!("{bg_opacity_pct}%"),
                 200.0,
             ))
@@ -104,9 +104,14 @@ impl SettingsView {
             OverlayTextTheme::Dark,
         ];
         let theme_selected = themes.iter().position(|&theme| theme == text_theme);
+        let text_theme_labels = [
+            crate::tr!("settings.overlay.text_theme_auto").into_owned(),
+            crate::tr!("settings.overlay.text_theme_light").into_owned(),
+            crate::tr!("settings.overlay.text_theme_dark").into_owned(),
+        ];
         let text_theme_group = button_group(
             "text-theme",
-            &["自动", "浅色", "深色"],
+            &text_theme_labels,
             theme_selected,
             cx,
             move |this, ix, cx| {
@@ -137,13 +142,19 @@ impl SettingsView {
 
         let appearance_group = form_group(
             "group-overlay-appearance",
-            "外观",
+            crate::tr!("settings.overlay.appearance"),
             foreground,
             vec![
-                field_right("整体透明度", opacity_control),
-                field_right("背景透明度", bg_opacity_control),
                 field_right(
-                    "显示标题栏",
+                    crate::tr!("settings.overlay.opacity"),
+                    opacity_control,
+                ),
+                field_right(
+                    crate::tr!("settings.overlay.background_opacity"),
+                    bg_opacity_control,
+                ),
+                field_right(
+                    crate::tr!("settings.overlay.show_header"),
                     switch_control(
                         "toggle-show-header",
                         show_header,
@@ -157,7 +168,7 @@ impl SettingsView {
                     .into_any_element(),
                 ),
                 field_right(
-                    "纯文字模式",
+                    crate::tr!("settings.overlay.text_only"),
                     switch_control(
                         "toggle-text-only",
                         text_only,
@@ -170,17 +181,20 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 ),
-                field_right("文字配色", text_theme_group),
+                field_right(
+                    crate::tr!("settings.overlay.text_theme"),
+                    text_theme_group,
+                ),
             ],
         );
 
         let interaction_group = form_group(
             "group-overlay-interaction",
-            "交互",
+            crate::tr!("settings.overlay.interaction"),
             foreground,
             vec![
                 field_right(
-                    "点击穿透",
+                    crate::tr!("settings.overlay.click_through"),
                     switch_control(
                         "toggle-click-through",
                         click_through,
@@ -193,9 +207,12 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 ),
-                field_right("拖拽解锁键", modifier_group),
                 field_right(
-                    "靠边自动隐藏",
+                    crate::tr!("settings.overlay.drag_modifier"),
+                    modifier_group,
+                ),
+                field_right(
+                    crate::tr!("settings.overlay.dock_enabled"),
                     switch_control(
                         "toggle-dock-enabled",
                         dock_enabled,
@@ -233,9 +250,14 @@ impl SettingsView {
         } else {
             None
         };
+        let speed_labels = [
+            crate::tr!("settings.overlay.speed_standard").into_owned(),
+            crate::tr!("settings.overlay.speed_fast").into_owned(),
+            crate::tr!("settings.overlay.speed_turbo").into_owned(),
+        ];
         let speed_group = button_group(
             "speed-preset",
-            &["标准", "快速", "极速"],
+            &speed_labels,
             speed_selected,
             cx,
             move |this, ix, cx| {
@@ -250,7 +272,8 @@ impl SettingsView {
         );
         let mut speed_control = h_flex().items_center().gap(px(8.0)).child(speed_group);
         if is_custom {
-            speed_control = speed_control.child(Tag::secondary().xsmall().child("自定义"));
+            speed_control = speed_control
+                .child(Tag::secondary().xsmall().child(crate::tr!("common.custom").into_owned()));
         }
 
         let anim_styles = [
@@ -259,9 +282,14 @@ impl SettingsView {
             AnimationStyle::None,
         ];
         let anim_selected = anim_styles.iter().position(|&style| style == anim_style);
+        let anim_labels = [
+            crate::tr!("settings.overlay.anim_smooth").into_owned(),
+            crate::tr!("settings.overlay.anim_snappy").into_owned(),
+            crate::tr!("settings.overlay.anim_off").into_owned(),
+        ];
         let anim_group = button_group(
             "anim-style",
-            &["顺滑", "疾速", "关闭"],
+            &anim_labels,
             anim_selected,
             cx,
             move |this, ix, cx| {
@@ -273,38 +301,53 @@ impl SettingsView {
 
         let trigger_slider = slider_control(
             &self.delay_sliders[DelaySliderKind::Trigger.index()],
-            "贴边滑出延迟",
+            crate::tr!("settings.overlay.show_delay").into_owned(),
             format!("{trigger_ms}ms"),
             210.0,
         );
         let leave_slider = slider_control(
             &self.delay_sliders[DelaySliderKind::Leave.index()],
-            "移出收起延迟",
+            crate::tr!("settings.overlay.hide_delay").into_owned(),
             format!("{leave_ms}ms"),
             210.0,
         );
         let tray_delay_slider = slider_control(
             &self.delay_sliders[DelaySliderKind::TrayHover.index()],
-            "托盘弹窗延迟",
+            crate::tr!("settings.overlay.tray_hover_delay").into_owned(),
             format!("{tray_hover_ms}ms"),
             210.0,
         );
 
         let delay_group = form_group(
             "group-overlay-delay",
-            "贴边动画与延迟",
+            crate::tr!("settings.overlay.animation_delay"),
             foreground,
             vec![
-                field_right("响应速度预设", speed_control.into_any_element()),
-                field_right("动画效果", anim_group),
-                field_right("贴边滑出延迟", trigger_slider),
-                field_right("移出收起延迟", leave_slider),
-                field_right("托盘弹窗延迟", tray_delay_slider),
+                field_right(
+                    crate::tr!("settings.overlay.speed_preset"),
+                    speed_control.into_any_element(),
+                ),
+                field_right(
+                    crate::tr!("settings.overlay.animation_effect"),
+                    anim_group,
+                ),
+                field_right(
+                    crate::tr!("settings.overlay.show_delay"),
+                    trigger_slider,
+                ),
+                field_right(
+                    crate::tr!("settings.overlay.hide_delay"),
+                    leave_slider,
+                ),
+                field_right(
+                    crate::tr!("settings.overlay.tray_hover_delay"),
+                    tray_delay_slider,
+                ),
             ],
         );
 
         section_page(
-            "展板与贴边",
+            crate::tr!("settings.overlay.page"),
             vec![appearance_group, interaction_group, delay_group],
         )
     }

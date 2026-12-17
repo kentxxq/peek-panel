@@ -73,11 +73,11 @@ flowchart TB
 
 | 子系统 | 职责概要 | 依赖边界 | 详细设计 |
 | --- | --- | --- | --- |
-| `main.rs` | 启动配置加载、GPUI Kit 初始化（内置资源包、主题与 Root）、`--probe-providers` 诊断模式、创建常驻窗口并交给平台层挂载、维护单例设置窗口监听 | 装配全部子系统，不承载具体业务或绘制逻辑 | 本文档 |
-| `core` | 通过 `core::app_identity` 提供统一应用身份与 DEV/正式版隔离常量，定义独立的额度与行情模型、任务栏样式展示数据、配置结构与持久化、快照存储与后台轮询调度、运行日志落盘、常驻 `UpdateManager` 更新引擎 | 仅 `scheduler` 依赖 `providers` 抽象与工厂；`logging` 仅依赖 `app_identity` 与本机文件系统；`updater` 不依赖 `platform` 与 `ui` | [providers-and-scheduling.md](providers-and-scheduling.md) |
+| `main.rs` | 启动配置加载与应用级多语言/主题初始化、GPUI Kit 初始化（内置资源包、主题与 Root）、`--probe-providers` 诊断模式、创建常驻窗口并交给平台层挂载、维护单例设置窗口监听 | 装配全部子系统，不承载具体业务或绘制逻辑 | 本文档 |
+| `core` | 通过 `core::app_identity` 提供统一应用身份与 DEV/正式版隔离常量，定义独立的额度与行情模型、任务栏样式展示数据、配置结构（含语言与主题偏好）与持久化、跨模块多语言资源 `i18n`、快照存储与后台轮询调度、运行日志落盘、常驻 `UpdateManager` 更新引擎 | 仅 `scheduler` 依赖 `providers` 抽象与工厂；`logging` 仅依赖 `app_identity` 与本机文件系统；`updater` 不依赖 `platform` 与 `ui` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `providers` | 实现 `QuotaProvider` 接口，将不同上游来源归一化为 `QuotaSnapshot` | 仅依赖 `core::model` 与 `core::config` | [providers-and-scheduling.md](providers-and-scheduling.md) |
 | `platform` | 维护跨线程交互状态 `UiRuntimeState`、布局尺寸估算/实测缓存，封装 Windows/macOS 原生窗口、托盘、任务栏、自启能力、外部链接/目录打开能力（Windows 在独立短生命周期线程内调用 `ShellExecuteW` 避免重入 GPUI 消息循环），以及更新可写性探测与替换重启助手 | 依赖 `core`；通过 `raw-window-handle` 绑定窗口，不反向依赖 `ui` 视图 | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
-| `ui` | 基于 GPUI Kit 1.0（单套 GPUI 0.3、内置组件与资源主题）渲染主展板、托盘悬停卡片与设置主窗口（含「关于与更新」状态卡片），设置页采用内置通用控件与 Root 宿主，驱动弹簧过渡与设置页淡入动画 | 依赖 `core` 与 `platform` 跨平台接口，不直接调用 OS 原生 API | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
+| `ui` | 基于 GPUI Kit 1.0（单套 GPUI 0.3、内置组件与资源主题）渲染主展板、托盘悬停卡片与设置主窗口（含「关于与更新」状态卡片），设置页采用内置通用控件与 Root 宿主，驱动弹簧过渡、设置页淡入动画、应用主题切换与共享浅/深调色板 | 依赖 `core` 与 `platform` 跨平台接口，不直接调用 OS 原生 API | [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md) |
 
 ## 核心数据流
 
@@ -153,3 +153,7 @@ flowchart LR
    - `.github/workflows/release.yml` 仅监听 `push v*` 标签与 `workflow_dispatch`，结构为 `validate（校验正式发布）→ build（单轮双平台编译检查、测试、Release 构建与打包）→ release（发布版本及更新清单）`；`scripts/release.mjs` 与 `scripts/release-utils.mjs` 仅使用 Node.js 原生模块，不引入 `package.json`/`node_modules`。
    - 应用内更新包与用户安装包并存：Windows 通过 WiX Toolset v5 生成每用户 `.msi` 安装包与便携单文件 `.exe`，macOS 经 `sips`/`iconutil`、ad-hoc `codesign` 与 `dmgbuild` 生成拖拽式 `.dmg` 镜像与 `.tar.gz`；`latest.json` 的 `platforms` 始终仅指向 `.exe` / `.tar.gz` 更新包以保持旧版本兼容。
    - 发布任务先创建 Draft Release 上传双平台更新包与安装包共 4 个产物、`latest.json` 与 `SHA256SUMS.txt`，通过 GitHub API 逐件核验附件数量、字节数与 digest 后才公开并同步 `latest (vX.Y.Z)` 与 `latest` 标签，详细规则见 [providers-and-scheduling.md](providers-and-scheduling.md)。
+
+7. **界面语言与应用主题由配置统一驱动并即时生效**
+   - `AppConfig` 的 `language` 与 `theme` 缺省均为 `auto`（旧配置缺省同样按 `auto` 解析）；应用启动时解析系统语言与系统外观，初始化 rust-i18n 资源与 GPUI Kit 语言/主题，设置页切换后即时持久化并刷新全部 GPUI 视图、托盘提示与菜单，无需重启。
+   - `ui` 与 `platform` 共享同一套浅/深视觉调色板与多语言资源；任务栏内联状态条仍独立跟随系统任务栏主题，不随应用主题手动设置变化。

@@ -125,24 +125,36 @@ impl OpenCodeProvider {
                     return QuotaSnapshot::error(
                         &self.id,
                         &self.display_name,
-                        ProviderStatus::Error(format!(
-                            "直连失败: {direct_err}; CLI 回退失败: {cli_err}"
-                        )),
+                        ProviderStatus::Error(
+                            crate::tr!(
+                                "provider.opencode.direct_and_cli_failed",
+                                direct = direct_err,
+                                cli = cli_err
+                            )
+                            .into_owned(),
+                        ),
                     );
                 }
                 if db_path.is_some() {
                     let mut snap = self.fetch_local_sqlite_fallback(db_path).await;
                     if let ProviderStatus::Error(msg) = &snap.status {
-                        snap.status = ProviderStatus::Error(format!(
-                            "CLI 回退失败: {cli_err}; 本地 SQLite 降级失败: {msg}"
-                        ));
+                        snap.status = ProviderStatus::Error(
+                            crate::tr!(
+                                "provider.opencode.cli_and_sqlite_failed",
+                                cli = cli_err,
+                                sqlite = msg.clone()
+                            )
+                            .into_owned(),
+                        );
                     }
                     return snap;
                 }
                 QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!("CLI 回退失败: {cli_err}")),
+                    ProviderStatus::Error(
+                        crate::tr!("provider.opencode.cli_failed", cli = cli_err).into_owned(),
+                    ),
                 )
             }
         }
@@ -162,10 +174,13 @@ impl OpenCodeProvider {
         let resp = match req.send().await {
             Ok(r) => r,
             Err(err) => {
-                return GoFetchResult::Error(format!(
-                    "请求失败: {}",
-                    format_error_chain(&err)
-                ));
+                return GoFetchResult::Error(
+                    crate::tr!(
+                        "provider.request_failed",
+                        error = format_error_chain(&err)
+                    )
+                    .into_owned(),
+                );
             }
         };
 
@@ -182,10 +197,13 @@ impl OpenCodeProvider {
         let body = match resp.json::<Value>().await {
             Ok(body) => body,
             Err(err) => {
-                return GoFetchResult::Error(format!(
-                    "响应 JSON 解析失败: {}",
-                    format_error_chain(&err)
-                ));
+                return GoFetchResult::Error(
+                    crate::tr!(
+                        "provider.response_json_failed",
+                        error = format_error_chain(&err)
+                    )
+                    .into_owned(),
+                );
             }
         };
 
@@ -209,10 +227,14 @@ impl OpenCodeProvider {
         {
             Ok(out) => out,
             Err(CommandError::Spawn(err)) => {
-                return GoFetchResult::Error(format!("无法执行 opencode: {err}"));
+                return GoFetchResult::Error(
+                    crate::tr!("provider.opencode.spawn_failed", error = err).into_owned(),
+                );
             }
             Err(CommandError::Timeout) => {
-                return GoFetchResult::Error("opencode api 超时".to_string());
+                return GoFetchResult::Error(
+                    crate::tr!("provider.opencode.timeout").into_owned(),
+                );
             }
         };
 
@@ -223,19 +245,27 @@ impl OpenCodeProvider {
             }
             let stderr_summary = summarize_stderr(&output.stderr);
             let reason = if stderr_summary.is_empty() {
-                format!("opencode api 退出码 {:?}", output.exit_code)
-            } else {
-                format!(
-                    "opencode api 退出码 {:?}: {stderr_summary}",
-                    output.exit_code
+                crate::tr!(
+                    "provider.opencode.exit_code",
+                    code = format!("{:?}", output.exit_code)
                 )
+                .into_owned()
+            } else {
+                crate::tr!(
+                    "provider.opencode.exit_code_stderr",
+                    code = format!("{:?}", output.exit_code),
+                    stderr = stderr_summary
+                )
+                .into_owned()
             };
             return GoFetchResult::Error(reason);
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let Ok(body) = serde_json::from_str::<Value>(&stdout) else {
-            return GoFetchResult::Error("opencode api 输出非 JSON".to_string());
+            return GoFetchResult::Error(
+                crate::tr!("provider.opencode.non_json").into_owned(),
+            );
         };
 
         let Some(go) = body.pointer("/data/go").filter(|v| !v.is_null()) else {
@@ -265,7 +295,10 @@ impl OpenCodeProvider {
             QuotaSnapshot::error(
                 &self.id,
                 &self.display_name,
-                ProviderStatus::Error(format!("本地查询异常: {e}")),
+                ProviderStatus::Error(
+                    crate::tr!("provider.local_query_failed", error = e.to_string())
+                        .into_owned(),
+                ),
             )
         })
     }
@@ -299,10 +332,15 @@ fn parse_go_usage(
     let mut windows = Vec::with_capacity(3);
     let mut any_limited = false;
 
+    let labels = [
+        crate::tr!("window.five_hour").into_owned(),
+        crate::tr!("window.weekly_quota").into_owned(),
+        crate::tr!("window.monthly_quota").into_owned(),
+    ];
     for (key, win_id, label, window_minutes) in [
-        ("rolling", "5h", "5h 窗口", Some(300_u32)),
-        ("weekly", "weekly", "每周额度", Some(10_080_u32)),
-        ("monthly", "monthly", "每月额度", Some(43_200_u32)),
+        ("rolling", "5h", labels[0].as_str(), Some(300_u32)),
+        ("weekly", "weekly", labels[1].as_str(), Some(10_080_u32)),
+        ("monthly", "monthly", labels[2].as_str(), Some(43_200_u32)),
     ] {
         let Some(meter) = go.get(key) else {
             continue;
@@ -323,7 +361,7 @@ fn parse_go_usage(
         }
         let reset_at = meter.get("resetsAt").and_then(parse_timestamp);
         let subtitle = if limited {
-            Some("已限流".to_string())
+            Some(crate::tr!("common.rate_limited_subtitle").into_owned())
         } else {
             None
         };
@@ -485,7 +523,10 @@ fn query_local_sqlite(
             return QuotaSnapshot::error(
                 id,
                 display_name,
-                ProviderStatus::Error(format!("打开 opencode.db 失败: {err}")),
+                ProviderStatus::Error(
+                    crate::tr!("provider.opencode.db_open_failed", error = err.to_string())
+                        .into_owned(),
+                ),
             );
         }
     };
@@ -519,10 +560,20 @@ fn query_local_sqlite(
     let today_sub = format_usage_subtitle(today_tokens, today_cost);
     let week_sub = format_usage_subtitle(week_tokens, week_cost);
 
-    let today_win =
-        QuotaWindow::from_used_percent("today", "今日用量", today_pct, None, Some(today_sub));
-    let week_win =
-        QuotaWindow::from_used_percent("7d", "7d 用量", week_pct, None, Some(week_sub));
+    let today_win = QuotaWindow::from_used_percent(
+        "today",
+        crate::tr!("window.today_usage").into_owned(),
+        today_pct,
+        None,
+        Some(today_sub),
+    );
+    let week_win = QuotaWindow::from_used_percent(
+        "7d",
+        crate::tr!("window.seven_day_usage").into_owned(),
+        week_pct,
+        None,
+        Some(week_sub),
+    );
 
     QuotaSnapshot {
         provider_id: id.to_string(),

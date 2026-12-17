@@ -44,14 +44,16 @@ impl AgyProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error("执行 agy 超时".to_string()),
+                    ProviderStatus::Error(crate::tr!("provider.agy.timeout").into_owned()),
                 );
             }
             Err(CommandError::Spawn(err)) => {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!("执行 agy 失败: {err}")),
+                    ProviderStatus::Error(
+                        crate::tr!("provider.agy.spawn_failed", error = err).into_owned(),
+                    ),
                 );
             }
         };
@@ -63,9 +65,18 @@ impl AgyProvider {
             } else {
                 let stderr_summary = summarize_stderr(&output.stderr);
                 ProviderStatus::Error(if stderr_summary.is_empty() {
-                    format!("退出码 {:?}", output.exit_code)
+                    crate::tr!(
+                        "provider.exit_code",
+                        code = format!("{:?}", output.exit_code)
+                    )
+                    .into_owned()
                 } else {
-                    format!("退出码 {:?}: {stderr_summary}", output.exit_code)
+                    crate::tr!(
+                        "provider.exit_code_stderr",
+                        code = format!("{:?}", output.exit_code),
+                        stderr = stderr_summary
+                    )
+                    .into_owned()
                 })
             };
             return QuotaSnapshot::error(&self.id, &self.display_name, status);
@@ -76,7 +87,7 @@ impl AgyProvider {
             return QuotaSnapshot::error(
                 &self.id,
                 &self.display_name,
-                ProviderStatus::Error("agy usage 输出非 JSON".to_string()),
+                ProviderStatus::Error(crate::tr!("provider.agy.non_json").into_owned()),
             );
         };
 
@@ -269,7 +280,13 @@ fn parse_bucket(idx: usize, item: &Value) -> Option<QuotaWindow> {
             label,
             rem as f32,
             reset_at,
-            Some(format!("剩 {:.0}%", (rem.clamp(0.0, 1.0)) * 100.0)),
+            Some(
+                crate::tr!(
+                    "common.remaining_short",
+                    value = format!("{:.0}%", (rem.clamp(0.0, 1.0)) * 100.0)
+                )
+                .into_owned(),
+            ),
         ));
     }
 

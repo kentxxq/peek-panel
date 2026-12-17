@@ -49,14 +49,18 @@ impl CommandProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!("命令执行失败: {err}")),
+                    ProviderStatus::Error(
+                        crate::tr!("provider.command.spawn_failed", error = err).into_owned(),
+                    ),
                 );
             }
             Err(CommandError::Timeout) => {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error("命令执行超时".to_string()),
+                    ProviderStatus::Error(
+                        crate::tr!("provider.command.timeout").into_owned(),
+                    ),
                 );
             }
         };
@@ -64,9 +68,18 @@ impl CommandProvider {
         if !output.success() {
             let stderr_summary = summarize_stderr(&output.stderr);
             let reason = if stderr_summary.is_empty() {
-                format!("退出码 {:?}", output.exit_code)
+                crate::tr!(
+                    "provider.exit_code",
+                    code = format!("{:?}", output.exit_code)
+                )
+                .into_owned()
             } else {
-                format!("退出码 {:?}: {stderr_summary}", output.exit_code)
+                crate::tr!(
+                    "provider.exit_code_stderr",
+                    code = format!("{:?}", output.exit_code),
+                    stderr = stderr_summary
+                )
+                .into_owned()
             };
             return QuotaSnapshot::error(
                 &self.id,
@@ -90,7 +103,9 @@ impl CommandProvider {
             return QuotaSnapshot::error(
                 &self.id,
                 &self.display_name,
-                ProviderStatus::Error("stdout 非有效 JSON".to_string()),
+                ProviderStatus::Error(
+                    crate::tr!("provider.command.invalid_json").into_owned(),
+                ),
             );
         };
 
@@ -195,10 +210,13 @@ impl HttpProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!(
-                        "HTTP 失败: {}",
-                        format_error_chain(&err)
-                    )),
+                    ProviderStatus::Error(
+                        crate::tr!(
+                            "provider.http.failed",
+                            error = format_error_chain(&err)
+                        )
+                        .into_owned(),
+                    ),
                 );
             }
         };
@@ -209,10 +227,13 @@ impl HttpProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!(
-                        "响应 JSON 解析失败: {}",
-                        format_error_chain(&err)
-                    )),
+                    ProviderStatus::Error(
+                        crate::tr!(
+                            "provider.response_json_failed",
+                            error = format_error_chain(&err)
+                        )
+                        .into_owned(),
+                    ),
                 );
             }
         };
@@ -222,7 +243,13 @@ impl HttpProvider {
             return QuotaSnapshot::error(
                 &self.id,
                 &self.display_name,
-                ProviderStatus::Error(format!("未找到字段 {}", self.used_percent_path)),
+                ProviderStatus::Error(
+                    crate::tr!(
+                        "provider.http.field_missing",
+                        path = self.used_percent_path.clone()
+                    )
+                    .into_owned(),
+                ),
             );
         };
 

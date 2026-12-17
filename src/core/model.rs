@@ -295,7 +295,7 @@ pub fn format_reset_countdown(reset_at: Option<i64>) -> Option<String> {
     let now = chrono::Utc::now().timestamp();
     let diff = ts - now;
     if diff <= 0 {
-        return Some("已重置".to_string());
+        return Some(crate::tr!("common.reset_done").into_owned());
     }
     let days = diff / 86_400;
     let hours = (diff % 86_400) / 3_600;

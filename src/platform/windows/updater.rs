@@ -57,7 +57,7 @@ Start-Process -FilePath $TargetExe -WorkingDirectory $WorkDir
 "#;
 
 fn current_executable() -> Result<std::path::PathBuf, String> {
-    std::env::current_exe().map_err(|_| "无法定位当前程序路径。".to_string())
+    std::env::current_exe().map_err(|_| crate::tr!("platform.exe_path_failed").into_owned())
 }
 
 fn probe_directory_writable(directory: &Path) -> Result<(), String> {
@@ -70,10 +70,10 @@ fn probe_directory_writable(directory: &Path) -> Result<(), String> {
         std::process::id()
     ));
     fs::write(&probe_path, b"probe")
-        .map_err(|_| "当前程序目录不可写，请检查文件权限。".to_string())?;
+        .map_err(|_| crate::tr!("platform.dir_write_probe_failed").into_owned())?;
     if fs::remove_file(&probe_path).is_err() {
         let _ = fs::remove_file(&probe_path);
-        return Err("无法清理更新可写性探针文件。".to_string());
+        return Err(crate::tr!("platform.probe_cleanup_failed").into_owned());
     }
     Ok(())
 }
@@ -83,26 +83,26 @@ pub fn check_self_update_writable() -> Result<(), String> {
     let exe = current_executable()?;
     let directory = exe
         .parent()
-        .ok_or_else(|| "无法定位当前程序所在目录。".to_string())?;
+        .ok_or_else(|| crate::tr!("platform.current_dir_failed").into_owned())?;
     probe_directory_writable(directory)
 }
 
 /// 写入并拉起独立无窗 PowerShell 替换助手
 pub fn launch_staged_update_installer(staged_path: &Path) -> Result<(), String> {
     if !staged_path.is_file() {
-        return Err("暂存的更新可执行文件不存在。".to_string());
+        return Err(crate::tr!("platform.staged_exe_missing").into_owned());
     }
     let target_exe = current_executable()?;
     let work_dir = target_exe
         .parent()
-        .ok_or_else(|| "无法定位当前程序所在目录。".to_string())?;
+        .ok_or_else(|| crate::tr!("platform.current_dir_failed").into_owned())?;
 
     let updates_dir = updates_root_dir();
     fs::create_dir_all(&updates_dir)
-        .map_err(|_| "无法创建更新助手目录。".to_string())?;
+        .map_err(|_| crate::tr!("platform.helper_dir_failed").into_owned())?;
     let script_path = updates_dir.join("apply-update.ps1");
     fs::write(&script_path, APPLY_UPDATE_SCRIPT)
-        .map_err(|_| "无法写入更新替换脚本。".to_string())?;
+        .map_err(|_| crate::tr!("platform.script_write_failed").into_owned())?;
 
     let pid = std::process::id().to_string();
     let source_arg = staged_path.to_string_lossy().to_string();
@@ -138,5 +138,5 @@ pub fn launch_staged_update_installer(staged_path: &Path) -> Result<(), String> 
     command
         .spawn()
         .map(|_| ())
-        .map_err(|_| "启动更新替换助手失败。".to_string())
+        .map_err(|_| crate::tr!("platform.helper_start_failed").into_owned())
 }
