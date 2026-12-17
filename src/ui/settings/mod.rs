@@ -6,7 +6,7 @@ use gpui::{
     WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IconName, Sizable, Selectable, StyledExt, Theme,
+    ActiveTheme, Disableable, Icon, IconName, Sizable, Selectable, StyledExt,
     button::{Button, ButtonGroup, ButtonVariants},
     form::{Field, Form},
     group_box::{GroupBox, GroupBoxVariants},
@@ -24,8 +24,8 @@ use gpui_kit::component::{
 
 use crate::core::app_identity;
 use crate::core::config::{
-    AnimationStyle, DragModifier, OverlayTextTheme, ProviderConfig, TASKBAR_OFFSET_X_MAX,
-    TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
+    AnimationStyle, AppLanguage, AppTheme, DragModifier, OverlayTextTheme, ProviderConfig,
+    TASKBAR_OFFSET_X_MAX, TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
 };
 use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
@@ -97,6 +97,7 @@ pub struct SettingsView {
     notes_scroll: ScrollHandle,
     page_fade_from: f32,
     page_fade_start: Option<Instant>,
+    last_window_title: String,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -110,6 +111,8 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let cfg = ui_state.config_snapshot();
+        theme::apply_language(crate::i18n::resolve(ui_state.app_language()));
+        theme::apply_gpui_theme(ui_state.is_app_light_theme(), Some(window), cx);
         let search_input = cx.new(|cx| InputState::new(window, cx));
         let search_sub = cx.subscribe_in(
             &search_input,
@@ -214,8 +217,11 @@ impl SettingsView {
             this.ui_state.set_taskbar_offset_x(offset);
             cx.notify();
         });
-        let appearance_sub = cx.observe_window_appearance(window, |_this, window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            // 仅自动主题响应系统外观变化，手动主题不被覆盖
+            if this.ui_state.app_theme() == AppTheme::Auto {
+                theme::apply_gpui_theme(this.ui_state.is_system_light_theme(), Some(window), cx);
+            }
             cx.notify();
         });
 
@@ -237,14 +243,22 @@ impl SettingsView {
                 let uv = ui_watch.ui_version();
                 let upv = update_watch.revision();
                 let keep = this.update(cx, |view, cx| {
+                    let ui_changed = view.last_ui_ver != uv;
                     if view.last_store_ver != sv
-                        || view.last_ui_ver != uv
+                        || ui_changed
                         || view.last_update_ver != upv
                     {
                         view.last_store_ver = sv;
                         view.last_ui_ver = uv;
                         view.last_update_ver = upv;
                         view.autostart_enabled = platform::is_autostart_enabled();
+                        if ui_changed && ui_watch.app_theme() == AppTheme::Auto {
+                            theme::apply_gpui_theme(
+                                ui_watch.is_system_light_theme(),
+                                None,
+                                cx,
+                            );
+                        }
                         cx.notify();
                     }
                 });
@@ -283,6 +297,7 @@ impl SettingsView {
             notes_scroll: ScrollHandle::new(),
             page_fade_from: 1.0,
             page_fade_start: None,
+            last_window_title: app_identity::settings_window_title(),
             _subscriptions: vec![
                 search_sub,
                 opacity_sub,
@@ -383,6 +398,11 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = app_identity::settings_window_title();
+        if self.last_window_title != title {
+            self.last_window_title = title.clone();
+            window.set_window_title(&title);
+        }
         let fade = self.page_opacity(window);
         let content = match self.active_section {
             SettingsSection::General => self.render_general(cx),

@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, ElementId, FontWeight, IntoElement, Rgba, div, prelude::*, px, rgb, rgba, svg,
 };
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Selectable, Sizable,
+    Disableable, Icon, IconName, Selectable, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
     progress::Progress,
 };
@@ -16,6 +16,12 @@ pub const BG_PANEL: u32 = 0x1316_20EB;
 pub const BG_CARD: u32 = 0x1C20_30DD;
 pub const BORDER_SUBTLE: u32 = 0x333B_57CC;
 pub const BORDER_DRAG: u32 = 0x60A5_FAFF;
+
+pub const BG_PANEL_LIGHT: u32 = 0xF1F5_F9EB;
+pub const BG_CARD_LIGHT: u32 = 0xFFFF_FFE6;
+pub const BORDER_SUBTLE_LIGHT: u32 = 0xCBD5_E1CC;
+pub const TOOLTIP_BG_DARK: u32 = 0x1014_20EE;
+pub const TOOLTIP_BG_LIGHT: u32 = 0xFFFF_FFF2;
 
 pub const TEXT_PRIMARY: u32 = 0xF1F5F9;
 pub const TEXT_SECONDARY: u32 = 0x94A3B8;
@@ -76,6 +82,64 @@ impl TextPalette {
     }
 }
 
+/// 主展板与悬停卡片共用的浅/深外观调色板（背景、文字、边框、进度、图标与涨跌色）
+#[derive(Clone, Copy, Debug)]
+pub struct ThemePalette {
+    pub panel_bg: u32,
+    pub card_bg: u32,
+    pub border_subtle: u32,
+    pub tooltip_bg: u32,
+    pub text: TextPalette,
+    pub light_surface: bool,
+}
+
+impl ThemePalette {
+    pub const DARK: Self = Self {
+        panel_bg: BG_PANEL,
+        card_bg: BG_CARD,
+        border_subtle: BORDER_SUBTLE,
+        tooltip_bg: TOOLTIP_BG_DARK,
+        text: TextPalette::LIGHT,
+        light_surface: false,
+    };
+
+    pub const LIGHT: Self = Self {
+        panel_bg: BG_PANEL_LIGHT,
+        card_bg: BG_CARD_LIGHT,
+        border_subtle: BORDER_SUBTLE_LIGHT,
+        tooltip_bg: TOOLTIP_BG_LIGHT,
+        text: TextPalette::DARK,
+        light_surface: true,
+    };
+
+    pub fn for_light_surface(light: bool) -> &'static Self {
+        if light { &Self::LIGHT } else { &Self::DARK }
+    }
+
+    /// 涨跌色按浅/深背景映射为高对比度色阶
+    pub fn stock_color(&self, raw: u32) -> u32 {
+        crate::core::taskbar::stock_color_for_theme(raw, self.light_surface)
+    }
+}
+
+/// 将解析后的应用主题同步到 GPUI Kit 设置页主题（仅在模式变化时重载）
+pub fn apply_gpui_theme(light: bool, window: Option<&mut gpui::Window>, cx: &mut gpui::App) {
+    let mode = if light {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    if Theme::global(cx).mode != mode {
+        Theme::change(mode, window, cx);
+    }
+}
+
+/// 同步应用语言到 rust-i18n 与 GPUI Kit 内置组件语言
+pub fn apply_language(language: crate::i18n::ResolvedLanguage) {
+    crate::i18n::set_active(language);
+    gpui_kit::component::set_locale(language.locale_code());
+}
+
 /// 按全局主指标策略计算所有数据源的峰值已用百分比
 pub fn peak_from_snapshots(snapshots: &[QuotaSnapshot], mode: PrimaryMetricMode) -> f32 {
     snapshots
@@ -87,7 +151,7 @@ pub fn peak_from_snapshots(snapshots: &[QuotaSnapshot], mode: PrimaryMetricMode)
 /// 标题栏设置齿轮图标按钮（统一主展板与托盘悬停卡片样式）
 pub fn settings_icon_button(
     id: &'static str,
-    palette: &TextPalette,
+    palette: &ThemePalette,
     interactive: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -97,7 +161,7 @@ pub fn settings_icon_button(
         .size(px(20.0))
         .rounded(px(5.0))
         .p_0()
-        .text_color(rgb(palette.text_secondary));
+        .text_color(rgb(palette.text.text_secondary));
     if interactive {
         button = button
             .cursor_pointer()
@@ -134,7 +198,7 @@ pub fn dev_badge(palette: &TextPalette) -> AnyElement {
 /// 底部最近更新时间戳（存在有效 updated_at > 0 时渲染）
 pub fn updated_at_footer(
     snapshots: &[QuotaSnapshot],
-    palette: &TextPalette,
+    palette: &ThemePalette,
 ) -> Option<AnyElement> {
     updated_at_footer_with_dev(snapshots, palette, false)
 }
@@ -142,9 +206,10 @@ pub fn updated_at_footer(
 /// 底部最近更新时间戳（可选在同一行内展示 DEV 徽标，不增加行数）
 pub fn updated_at_footer_with_dev(
     snapshots: &[QuotaSnapshot],
-    palette: &TextPalette,
+    palette: &ThemePalette,
     show_dev_badge: bool,
 ) -> Option<AnyElement> {
+    let palette = &palette.text;
     let latest_ts = snapshots.iter().map(|s| s.updated_at).max().filter(|&t| t > 0)?;
     let dt = chrono::DateTime::from_timestamp(latest_ts, 0)?;
     let local_str = dt
@@ -165,7 +230,7 @@ pub fn updated_at_footer_with_dev(
             div()
                 .text_size(px(10.0))
                 .text_color(rgb(palette.text_muted))
-                .child(format!("更新于 {local_str}")),
+                .child(crate::tr!("common.updated_at", time = local_str).into_owned()),
         )
         .into_any_element(),
     )
@@ -180,6 +245,7 @@ pub fn with_alpha_scale(color: Rgba, scale: f32) -> Rgba {
 }
 
 /// 按已用百分比返回默认（浅色字模式）状态色（绿 / 黄 / 红）
+#[allow(dead_code)]
 pub fn usage_color(used_percent: f32) -> Rgba {
     TextPalette::LIGHT.usage_color(used_percent)
 }
@@ -245,8 +311,14 @@ fn provider_status_badge(snap: &QuotaSnapshot, palette: &TextPalette) -> Option<
     }
     match &snap.status {
         ProviderStatus::Ok => None,
-        ProviderStatus::AuthMissing => Some(("未登录".to_string(), rgb(palette.color_warn))),
-        ProviderStatus::RateLimited => Some(("429 限流".to_string(), rgb(palette.color_crit))),
+        ProviderStatus::AuthMissing => Some((
+            crate::tr!("status.auth_missing").into_owned(),
+            rgb(palette.color_warn),
+        )),
+        ProviderStatus::RateLimited => Some((
+            crate::tr!("status.rate_limited").into_owned(),
+            rgb(palette.color_crit),
+        )),
         ProviderStatus::Error(msg) => {
             let short: String = msg.chars().take(24).collect();
             Some((short, rgb(palette.color_crit)))
@@ -362,13 +434,51 @@ pub fn ordered_windows_for_display(snap: &QuotaSnapshot) -> Vec<&QuotaWindow> {
     windows
 }
 
+/// 将内置数据源生成的默认窗口标签按当前语言展示，上游自定义标签保持原样
+fn localized_window_label(win: &QuotaWindow) -> String {
+    match win.label.as_str() {
+        "5h 窗口" | "5h window" => crate::tr!("window.five_hour").into_owned(),
+        "7d 窗口" | "7d window" => crate::tr!("window.seven_day").into_owned(),
+        "每周额度" | "Weekly quota" => crate::tr!("window.weekly_quota").into_owned(),
+        "每月额度" | "Monthly quota" => crate::tr!("window.monthly_quota").into_owned(),
+        "今日用量" | "Today usage" => crate::tr!("window.today_usage").into_owned(),
+        "7d 用量" | "7d usage" => crate::tr!("window.seven_day_usage").into_owned(),
+        "API Key 模式" | "API Key mode" => crate::tr!("window.api_key_mode").into_owned(),
+        _ => win.label.clone(),
+    }
+}
+
+fn localized_subtitle(sub: &str) -> String {
+    match sub {
+        "按量计费无滚动额度" | "Pay-as-you-go, no rolling quota" => {
+            crate::tr!("window.api_key_subtitle").into_owned()
+        }
+        "已限流" | "Rate limited" => {
+            crate::tr!("common.rate_limited_subtitle").into_owned()
+        }
+        _ => {
+            if let Some(value) = sub.strip_prefix("剩余 ") {
+                return crate::tr!("common.remaining", value = value).into_owned();
+            }
+            if let Some(value) = sub.strip_prefix("剩 ") {
+                return crate::tr!("common.remaining_short", value = value).into_owned();
+            }
+            if let Some(value) = sub.strip_prefix("Remaining ") {
+                return crate::tr!("common.remaining_short", value = value).into_owned();
+            }
+            sub.to_string()
+        }
+    }
+}
+
 /// 展开态 / 托盘卡片的单个数据源完整区块
 pub fn detailed_provider_card(
     snap: &QuotaSnapshot,
-    palette: &TextPalette,
+    palette: &ThemePalette,
     bg_alpha: f32,
 ) -> AnyElement {
-    let status_badge = provider_status_badge(snap, palette);
+    let text = &palette.text;
+    let status_badge = provider_status_badge(snap, text);
     let mut name_row = div()
         .flex()
         .items_center()
@@ -378,14 +488,14 @@ pub fn detailed_provider_card(
         .child(
             div()
                 .text_size(px(12.5))
-                .text_color(rgb(palette.text_primary))
+                .text_color(rgb(text.text_primary))
                 .child(snap.display_name.clone()),
         );
     if let Some(plan) = snap.plan.as_deref() {
-        name_row = name_row.child(plan_tag(plan, palette));
+        name_row = name_row.child(plan_tag(plan, text));
     }
     if shows_stale_warning(snap) {
-        name_row = name_row.child(stale_warning_icon(palette));
+        name_row = name_row.child(stale_warning_icon(text));
     }
 
     let mut card = div()
@@ -394,9 +504,9 @@ pub fn detailed_provider_card(
         .gap(px(6.0))
         .p(px(8.0))
         .rounded(px(8.0))
-        .bg(with_alpha_scale(rgba(BG_CARD), bg_alpha))
+        .bg(with_alpha_scale(rgba(palette.card_bg), bg_alpha))
         .border_1()
-        .border_color(with_alpha_scale(rgba(BORDER_SUBTLE), bg_alpha))
+        .border_color(with_alpha_scale(rgba(palette.border_subtle), bg_alpha))
         .child(
             div()
                 .flex()
@@ -416,20 +526,20 @@ pub fn detailed_provider_card(
 
     if snap.windows.is_empty() {
         if let Some(primary) = &snap.primary {
-            card = card.child(window_row(primary, palette, format!("{}-primary", snap.provider_id)));
+            card = card.child(window_row(primary, text, format!("{}-primary", snap.provider_id)));
         } else if matches!(snap.status, ProviderStatus::Ok) {
             card = card.child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgb(palette.text_muted))
-                    .child("无可用池子"),
+                    .text_color(rgb(text.text_muted))
+                    .child(crate::tr!("window.no_available_pool").into_owned()),
             );
         }
     } else {
         for (idx, win) in ordered_windows_for_display(snap).into_iter().enumerate() {
             card = card.child(window_row(
                 win,
-                palette,
+                text,
                 format!("{}-{idx}-{}", snap.provider_id, win.id),
             ));
         }
@@ -439,8 +549,9 @@ pub fn detailed_provider_card(
 }
 
 /// 展开态纯文字数据源区块（无进度条、无子卡片底色与边框）
-pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &TextPalette) -> AnyElement {
-    let status_badge = provider_status_badge(snap, palette);
+pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &ThemePalette) -> AnyElement {
+    let text = &palette.text;
+    let status_badge = provider_status_badge(snap, text);
     let mut name_row = div()
         .flex()
         .items_center()
@@ -451,14 +562,14 @@ pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &TextPalette)
             div()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.text_primary))
+                .text_color(rgb(text.text_primary))
                 .child(snap.display_name.clone()),
         );
     if let Some(plan) = snap.plan.as_deref() {
-        name_row = name_row.child(plan_tag(plan, palette));
+        name_row = name_row.child(plan_tag(plan, text));
     }
     if shows_stale_warning(snap) {
-        name_row = name_row.child(stale_warning_icon(palette));
+        name_row = name_row.child(stale_warning_icon(text));
     }
 
     let mut block = div()
@@ -484,18 +595,18 @@ pub fn detailed_provider_text_block(snap: &QuotaSnapshot, palette: &TextPalette)
 
     if snap.windows.is_empty() {
         if let Some(primary) = &snap.primary {
-            block = block.child(window_text_row(primary, palette));
+            block = block.child(window_text_row(primary, text));
         } else if matches!(snap.status, ProviderStatus::Ok) {
             block = block.child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgb(palette.text_muted))
-                    .child("无可用池子"),
+                    .text_color(rgb(text.text_muted))
+                    .child(crate::tr!("window.no_available_pool").into_owned()),
             );
         }
     } else {
         for win in ordered_windows_for_display(snap) {
-            block = block.child(window_text_row(win, palette));
+            block = block.child(window_text_row(win, text));
         }
     }
 
@@ -506,7 +617,7 @@ fn format_window_meta(win: &QuotaWindow) -> String {
     let countdown = format_reset_countdown(win.reset_at);
     let mut meta = Vec::new();
     if let Some(sub) = &win.subtitle {
-        meta.push(sub.clone());
+        meta.push(localized_subtitle(sub));
     }
     if let Some(cd) = countdown {
         meta.push(cd);
@@ -531,7 +642,7 @@ fn window_row(win: &QuotaWindow, palette: &TextPalette, id: impl Into<ElementId>
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(palette.text_secondary))
-                        .child(win.label.clone()),
+                        .child(localized_window_label(win)),
                 )
                 .child(
                     div()
@@ -570,7 +681,7 @@ fn window_text_row(win: &QuotaWindow, palette: &TextPalette) -> AnyElement {
             div()
                 .text_size(px(11.0))
                 .text_color(rgb(palette.text_secondary))
-                .child(win.label.clone()),
+                .child(localized_window_label(win)),
         )
         .child(
             div()

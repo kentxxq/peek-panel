@@ -357,11 +357,12 @@ unsafe extern "system" fn tray_wnd_proc(
             if let Some(ctx) = TRAY_CTX.get()
                 && let Some(notif) = ctx.update_manager.take_ready_notification()
             {
-                let title = format!("{} 更新已就绪", app_identity::APP_NAME);
-                let info = format!(
-                    "新版本 v{} 已下载完成，点击前往更新页面安装。",
-                    notif.version
-                );
+                let title = crate::tr!(
+                    "tray.notify_title",
+                    app = app_identity::APP_NAME
+                )
+                .into_owned();
+                let info = crate::tr!("tray.notify_body", version = notif.version).into_owned();
                 let big_w = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
                 let big_h = unsafe { GetSystemMetrics(SM_CYICON) }.max(32);
                 let icon = desk::load_embedded_app_icon(big_w, big_h);
@@ -427,21 +428,25 @@ fn format_update_menu_label(status: &UpdateStatus) -> String {
     let version = update_version_text(status);
     match status.phase {
         UpdatePhase::Ready => match version {
-            Some(ver) => format!("安装新版本 v{ver}"),
-            None => "安装新版本".to_string(),
+            Some(ver) => crate::tr!("tray.update.install_version", version = ver).into_owned(),
+            None => crate::tr!("tray.update.install").into_owned(),
         },
         UpdatePhase::Available => match version {
-            Some(ver) => format!("发现新版本 v{ver}"),
-            None => "发现新版本".to_string(),
+            Some(ver) => {
+                crate::tr!("tray.update.available_version", version = ver).into_owned()
+            }
+            None => crate::tr!("tray.update.available").into_owned(),
         },
         UpdatePhase::Downloading => match version {
-            Some(ver) => format!("正在下载更新 v{ver}..."),
-            None => "正在下载更新...".to_string(),
+            Some(ver) => {
+                crate::tr!("tray.update.downloading_version", version = ver).into_owned()
+            }
+            None => crate::tr!("tray.update.downloading").into_owned(),
         },
-        UpdatePhase::Checking => "正在检查更新...".to_string(),
-        UpdatePhase::Installing => "正在安装更新...".to_string(),
+        UpdatePhase::Checking => crate::tr!("tray.update.checking").into_owned(),
+        UpdatePhase::Installing => crate::tr!("tray.update.installing").into_owned(),
         UpdatePhase::Idle | UpdatePhase::UpToDate | UpdatePhase::Error => {
-            "检查更新".to_string()
+            crate::tr!("tray.update.check").into_owned()
         }
     }
 }
@@ -451,7 +456,9 @@ fn format_tray_tooltip(app_name: &str, pct: u8, update_status: &UpdateStatus) ->
     if update_status.phase == UpdatePhase::Ready
         && let Some(version) = update_version_text(update_status)
     {
-        tip.push_str(&format!(" · 新版本 v{version} 已就绪"));
+        tip.push_str(
+            &crate::tr!("tray.tooltip_ready", version = version).into_owned(),
+        );
     }
     tip
 }
@@ -471,48 +478,52 @@ fn build_tray_menu_entries(
         enabled,
     };
     let overlay_label = if overlay_enabled {
-        "隐藏桌面展板"
+        crate::tr!("tray.hide_overlay").into_owned()
     } else {
-        "显示桌面展板"
+        crate::tr!("tray.show_overlay").into_owned()
     };
     let dock_label = if dock_enabled {
-        "靠边自动隐藏 ✓"
+        crate::tr!("tray.dock_enabled").into_owned()
     } else {
-        "靠边自动隐藏"
+        crate::tr!("tray.dock_disabled").into_owned()
     };
     let pass_label = if click_through {
-        "临时关闭点击穿透"
+        crate::tr!("tray.click_through_off").into_owned()
     } else {
-        "开启点击穿透"
+        crate::tr!("tray.click_through_on").into_owned()
     };
     let taskbar_label = if taskbar_enabled {
-        "隐藏任务栏状态条"
+        crate::tr!("tray.hide_taskbar").into_owned()
     } else {
-        "显示任务栏状态条"
+        crate::tr!("tray.show_taskbar").into_owned()
     };
     let autostart_label = if autostart_available && autostart_enabled {
-        "开机自启 ✓"
+        crate::tr!("tray.autostart_on").into_owned()
     } else {
-        "开机自启"
+        crate::tr!("tray.autostart").into_owned()
     };
 
     vec![
         // 快捷操作组
-        item(CMD_REFRESH, "立即刷新额度".to_string(), true),
+        item(CMD_REFRESH, crate::tr!("tray.refresh").into_owned(), true),
         TrayMenuEntry::Separator,
         // UI 设置组
-        item(CMD_TOGGLE_OVERLAY, overlay_label.to_string(), true),
-        item(CMD_TOGGLE_DOCK, dock_label.to_string(), true),
-        item(CMD_TOGGLE_PASS, pass_label.to_string(), true),
-        item(CMD_TOGGLE_TASKBAR, taskbar_label.to_string(), true),
+        item(CMD_TOGGLE_OVERLAY, overlay_label, true),
+        item(CMD_TOGGLE_DOCK, dock_label, true),
+        item(CMD_TOGGLE_PASS, pass_label, true),
+        item(CMD_TOGGLE_TASKBAR, taskbar_label, true),
         TrayMenuEntry::Separator,
         // 功能设置组
         item(
             CMD_TOGGLE_AUTOSTART,
-            autostart_label.to_string(),
+            autostart_label,
             autostart_available,
         ),
-        item(CMD_OPEN_SETTINGS, "打开设置".to_string(), true),
+        item(
+            CMD_OPEN_SETTINGS,
+            crate::tr!("tray.open_settings").into_owned(),
+            true,
+        ),
         item(
             CMD_OPEN_UPDATE,
             format_update_menu_label(update_status),
@@ -520,7 +531,7 @@ fn build_tray_menu_entries(
         ),
         TrayMenuEntry::Separator,
         // 退出组
-        item(CMD_QUIT, app_identity::TRAY_QUIT_LABEL.to_string(), true),
+        item(CMD_QUIT, app_identity::tray_quit_label(), true),
     ]
 }
 

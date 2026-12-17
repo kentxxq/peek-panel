@@ -23,14 +23,14 @@ impl SettingsSection {
         Self::About,
     ];
 
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::General => "常规",
-            Self::Overlay => "展板与贴边",
-            Self::Providers => "Token 数据",
-            Self::Market => "股票行情",
-            Self::Taskbar => "Windows 任务栏",
-            Self::About => "关于与更新",
+            Self::General => crate::tr!("settings.nav.general").into_owned(),
+            Self::Overlay => crate::tr!("settings.nav.overlay").into_owned(),
+            Self::Providers => crate::tr!("settings.nav.providers").into_owned(),
+            Self::Market => crate::tr!("settings.nav.market").into_owned(),
+            Self::Taskbar => crate::tr!("settings.nav.taskbar").into_owned(),
+            Self::About => crate::tr!("settings.nav.about").into_owned(),
         }
     }
 

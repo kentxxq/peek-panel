@@ -59,7 +59,10 @@ impl CodexProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!("auth.json 解析失败: {err}")),
+                    ProviderStatus::Error(
+                        crate::tr!("provider.codex.parse_failed", error = err.to_string())
+                            .into_owned(),
+                    ),
                 );
             }
         };
@@ -88,10 +91,10 @@ impl CodexProvider {
                     status: ProviderStatus::Ok,
                     primary: Some(QuotaWindow::from_used_percent(
                         "api-key",
-                        "API Key 模式",
+                        crate::tr!("window.api_key_mode").into_owned(),
                         0.0,
                         None,
-                        Some("按量计费无滚动额度".to_string()),
+                        Some(crate::tr!("window.api_key_subtitle").into_owned()),
                     )),
                     windows: Vec::new(),
                     plan: None,
@@ -112,10 +115,13 @@ impl CodexProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!(
-                        "请求失败: {}",
-                        format_error_chain(&err)
-                    )),
+                    ProviderStatus::Error(
+                        crate::tr!(
+                            "provider.request_failed",
+                            error = format_error_chain(&err)
+                        )
+                        .into_owned(),
+                    ),
                 );
             }
         };
@@ -140,10 +146,13 @@ impl CodexProvider {
                 return QuotaSnapshot::error(
                     &self.id,
                     &self.display_name,
-                    ProviderStatus::Error(format!(
-                        "响应 JSON 解析失败: {}",
-                        format_error_chain(&err)
-                    )),
+                    ProviderStatus::Error(
+                        crate::tr!(
+                            "provider.response_json_failed",
+                            error = format_error_chain(&err)
+                        )
+                        .into_owned(),
+                    ),
                 );
             }
         };
@@ -174,10 +183,18 @@ fn parse_codex_usage(id: &str, display_name: &str, body: &Value) -> QuotaSnapsho
     let mut windows = Vec::new();
 
     if let Some(rl) = body.get("rate_limit") {
-        if let Some(w) = parse_window("5h", "5h 窗口", rl.get("primary_window")) {
+        if let Some(w) = parse_window(
+            "5h",
+            &crate::tr!("window.five_hour"),
+            rl.get("primary_window"),
+        ) {
             windows.push(w.with_window_minutes(Some(300)));
         }
-        if let Some(w) = parse_window("7d", "7d 窗口", rl.get("secondary_window")) {
+        if let Some(w) = parse_window(
+            "7d",
+            &crate::tr!("window.seven_day"),
+            rl.get("secondary_window"),
+        ) {
             windows.push(w.with_window_minutes(Some(10_080)));
         }
     }

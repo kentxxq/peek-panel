@@ -104,10 +104,10 @@
 - **背景与前景透明度分离**：
   - `overlay.opacity`（`0.2..=1.0`）控制整体前景（文字、进度条、贴边色条）可见度；`overlay.background_opacity`（`0.0..=1.0`）独立控制主展板外框底色、外边框及展开态子卡片底色/边框的透明度，设为 `0.0` 时完全透明无底框，仅保留文字与状态色。
   - 处于拖拽解锁态（`drag_unlocked == true`）时，即使 `background_opacity == 0.0` 仍临时显示微弱半透明底与蓝色高亮边框，确保全透明状态下可清晰定位拖拽边界；松开后恢复原透明度。
-  - `DockedEdge` 静止状态色条仅受 `opacity` 控制，不受 `background_opacity` 归零影响；托盘悬停卡片（`TrayCardView`）固定保持常规深色卡片外观，不受主展板透明/纯文字配置影响。
+  - `DockedEdge` 静止状态色条仅受 `opacity` 控制，不受 `background_opacity` 归零影响；托盘悬停卡片（`TrayCardView`）随应用解析后的浅/深主题使用共享调色板，仍不受主展板透明/纯文字配置影响。
 - **统一顶栏、底部更新时间与主展板外观开关**：
-  - 主展板（`BoardView`）与托盘/任务栏悬停卡片（`TrayCardView`）共用同一顶栏结构：左侧 `"Peek Panel"`（`12.0px`，主文字色；DEV 构建下紧随统一 `DEV` 徽标，主展板在拖拽解锁态再紧跟 `"拖动模式"` 提示），右侧横向排布按全局主指标策略计算的 `峰值 N%`（`11.0px`、状态色、不换行）与 `20×20` 设置齿轮图标按钮；两者共用 `ui::theme::peak_from_snapshots` 与 `ui::theme::settings_icon_button`。
-  - 两者底部均右对齐展示最近更新时间 `更新于 HH:MM:SS`（存在有效 `updated_at > 0` 时渲染，`10.0px`，弱化文字色，共用 `ui::theme::updated_at_footer` / `ui::theme::updated_at_footer_with_dev`）。主展板在 `Expanded` 态展示该时间戳，`DockedEdge` 贴边细条不展示；关闭 `show_header` 仅隐藏顶栏与设置按钮热区，底部时间戳仍保留；DEV 构建下关闭 `show_header` 时在同一底部时间戳行内（不新增行高）展示 `DEV` 徽标。托盘悬停卡片设置按钮点击后唤起设置窗口并立即收起卡片。
+  - 主展板（`BoardView`）与托盘/任务栏悬停卡片（`TrayCardView`）共用同一顶栏结构：左侧 `"Peek Panel"`（`12.0px`，主文字色；DEV 构建下紧随统一 `DEV` 徽标，主展板在拖拽解锁态再紧跟本地化的拖动模式提示），右侧横向排布按全局主指标策略计算的本地化 `峰值 N%` / `Peak N%`（`11.0px`、状态色、不换行）与 `20×20` 设置齿轮图标按钮；两者共用 `ui::theme::peak_from_snapshots` 与 `ui::theme::settings_icon_button`。
+  - 两者底部均右对齐展示本地化的最近更新时间（存在有效 `updated_at > 0` 时渲染，`10.0px`，弱化文字色，共用 `ui::theme::updated_at_footer` / `ui::theme::updated_at_footer_with_dev`）。主展板在 `Expanded` 态展示该时间戳，`DockedEdge` 贴边细条不展示；关闭 `show_header` 仅隐藏顶栏与设置按钮热区，底部时间戳仍保留；DEV 构建下关闭 `show_header` 时在同一底部时间戳行内（不新增行高）展示 `DEV` 徽标。托盘悬停卡片设置按钮点击后唤起设置窗口并立即收起卡片。
   - `overlay.show_header`（默认 `true`）控制是否显示主展板顶部标题栏（仅在非贴边展开态 `Expanded` 渲染；关闭时不渲染、不占高度）。
   - `overlay.text_only`（默认 `false`）开启纯文字极简模式，展开态省略进度条与子卡片底框，仅渲染对齐文字与状态色。
 - **面板内额度行展示排序**：主展板展开态卡片、纯文字模式与托盘/任务栏悬停卡片对每个数据源内部所有额度行在展示层做稳定排序；其他数据源全局按小时 → 周 → 月 → 未知周期排序，同周期保留原始顺序；Agy 按池优先分组（保持池首次出现的顺序，不按固定池名重排），池内按小时 → 周 → 月 → 未知周期稳定排序，缺失周期不补位。周期分类优先依据 `window_minutes`（小时 `< 24h`、周约 `7d`、月 `>= 28d`），缺失时回退匹配 `id`/`label` 中的 `5h`、`7d`、`weekly`、`monthly`、`30d` 等标识；Agy 池依据标识/标签区分 Gemini 与 Claude/GPT。仅影响展示顺序，不修改源数据、数据源顺序、过滤、主指标选取或任务栏选取。
@@ -115,31 +115,33 @@
   - 桌面展板展开态与托盘/任务栏悬停卡片的 `detailed_provider_card`、纯文字展开态的 `detailed_provider_text_block`，以及设置「数据源」页 `render_provider_row`，均在数据源名称右侧紧跟展示可选的 `QuotaSnapshot::plan` 标签（无套餐时不渲染）。
   - 胶囊标签与 `dev_badge` 尺寸对齐：`px(4.5)`、`py(1.5)`、`rounded(4.0px)`、`text_size(9.5px)`、`FontWeight::MEDIUM`、`line_height(10.0px)`、`whitespace_nowrap()`、`flex_shrink_0()`；采用低侵入中性配色，`TextPalette::DARK` 背景为 `rgba(0x0F172A_14)`，其余（含设置页 `TextPalette::LIGHT`）背景为 `rgba(0x94A3B8_24)`，文字色统一为 `rgb(palette.text_secondary)`。
   - 名称与标签组合在 `flex().items_center().gap(5.0px).min_w(0.0).overflow_hidden()` 行内，右侧状态徽标保持 `flex_shrink_0()` 不被挤压。
-- **文字配色与系统主题自适应**：
-  - `overlay.text_theme` 支持 `auto`（默认）、`light`（浅色字）、`dark`（深色字）。
-  - 在 `auto` 模式下遵循防撞色规则：仅当背景接近透明（`background_opacity < 0.35`）时跟随系统应用深浅主题自动切换（浅色系统用深色字、深色系统用浅色字）；当背景仍为较深卡片（`background_opacity >= 0.35`）时保持浅色文字以维持对比度。手动选择 `light` 或 `dark` 时严格按所选渲染。
+- **共享浅/深调色板与文字配色规则**：
+  - `ui::theme::ThemePalette` 统一维护浅色与深色两套外观调色板，包含主展板/悬停卡片背景、子卡片背景、边框、文字与状态色、进度条、提示底色与图标配色；主展板（含行情卡片与提示）与托盘悬停卡片共用同一调色板。
+  - `overlay.text_theme` 支持 `auto`（默认）、`light`（浅色字）、`dark`（深色字）。`auto` 模式下：当背景接近透明（`background_opacity < 0.35`）时按系统应用深浅主题选择调色板（浅色系统用浅色背景与深色字、深色系统用深色背景与浅色字）；当背景不透明（`background_opacity >= 0.35`）时按应用解析后的主题选择（应用浅色用浅色背景与深色字，应用深色用深色背景与浅色字）。手动选择 `light`（浅色字）或 `dark`（深色字）时严格按所选文字配色使用对应明暗调色板渲染，不被自动规则覆盖。
+  - 悬停卡片始终按应用解析后的主题（`auto` 跟随系统、`light` 固定浅色、`dark` 固定深色）使用共享调色板，不读取 `overlay.text_theme`。
+  - 浅色调色板使用高对比深色文字与状态色阶（告警/危急/涨跌色在浅色卡片与透明桌面上保持可读对比度），深色调色板保持原有高亮色阶；行情卡片在浅色表面采用高对比红涨绿跌映射。
 - **用量状态色标与口径一致性**（`ui::theme` 与 Windows 托盘/任务栏共用同一阈值规则）：
   - `< 60%`：正常（绿）；
   - `60% .. < 85%`：预警（黄）；
   - `>= 85%` 或异常/限流：危急（红）。
-  - 深色字色板下状态色同步采用适配浅色桌面的高对比度色阶。
-  - Windows 浅色任务栏状态条采用高对比用量色：`< 60%` 为 `#008A45`，`60% .. < 85%` 为 `#B45309`，`>= 85%` 及异常/错误为 `#DC2626`；深色任务栏状态条保持原有高亮色阶。股票保留红涨绿跌语义，在浅色任务栏使用更高对比色，深色任务栏保持原色。
+  - 浅色调色板下状态色与警告色同步采用高对比度色阶，保证浅色背景上的告警、危急与涨跌色对比度。
+  - Windows 任务栏状态条独立跟随系统任务栏主题（`SystemUsesLightTheme`），不受应用主题或主展板浅/深设置影响；浅色任务栏采用高对比用量色：`< 60%` 为 `#008A45`，`60% .. < 85%` 为 `#B45309`，`>= 85%` 及异常/错误为 `#DC2626`；深色任务栏保持原有高亮色阶。股票保留红涨绿跌语义，在浅色任务栏与浅色面板使用更高对比色，深色保持原色。
   - 贴边色条、任务栏状态条、托盘悬浮提示峰值及 macOS 菜单栏摘要统一遵循全局 `primary_metric` 策略（`Highest` / `FiveHour`）选取各数据源代表窗口；切换模式后通过 `UiRuntimeState` 版本递增即时同步全端渲染，无需等待网络重抓。
 - **结构指纹与实测高度缓存**：托盘卡片通过 `platform::snapshots_layout_signature` 校验数据源结构（数量、窗口行数——数据源状态正常但无可用窗口时按 1 行空态提示计入、状态类型、时间戳有无），主展板通过 `platform::board_layout_signature` 额外纳入外观结构（`show_header`、`text_only`）校验实测高度缓存，避免周期性数值刷新引起高度抖动，并在外观切换后自动失效旧缓存。`BoardView`（仅在非动画且非贴边态）与 `TrayCardView` 均在稳态通过 `on_children_prepainted` 上报实测逻辑高度；无实测值时回退到 `estimate_board_logical_height` / `estimate_tray_card_logical_height` 估算值，并受当前显示器工作区可用高度钳制。高度估算在存在有效 `updated_at > 0` 时统一追加底部时间戳行高度（普通模式 `+24`、纯文字模式 `+20`），主展板与悬停卡片共用同一逻辑，不重复叠加。
 - **全局图标统一（Windows）**：应用唯一图标源位于 `assets/icon.svg` 与多分辨率 `assets/icon.ico`，构建期通过 `build.rs`（`winresource`）以固定资源 ID `1` 嵌入可执行文件，Windows 托盘图标与设置主窗口标题栏/任务栏图标均直接加载该内嵌资源（`LR_SHARED`），保证托盘、设置窗口、可执行文件与快捷方式视觉一致；托盘数据更新仅刷新悬浮提示文本。DEV 构建下 `build.rs` 读取 `assets/icon.ico` 全部 PNG 帧（`16/24/32/48/64/256` 六档），解码为 RGBA8 后在每帧右下角按 `scale = max(min(w, h) / 16, 1)` 绘制 `#F59E0B` 底色 `#111827` 像素字样的 `3×5` `DEV` 角标，重新编码为标准 ICO 写入 `OUT_DIR/icon-dev.ico` 并仍以资源 ID `1` 嵌入；正式版直接嵌入原始 `assets/icon.ico` 保持不变。macOS 安装包使用由同一 SVG 图形精确生成的 1024×1024 RGBA `assets/icon.png`，发布时经 `sips` + `iconutil` 转换为 `AppIcon.icns` 并作为 DMG 卷图标（`.VolumeIcon.icns`）。
 
 ### DEV 与正式版视觉标识及壳层隔离规则
 
-- **统一身份与目录隔离**：`core::app_identity::IS_DEV` 以 Debug 构建为真；DEV 版设置窗口标题使用 `Peek Panel DEV 设置`，托盘提示使用 `Peek Panel DEV` / `Peek Panel DEV ({pct}%)`，配置与更新缓存目录隔离至 `peek-panel-dev`，后台自动更新与开机自启在 Debug 构建禁用（自启查询固定 `false`、写入空操作，托盘菜单项置灰且不读写 `HKCU\...\Run\PeekPanel`）。
-- **Windows 原生壳层标识**：DEV 构建下托盘回调窗口类名/标题改为 `PeekPanelDevTrayHost` / `PeekPanelDevTray`，任务栏状态条子窗口类名/标题改为 `PeekPanelDevTaskbarStrip` / `PeekPanelDevTaskbar`，托盘右键菜单退出项使用 `退出 Peek Panel DEV`（正式版为 `退出`）；正式版类名、标题与菜单文案保持不变。任务栏状态条在 DEV 版额外以 `extra_width` 预留紧凑 `DEV` 徽标槽位（徽标本体宽度加当前档位项间距）参与避让与总宽计算，状态条外围叠加琥珀色圆角描边（`rgba(245, 158, 11, 210)`、向内缩半个线宽），并在状态条最左侧垂直居中绘制 `#F59E0B` 橙底 `#111827` 加粗小号 `DEV` 圆角徽标，数据源格统一从徽标右侧按当前项间距起始排列，避免与图标或百分比重叠；正式版 `extra_width == 0`，布局与绘制保持不变。
+- **统一身份与目录隔离**：`core::app_identity::IS_DEV` 以 Debug 构建为真；DEV 版设置窗口标题按当前语言使用 `Peek Panel DEV 设置` / `Peek Panel DEV Settings`，托盘提示使用 `Peek Panel DEV` / `Peek Panel DEV ({pct}%)`，配置与更新缓存目录隔离至 `peek-panel-dev`，后台自动更新与开机自启在 Debug 构建禁用（自启查询固定 `false`、写入空操作，托盘菜单项置灰且不读写 `HKCU\...\Run\PeekPanel`）。
+- **Windows 原生壳层标识**：DEV 构建下托盘回调窗口类名/标题改为 `PeekPanelDevTrayHost` / `PeekPanelDevTray`，任务栏状态条子窗口类名/标题改为 `PeekPanelDevTaskbarStrip` / `PeekPanelDevTaskbar`，托盘右键菜单退出项在中文下使用 `退出 Peek Panel DEV` / `退出`（英文为 `Quit Peek Panel DEV` / `Quit`）；正式版类名、标题与中文菜单文案保持不变。任务栏状态条在 DEV 版额外以 `extra_width` 预留紧凑 `DEV` 徽标槽位（徽标本体宽度加当前档位项间距）参与避让与总宽计算，状态条外围叠加琥珀色圆角描边（`rgba(245, 158, 11, 210)`、向内缩半个线宽），并在状态条最左侧垂直居中绘制 `#F59E0B` 橙底 `#111827` 加粗小号 `DEV` 圆角徽标，数据源格统一从徽标右侧按当前项间距起始排列，避免与图标或百分比重叠；正式版 `extra_width == 0`，布局与绘制保持不变。
 - **macOS 菜单栏前缀**：初始标题在 DEV 版为 `Peek DEV`（正式版 `Peek`）；`format_menubar_summary` 在 DEV 版空态返回 `Peek DEV`，非空时统一添加 `DEV · ` 前缀，正式版摘要格式保持不变。
 - **全端 GPUI `DEV` 徽标**：`ui::theme::dev_badge(palette)` 渲染半透明琥珀底（`rgba(0xF59E0B_33)`）的 `9.5px` 加粗 `DEV` 徽标（`px(4.5)` / `py(1.5)` / `rounded(4px)` / 行高 `10px`），浅色字色板下文字为 `#FBBF24`，深色字色板下为 `#B45309`；主展板顶栏（标题后、拖动模式前）、主展板关闭标题栏时的底部时间戳行与托盘悬停卡片顶栏左侧按 `IS_DEV` 条件展示。设置窗口侧栏品牌区固定展示应用图标、`Peek Panel` 名称、`v{CURRENT_VERSION}` 与内置 `Tag` 渲染的 `DEV` 徽标，设置「关于与更新」当前版本号右侧同样按 `IS_DEV` 条件展示。常规页「开机自启」在 `platform::is_autostart_available() == false` 时渲染不可点击的弱化禁用开关且不添加额外说明文案。
 
 ### 设置窗口布局、主题与交互规则
 
-- **窗口宿主与主题**：应用启动时初始化 GPUI Kit 内置资源包与组件层（`gpui_kit::init` + `assets::Assets`），所有窗口通过 Base `Root` 承载；设置窗口监听系统窗口外观变化并与系统深浅主题同步（标题栏与内置控件跟随主题）。主展板与托盘卡片同样经由 Root 承载，但因内置 `WindowStateHost` 会向根表面施加主题背景，二者在 Root 实例上显式覆盖透明背景，仅由视图自身按状态/透明度绘制内容，保持固定透明画布、圆角与悬停卡片的透明合成，不因 Root 接入而出现整块底色填充或改变非激活/穿透语义。
+- **窗口宿主与主题**：应用启动时初始化 GPUI Kit 内置资源包与组件层（`gpui_kit::init` + `assets::Assets`），解析 `AppConfig.language` / `AppConfig.theme` 并同步 rust-i18n 资源、GPUI Kit 语言与主题；所有窗口通过 Base `Root` 承载。设置窗口与内置控件跟随 GPUI Kit 主题：`theme = auto` 时响应系统外观变化，手动 `light` / `dark` 时严格保持所选主题且不被系统变化覆盖；语言切换即时刷新设置页、应用误差文案、托盘/任务栏菜单、更新提示与窗口标题，无需重启。主展板与托盘卡片同样经由 Root 承载，但因内置 `WindowStateHost` 会向根表面施加主题背景，二者在 Root 实例上显式覆盖透明背景，仅由视图自身按状态、共享浅/深调色板与透明度绘制内容，保持固定透明画布、圆角与悬停卡片的透明合成，不因 Root 接入而出现整块底色填充或改变非激活/穿透语义。
 - **侧栏导航**：固定约 `180px` 宽；顶部显示应用图标、`Peek Panel` 名称、版本与 `DEV` 徽标；导航项直接使用内置 `SidebarMenu`/`SidebarMenuItem` 与内置图标（`16px`）加文字，通过 `min_h(36px)` 保持 `36px` 行高及原生选中/悬停/键盘焦点反馈；顺序为「常规、展板与贴边、Windows 任务栏（仅 Windows）」，以两个无标题的原生内容菜单分组并通过顶部边框分隔线与上下留白区隔，后接「Token 数据、股票行情」；「关于与更新」使用原生 Footer 菜单固定在侧栏底部并在有新版本/就绪更新提示时显示提示点。键盘交互沿用原生行为：Tab/Shift+Tab 可在内容菜单与 Footer 菜单之间切换，上下方向键在两个内容分组间连续移动，Enter/Space 激活当前项；由于 Footer 菜单独立于 Sidebar 内容列表的跨菜单键盘集合，内容与 Footer 之间通过 Tab/Shift+Tab 切换。
-- **页面分组与内置控件**：右侧页面使用 `GroupBox`/`Form`/`Field` 分组，全部通用控件采用内置 `Switch`、`ButtonGroup`、`Button`、`Slider`、`Input`、`Progress`、`Tag` 与滚动条组件，移除旧手写开关、分段按钮、步进器、滑块拖动与搜索输入法处理；不添加说明文案。常规页分「启动」「显示」；展板页分「外观」「交互」「贴边动画与延迟」；任务栏页分「基础」「Token 样式」「股票样式」「位置避让」，其中 Token 5 套与股票 6 套样式为各自独立自适应换行预览网格并保留全部真实绘制与字号，预览卡片保留充足边缘留白避免股票大数字贴边裁切；Token 页保留默认指标、刷新、各数据源启停/周期/Antigravity 专属池与状态；股票页使用「行情设置」分组与「启用行情」开关，并保留其余行情配置、内置输入框异步搜索（中文输入法由组件处理、300ms 防抖、清空按钮）、自选拖排/置顶/删除与独立刷新；关于页保留更新全流程、说明滚动、进度与日志目录入口。全部旧配置项与默认值保持不变。
+- **页面分组与内置控件**：右侧页面使用 `GroupBox`/`Form`/`Field` 分组，全部通用控件采用内置 `Switch`、`ButtonGroup`、`Button`、`Slider`、`Input`、`Progress`、`Tag` 与滚动条组件，移除旧手写开关、分段按钮、步进器、滑块拖动与搜索输入法处理；不添加说明文案。常规页顶部新增「外观」分组（语言：`跟随系统` / `简体中文` / `English`；主题：`跟随系统` / `浅色` / `深色`，均为内置 `ButtonGroup` 原生控件，缺省 `auto`，切换立即持久化并生效），其下分「启动」「显示」；展板页分「外观」「交互」「贴边动画与延迟」；任务栏页分「基础」「Token 样式」「股票样式」「位置避让」，其中 Token 5 套与股票 6 套样式为各自独立自适应换行预览网格并保留全部真实绘制与字号，预览卡片保留充足边缘留白避免股票大数字贴边裁切；Token 页保留默认指标、刷新、各数据源启停/周期/Antigravity 专属池与状态；股票页使用「行情设置」分组与「启用行情」开关，并保留其余行情配置、内置输入框异步搜索（中文输入法由组件处理、300ms 防抖、清空按钮）、自选拖排/置顶/删除与独立刷新；关于页保留更新全流程、说明滚动、进度与日志目录入口。全部旧配置项与默认值保持不变；中文与英文文案均由统一 rust-i18n 资源提供，产品名、数据源名、股票名、用户输入与上游原始错误保持原样。
 - **动效与滚动**：页面切换采用约 `150ms` 可中断淡入（再次切换从当前淡入透明度起步），切换页面时主滚动区回到顶部；主内容区与更新说明使用内置滚动条，悬停/滚动渐显。控件动效沿用 GPUI Kit 默认弹簧与过渡。
 
 ### 跨平台能力现状边界
@@ -151,18 +153,18 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `platform::mod` | 定义 `UiRuntimeState`（含 `overlay_enabled` 总开关、`tray_card_hide_requested` 一次性收起请求、`animation_style`、`primary_metric`、`taskbar_avoid_overlap`、`taskbar_bounds_mode`、`taskbar_offset_x` 与 Antigravity 池开关状态同步）、精简后的 `BoardLayoutMetrics`（仅展开态尺寸）与 `BoardMeasuredHeights`（仅展开态实测高度）、结构指纹与展开态逻辑高度估算函数（统一包含底部时间戳高度），以及跨平台自启能力判定 `is_autostart_available()`（仅 Windows 正式版可用）与外部链接/目录打开入口（Windows 在独立后台线程内执行 `ShellExecuteW` 并带 `explorer.exe` 回退） |
+| `platform::mod` | 定义 `UiRuntimeState`（含 `overlay_enabled` 总开关、`tray_card_hide_requested` 一次性收起请求、`animation_style`、`primary_metric`、`app_language` / `app_theme` 偏好与解析后的应用主题、`taskbar_avoid_overlap`、`taskbar_bounds_mode`、`taskbar_offset_x` 与 Antigravity 池开关状态同步）、精简后的 `BoardLayoutMetrics`（仅展开态尺寸）与 `BoardMeasuredHeights`（仅展开态实测高度）、结构指纹与展开态逻辑高度估算函数（统一包含底部时间戳高度），以及跨平台自启能力判定 `is_autostart_available()`（仅 Windows 正式版可用）与外部链接/目录打开入口（Windows 在独立后台线程内执行 `ShellExecuteW` 并带 `explorer.exe` 回退） |
 | `platform::windows::desk` | 从 GPUI 窗口提取 `HWND`，配置无边框置顶/透明/DWM 外观，按 `overlay_enabled` 初始化主展板可见性，管理动态 `WS_EX_TRANSPARENT` 切换、主展板拖拽（开始处于 `DockedEdge` 直接切至 `Expanded`，松手未贴边落定 `Expanded`）与安全取消/松手贴边收敛，并为设置主窗口绑定统一内嵌应用图标 |
 | `platform::windows::dock` | 计算 DPI 缩放、显示器工作区、固定透明画布矩形（`canvas_rect`）、可见面板矩形（`visible_rect`）、三边吸附判定与悬停卡片锚点定位；统一以展开态尺寸计算画布与贴边单轴尺寸，并简化自由悬浮靠右/靠底钳制逻辑 |
 | `platform::windows::observer` | 统一观察循环：按版本号增量同步快照与配置，按当前主指标策略联动托盘提示/任务栏/UI 刷新，监听 `UpdateManager::revision()` 变化刷新托盘 tooltip 并在存在待发就绪通知时投递（`host_hwnd` 未就绪时后续 tick 重试），跟踪桌面展板显隐切换（关闭时取消拖拽、隐藏并设置穿透、跳过展板修饰键与悬停逻辑，开启时重算并同步画布后无焦点显示），探测修饰键与光标位置，仅驱动贴边态 `DockedEdge <-> Expanded` 延时滑出/收回与独立于展板开关的悬停卡片显隐，并消费卡片立即收起请求；通过 Shell 鼠标回调序号确认托盘图标真实悬停，避免隐藏图标时误命中 `^` 按钮 |
-| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 与就绪版本后缀的额度悬浮提示、通过定时防抖区分单击（仅桌面展板开启且 `dock_edge() != DockEdge::None` 时在 `DockedEdge <-> Expanded` 间切换）与双击（打开设置）、提供固定 4 组右键菜单（快捷操作 / UI 设置 / 含自启、打开设置与常驻更新项的功能设置 / 退出，按 `IS_DEV` 区分窗口类名/标题/退出文案，DEV 或无自启能力时置灰禁用自启项，点击打开设置复用双击入口，点击更新项打开/切换「关于与更新」并在空闲/已是最新/错误且不忙碌时触发立即检查）、通过 `WM_TRAY_NOTIFY_UPDATE` 投递带内嵌大图标回退的 `NIF_INFO` 更新就绪系统通知并处理 `NIN_BALLOONUSERCLICK` 直达更新页，以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号，并处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 触发优雅退出 |
-| `platform::windows::taskbar` / `taskbar_avoid` | 独立 Win32 线程：在 `Shell_TrayWnd` 内创建分层子窗口（DEV 使用独立类名与标题）、锚定于 `TrayNotifyWnd` 左侧并避让其他任务栏插件与图标区，在线程内复用 WIC + Direct2D + DirectWrite 按 `TaskbarConfig` 的 Token/股票样式与文字大小档位将 `assets/providers/` 官方内嵌图标位图、紧凑单行/双行/大数字/双进度条/双环（默认）、股票紧凑单行/双行/横排大数字/行情/已有分时曲线/极简涨跌渲染至 32bpp 预乘 DIB 并通过 `UpdateLayeredWindow` 提交；状态条无整条常态/悬停灰底，以不可见命中层保留透明区交互，浅色任务栏使用指定高对比用量色与增强股票涨跌色，测量与绘制共用按 DPI、可用高度与文字档位适配的指标及项间距；每项独立测宽并让避让规划共用项宽与单元间距，空间不足裁剪完整尾项，保留顺序数量与悬停详情；监听 `TaskbarCreated` 应对 Explorer 重启；左键单击仅在桌面展板开启且处于贴边态时在 `DockedEdge <-> Expanded` 间切换；DEV 版通过 `LayoutQuery::extra_width` 预留左下 `DEV` 徽标槽位并叠加琥珀描边与橙底加粗 `DEV` 徽标，正式版 `extra_width == 0` 行为不变；另按需启动后台低频 UIA 线程缓存图标区右界 |
+| `platform::windows::tray` | 独立 Win32 消息循环：加载与可执行文件同源的内嵌系统托盘图标并更新含 `APP_NAME` 与本地化就绪版本后缀的额度悬浮提示、通过定时防抖区分单击（仅桌面展板开启且 `dock_edge() != DockEdge::None` 时在 `DockedEdge <-> Expanded` 间切换）与双击（打开设置）、提供固定 4 组本地化右键菜单（快捷操作 / UI 设置 / 含自启、打开设置与常驻更新项的功能设置 / 退出，按 `IS_DEV` 区分窗口类名/标题/退出文案，DEV 或无自启能力时置灰禁用自启项，点击打开设置复用双击入口，点击更新项打开/切换「关于与更新」并在空闲/已是最新/错误且不忙碌时触发立即检查）、通过 `WM_TRAY_NOTIFY_UPDATE` 投递带内嵌大图标回退的 `NIF_INFO` 本地化更新就绪系统通知并处理 `NIN_BALLOONUSERCLICK` 直达更新页，以 `S_OK` 校验 `Shell_NotifyIconGetRect` 结果同时转发本图标 `WM_MOUSEMOVE` 悬停序号，并处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 触发优雅退出 |
+| `platform::windows::taskbar` / `taskbar_avoid` | 独立 Win32 线程：在 `Shell_TrayWnd` 内创建分层子窗口（DEV 使用独立类名与标题）、锚定于 `TrayNotifyWnd` 左侧并避让其他任务栏插件与图标区，在线程内复用 WIC + Direct2D + DirectWrite 按 `TaskbarConfig` 的 Token/股票样式与文字大小档位将 `assets/providers/` 官方内嵌图标位图、紧凑单行/双行/大数字/双进度条/双环（默认）、股票紧凑单行/双行/横排大数字/行情/已有分时曲线/极简涨跌渲染至 32bpp 预乘 DIB 并通过 `UpdateLayeredWindow` 提交；状态条无整条常态/悬停灰底，以不可见命中层保留透明区交互，独立读取系统任务栏主题（`SystemUsesLightTheme`）而不受应用主题影响，浅色任务栏使用指定高对比用量色与增强股票涨跌色，测量与绘制共用按 DPI、可用高度与文字档位适配的指标及项间距；每项独立测宽并让避让规划共用项宽与单元间距，空间不足裁剪完整尾项，保留顺序数量与悬停详情；监听 `TaskbarCreated` 应对 Explorer 重启；左键单击仅在桌面展板开启且处于贴边态时在 `DockedEdge <-> Expanded` 间切换；DEV 版通过 `LayoutQuery::extra_width` 预留左下 `DEV` 徽标槽位并叠加琥珀描边与橙底加粗 `DEV` 徽标，正式版 `extra_width == 0` 行为不变；另按需启动后台低频 UIA 线程缓存图标区右界 |
 | `platform::windows::autostart` | 正式版读写 `HKCU\...\Run\PeekPanel` 登录自启注册表项；DEV 构建查询固定返回 `false` 且写入为空操作，绝不触碰正式版注册表项；同步查询 `SystemUsesLightTheme` 任务栏主题与 `AppsUseLightTheme` 应用深浅主题 |
 | `platform::macos` | 通过 `objc2` / `objc2-app-kit` 在 GPUI 主线程协程内按全局主指标策略更新 `NSStatusItem` 文本（DEV 版初始为 `Peek DEV`、摘要带 `DEV · ` 前缀）、检测系统外观主题并维护主展板/菜单栏卡片 `NSWindow` 属性、按钮热区与位置；同步维护桌面展板总开关显隐（隐藏时 `orderOut` 并跳过展板悬停，恢复时同步尺寸位置并 `orderFrontRegardless`）、仅贴边态 `DockedEdge <-> Expanded` 两态切换与悬停卡片收起请求 |
-| `ui::theme` | 集中维护深/浅两套文字与状态色板、`dev_badge` 统一 DEV 徽标、`plan_tag` 订阅套餐标签、基于内置 `Progress` 的进度条、基于内置 `Button` 的标题栏设置按钮、展开明细卡片组件（含空可用池提示、数据源名称右侧套餐标签与额度行稳定展示排序：Agy 按池分组且池内按小时/周/月/未知，其他数据源按全局周期排序）、纯文字极简块组件，以及峰值计算与底部更新时间组件（支持同一行内附带 DEV 徽标） |
-| `ui::board` | `BoardView` 桌面主展板（Root 承载）：事件驱动唤醒、按策略同步峰值色标、统一顶栏（标题、DEV 徽标、拖动模式、峰值、设置按钮）与底部更新时间（关闭标题栏时 DEV 徽标并入时间戳行）、设置按钮热区上报、支持顺滑/疾速临界阻尼弹簧及无动画单帧直达、画布锚边对齐、背景透明/无标题/纯文字渲染、非贴边统一展开态明细（定宽使用 `expanded_width`）与稳态实测高度上报 |
-| `ui::tray_card` | `TrayCardView` 悬停详情卡片（Root 承载）：事件驱动唤醒、固定深色明细卡片外观，复用统一顶栏（标题后 DEV 徽标、峰值与设置按钮，点击设置立即请求收起卡片）、全量数据源明细（含名称右侧套餐标签）与底部更新时间，并通过 `on_children_prepainted` 上报实测内容高度 |
-| `ui::settings` | 单例设置窗口按导航、通用组件和各页拆分。左侧 `180px` 侧栏使用内置 `SidebarMenu`/`SidebarMenuItem` 分组与 Footer（原生键盘导航与焦点反馈）；右侧页面用内置 `GroupBox`/`Form`/`Field` 与通用控件分组：常规（启动：自启；显示：桌面展板、托盘悬停卡片）、展板与贴边（外观、交互、贴边动画与延迟）、Windows 任务栏（基础、Token 与股票独立自适应真实预览网格、位置避让）、Token 数据（额度展示、数据源与专属池）、股票行情（行情设置/启用行情、内置输入框异步搜索、自选拖排/置顶/删除）、关于与更新（版本/仓库/日志与更新全流程、说明滚动、进度、错误与动作）；隐藏 DEV 提示点与托盘直达入口保持，页面切换约 `150ms` 可中断淡入并重置滚动位置。 |
+| `ui::theme` | 集中维护共享浅/深外观调色板 `ThemePalette`（背景、子卡片、边框、文字与状态色、进度条、提示底色与涨跌色）、GPUI Kit 主题/语言同步辅助、`dev_badge` 统一 DEV 徽标、`plan_tag` 订阅套餐标签、基于内置 `Progress` 的进度条、基于内置 `Button` 的标题栏设置按钮、展开明细卡片组件（含本地化状态文案、空可用池提示、数据源名称右侧套餐标签与额度行稳定展示排序：Agy 按池分组且池内按小时/周/月/未知，其他数据源按全局周期排序）、纯文字极简块组件，以及峰值计算与底部更新时间组件（支持同一行内附带 DEV 徽标） |
+| `ui::board` | `BoardView` 桌面主展板（Root 承载）：事件驱动唤醒、按策略同步峰值色标、按 `text_theme` 自动/手动规则选择共享浅/深调色板、本地化顶栏（标题、DEV 徽标、拖动模式、峰值、设置按钮）与底部更新时间（关闭标题栏时 DEV 徽标并入时间戳行）、设置按钮热区上报、支持顺滑/疾速临界阻尼弹簧及无动画单帧直达、画布锚边对齐、背景透明/无标题/纯文字渲染、非贴边统一展开态明细（定宽使用 `expanded_width`）与稳态实测高度上报 |
+| `ui::tray_card` | `TrayCardView` 悬停详情卡片（Root 承载）：事件驱动唤醒、按应用解析后的浅/深主题使用共享调色板绘制明细卡片，复用统一本地化顶栏（标题后 DEV 徽标、峰值与设置按钮，点击设置立即请求收起卡片）、全量数据源明细（含名称右侧套餐标签）与底部更新时间，并通过 `on_children_prepainted` 上报实测内容高度 |
+| `ui::settings` | 单例设置窗口按导航、通用组件和各页拆分，窗口标题随语言更新。左侧 `180px` 侧栏使用内置 `SidebarMenu`/`SidebarMenuItem` 分组与 Footer（原生键盘导航与焦点反馈）；右侧页面用内置 `GroupBox`/`Form`/`Field` 与通用控件分组：常规（外观：语言、主题；启动：自启；显示：桌面展板、托盘悬停卡片）、展板与贴边（外观、交互、贴边动画与延迟）、Windows 任务栏（基础、Token 与股票独立自适应真实预览网格、位置避让）、Token 数据（额度展示、数据源与专属池）、股票行情（行情设置/启用行情、内置输入框异步搜索、自选拖排/置顶/删除）、关于与更新（版本/仓库/日志与更新全流程、说明滚动、进度、错误与动作）；隐藏 DEV 提示点与托盘直达入口保持，页面切换约 `150ms` 可中断淡入并重置滚动位置。 |
 
 ### 行情展示
 
@@ -211,3 +213,5 @@ flowchart LR
    - 将用户偏好开关（`dock.enabled`）与空间位置状态（`dock.edge`）解耦，避免拖回屏幕中央时意外关闭自动隐藏能力，同时通过移除冗余的手动「贴边方向」选项让三边吸附交互完全符合直觉。
 6. **主展板背景透明度与文字配色按需解耦**
    - 将背景透明度从整体透明度拆出并配合可隐藏标题栏、纯文字模式与 `auto` 防撞色文字主题，既支持极简无框桌面文字挂件，又确保常规卡片模式与拖拽操作不丢失可读性和视觉边界。
+7. **界面语言与应用主题统一资源并即时切换**
+   - 应用文案与内置组件语言由 rust-i18n 资源统一提供，设置页语言/主题切换即时持久化到 `config.toml` 并刷新全部界面与壳层提示；主展板与悬停卡片共享浅/深调色板，设置页沿用 GPUI Kit 主题，任务栏状态条保持独立跟随系统任务栏主题。

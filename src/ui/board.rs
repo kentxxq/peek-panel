@@ -159,6 +159,7 @@ impl Render for BoardView {
         let text_only = self.ui_state.is_text_only();
         let text_theme = self.ui_state.text_theme();
         let system_light = self.ui_state.is_system_light_theme();
+        let app_light = self.ui_state.is_app_light_theme();
         let peak = self.cached_peak;
 
         let viewport = window.viewport_size();
@@ -321,28 +322,31 @@ impl Render for BoardView {
             self.cur_h.max(4.0)
         };
 
-        let use_dark_text = match text_theme {
-            OverlayTextTheme::Auto => bg_opacity < 0.35 && system_light,
+        // 自动文字：近透明时跟随系统，否则跟随应用主题；手动配色固定使用对应明暗调色板
+        let light_surface = match text_theme {
+            OverlayTextTheme::Auto => {
+                if bg_opacity < 0.35 {
+                    system_light
+                } else {
+                    app_light
+                }
+            }
             OverlayTextTheme::Light => false,
             OverlayTextTheme::Dark => true,
         };
-        let palette = if use_dark_text {
-            &theme::TextPalette::DARK
-        } else {
-            &theme::TextPalette::LIGHT
-        };
+        let palette = theme::ThemePalette::for_light_surface(light_surface);
 
-        let strip_color = theme::usage_color(peak);
+        let strip_color = palette.text.usage_color(peak);
         let effective_bg_alpha = if drag_unlocked {
             bg_opacity.max(0.25)
         } else {
             bg_opacity
         };
-        let panel_bg = theme::with_alpha_scale(rgba(theme::BG_PANEL), effective_bg_alpha);
+        let panel_bg = theme::with_alpha_scale(rgba(palette.panel_bg), effective_bg_alpha);
         let border_color = if drag_unlocked {
             rgba(theme::BORDER_DRAG)
         } else {
-            theme::with_alpha_scale(rgba(theme::BORDER_SUBTLE), bg_opacity)
+            theme::with_alpha_scale(rgba(palette.border_subtle), bg_opacity)
         };
 
         // 3. 静止贴边态：渲染纯状态色条（关闭标题栏或贴边收起态时清空设置按钮热区）
@@ -467,21 +471,21 @@ impl Render for BoardView {
                                 .child(
                                     div()
                                         .text_size(px(12.0))
-                                        .text_color(rgb(palette.text_primary))
+                                        .text_color(rgb(palette.text.text_primary))
                                         .whitespace_nowrap()
                                         .child("Peek Panel"),
                                 )
                                 .when(app_identity::IS_DEV, |el| {
-                                    el.child(theme::dev_badge(palette))
+                                    el.child(theme::dev_badge(&palette.text))
                                 })
                                 .when(drag_unlocked, |el| {
                                     el.child(
                                         div()
                                             .text_size(px(10.0))
-                                            .text_color(rgb(palette.color_info))
+                                            .text_color(rgb(palette.text.color_info))
                                             .whitespace_nowrap()
                                             .flex_shrink_0()
-                                            .child("拖动模式"),
+                                            .child(crate::tr!("common.drag_mode").into_owned()),
                                     )
                                 }),
                         )
@@ -494,9 +498,15 @@ impl Render for BoardView {
                                 .child(
                                     div()
                                         .text_size(px(11.0))
-                                        .text_color(palette.usage_color(peak))
+                                        .text_color(palette.text.usage_color(peak))
                                         .whitespace_nowrap()
-                                        .when(!self.cached_snapshots.is_empty(), |el| el.child(format!("峰值 {:.0}%", peak))),
+                                        .when(!self.cached_snapshots.is_empty(), |el| {
+                                            el.child(crate::tr!(
+                                                "common.peak",
+                                                value = format!("{peak:.0}")
+                                            )
+                                            .into_owned())
+                                        }),
                                 )
                                 .child(
                                     div()

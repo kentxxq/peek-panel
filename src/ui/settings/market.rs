@@ -42,11 +42,11 @@ impl SettingsView {
 
         let market_group = form_group(
             "group-market-general",
-            "行情设置",
+            crate::tr!("settings.market.settings"),
             foreground,
             vec![
                 field_right(
-                    "启用行情",
+                    crate::tr!("settings.market.enable"),
                     switch_control(
                         "market",
                         cfg.enabled,
@@ -65,14 +65,19 @@ impl SettingsView {
                     input.set_value("", window, cx);
                 });
             }
-            return section_page("股票行情", vec![market_group]);
+            return section_page(crate::tr!("settings.market.page"), vec![market_group]);
         }
 
         let sources = [Source::Auto, Source::Tencent, Source::Sina];
         let source_selected = sources.iter().position(|&source| source == cfg.source);
+        let source_labels = [
+            crate::tr!("settings.market.source_auto").into_owned(),
+            crate::tr!("settings.market.source_tencent").into_owned(),
+            crate::tr!("settings.market.source_sina").into_owned(),
+        ];
         let source_group = button_group(
             "market-source",
-            &["自动", "腾讯", "新浪"],
+            &source_labels,
             source_selected,
             cx,
             move |this, ix, cx| {
@@ -86,9 +91,15 @@ impl SettingsView {
         let interval_selected = intervals
             .iter()
             .position(|&secs| secs == cfg.refresh_secs);
+        let interval_labels: Vec<String> = intervals
+            .iter()
+            .map(|&secs| {
+                crate::tr!("settings.market.interval_secs", secs = secs.to_string()).into_owned()
+            })
+            .collect();
         let interval_group = button_group(
             "market-refresh-secs",
-            &["5 秒", "10 秒", "15 秒", "30 秒", "60 秒"],
+            &interval_labels,
             interval_selected,
             cx,
             move |this, ix, cx| {
@@ -102,9 +113,13 @@ impl SettingsView {
         let color_selected = color_schemes
             .iter()
             .position(|&scheme| scheme == cfg.color_scheme);
+        let color_labels = [
+            crate::tr!("settings.market.red_up").into_owned(),
+            crate::tr!("settings.market.green_up").into_owned(),
+        ];
         let color_group = button_group(
             "market-color-scheme",
-            &["红涨绿跌", "绿涨红跌"],
+            &color_labels,
             color_selected,
             cx,
             move |this, ix, cx| {
@@ -116,11 +131,11 @@ impl SettingsView {
 
         let market_group = form_group(
             "group-market-general",
-            "行情设置",
+            crate::tr!("settings.market.settings"),
             foreground,
             vec![
                 field_right(
-                    "启用行情",
+                    crate::tr!("settings.market.enable"),
                     switch_control(
                         "market",
                         cfg.enabled,
@@ -131,11 +146,11 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 ),
-                field_right("报价源", source_group),
-                field_right("刷新间隔", interval_group),
-                field_right("涨跌颜色", color_group),
+                field_right(crate::tr!("settings.market.source"), source_group),
+                field_right(crate::tr!("settings.market.interval"), interval_group),
+                field_right(crate::tr!("settings.market.color_scheme"), color_group),
                 field_right(
-                    "分时图",
+                    crate::tr!("settings.market.chart"),
                     switch_control(
                         "market-chart",
                         cfg.show_chart,
@@ -147,11 +162,11 @@ impl SettingsView {
                     .into_any_element(),
                 ),
                 field_right(
-                    "行情数据",
+                    crate::tr!("settings.market.data_group"),
                     Button::new("market-refresh")
                         .small()
                         .outline()
-                        .label("立即刷新")
+                        .label(crate::tr!("settings.tokens.refresh_now").into_owned())
                         .on_click(cx.listener(|this, _, _, _| {
                             this.store.market_refresh.notify_one();
                         }))
@@ -160,24 +175,29 @@ impl SettingsView {
             ],
         );
 
+        let search_label = crate::tr!("settings.market.search_stock").into_owned();
         let input = Input::new(&self.search_input)
             .prefix(IconName::Search)
             .cleanable(true)
-            .aria_label("搜索股票")
+            .aria_label(search_label.clone())
             .w_full();
         let search_form = Form::horizontal()
             .label_width(px(132.0))
-            .child(field_full("搜索股票", input.into_any_element()));
+            .child(field_full(search_label, input.into_any_element()));
 
-        let mut watchlist_group = group_box("group-market-watchlist", "自选管理", foreground)
-            .child(search_form.into_any_element());
+        let mut watchlist_group = group_box(
+            "group-market-watchlist",
+            crate::tr!("settings.market.watchlist"),
+            foreground,
+        )
+        .child(search_form.into_any_element());
         if self.search_empty {
             watchlist_group = watchlist_group.child(
                 div()
                     .pl(px(132.0))
                     .text_sm()
                     .text_color(muted)
-                    .child("未找到匹配股票"),
+                    .child(crate::tr!("settings.market.no_match").into_owned()),
             );
         }
         for (i, item) in self
@@ -204,7 +224,7 @@ impl SettingsView {
                         Button::new(ElementId::named_usize("add-stock", i))
                             .small()
                             .primary()
-                            .label("添加")
+                            .label(crate::tr!("settings.market.add").into_owned())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.change_market(cx, |c| {
                                     if !c.watchlist.iter().any(|s| s.symbol == stock.symbol) {
@@ -246,7 +266,7 @@ impl SettingsView {
                         div()
                             .flex_shrink_0()
                             .text_sm()
-                            .child("任务栏置顶"),
+                            .child(crate::tr!("settings.market.pin_taskbar").into_owned()),
                     )
                     .child(switch_control(
                         ElementId::named_usize("pin-stock", i),
@@ -265,7 +285,7 @@ impl SettingsView {
                     Button::new(ElementId::named_usize("delete-stock", i))
                         .small()
                         .outline()
-                        .label("删除")
+                        .label(crate::tr!("settings.market.delete").into_owned())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.change_market(cx, |c| {
                                 if i < c.watchlist.len() {
@@ -280,7 +300,7 @@ impl SettingsView {
         }
 
         section_page(
-            "股票行情",
+            crate::tr!("settings.market.page"),
             vec![market_group, watchlist_group.into_any_element()],
         )
     }

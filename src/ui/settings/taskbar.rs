@@ -40,24 +40,44 @@ const STOCK_STYLES: [TaskbarStockStyle; 6] = [
     TaskbarStockStyle::MinimalChange,
 ];
 
-fn token_style_label(style: TaskbarTokenStyle) -> &'static str {
+fn token_style_label(style: TaskbarTokenStyle) -> String {
     match style {
-        TaskbarTokenStyle::CompactSingle => "紧凑单行",
-        TaskbarTokenStyle::TwoLine => "双行",
-        TaskbarTokenStyle::BigDigits => "大数字",
-        TaskbarTokenStyle::ProgressBars => "双进度条",
-        TaskbarTokenStyle::Rings => "双环（默认）",
+        TaskbarTokenStyle::CompactSingle => {
+            crate::tr!("settings.taskbar.token.compact_single").into_owned()
+        }
+        TaskbarTokenStyle::TwoLine => {
+            crate::tr!("settings.taskbar.token.two_line").into_owned()
+        }
+        TaskbarTokenStyle::BigDigits => {
+            crate::tr!("settings.taskbar.token.big_digits").into_owned()
+        }
+        TaskbarTokenStyle::ProgressBars => {
+            crate::tr!("settings.taskbar.token.progress_bars").into_owned()
+        }
+        TaskbarTokenStyle::Rings => crate::tr!("settings.taskbar.token.rings").into_owned(),
     }
 }
 
-fn stock_style_label(style: TaskbarStockStyle) -> &'static str {
+fn stock_style_label(style: TaskbarStockStyle) -> String {
     match style {
-        TaskbarStockStyle::CompactSingle => "紧凑单行",
-        TaskbarStockStyle::TwoLine => "双行",
-        TaskbarStockStyle::BigDigits => "大数字",
-        TaskbarStockStyle::PriceQuote => "价格行情（默认）",
-        TaskbarStockStyle::IntradayChart => "分时走势",
-        TaskbarStockStyle::MinimalChange => "极简涨跌",
+        TaskbarStockStyle::CompactSingle => {
+            crate::tr!("settings.taskbar.stock.compact_single").into_owned()
+        }
+        TaskbarStockStyle::TwoLine => {
+            crate::tr!("settings.taskbar.stock.two_line").into_owned()
+        }
+        TaskbarStockStyle::BigDigits => {
+            crate::tr!("settings.taskbar.stock.big_digits").into_owned()
+        }
+        TaskbarStockStyle::PriceQuote => {
+            crate::tr!("settings.taskbar.stock.price_quote").into_owned()
+        }
+        TaskbarStockStyle::IntradayChart => {
+            crate::tr!("settings.taskbar.stock.intraday").into_owned()
+        }
+        TaskbarStockStyle::MinimalChange => {
+            crate::tr!("settings.taskbar.stock.minimal").into_owned()
+        }
     }
 }
 
@@ -638,7 +658,7 @@ fn preview_stock_style(
 
 fn render_style_card(
     id: impl Into<ElementId>,
-    title: &'static str,
+    title: String,
     selected: bool,
     preview: AnyElement,
     title_color: gpui::Hsla,
@@ -809,9 +829,13 @@ impl SettingsView {
         } else {
             1
         };
+        let size_labels = [
+            crate::tr!("settings.taskbar.text_large").into_owned(),
+            crate::tr!("settings.taskbar.text_small").into_owned(),
+        ];
         let size_group = button_group(
             "tb-text-size",
-            &["大", "小"],
+            &size_labels,
             Some(size_selected),
             cx,
             move |this, ix, cx| {
@@ -840,11 +864,11 @@ impl SettingsView {
 
         let basic_group = form_group(
             "group-taskbar-basic",
-            "基础",
+            crate::tr!("settings.taskbar.basic"),
             foreground,
             vec![
                 field_right(
-                    "任务栏状态条",
+                    crate::tr!("settings.taskbar.enabled"),
                     switch_control(
                         "toggle-taskbar",
                         taskbar_on,
@@ -857,8 +881,8 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 ),
-                field_right("任务栏展示数量", max_group),
-                field_right("文字大小", size_group),
+                field_right(crate::tr!("settings.taskbar.max_items"), max_group),
+                field_right(crate::tr!("settings.taskbar.text_size"), size_group),
             ],
         );
 
@@ -866,9 +890,13 @@ impl SettingsView {
         let mode_selected = modes
             .iter()
             .position(|&mode| mode == bounds_mode);
+        let mode_labels = [
+            crate::tr!("settings.taskbar.bounds_lightweight").into_owned(),
+            crate::tr!("settings.taskbar.bounds_uia").into_owned(),
+        ];
         let mode_group = button_group(
             "tb-bounds-mode",
-            &["轻量估算", "UIA 精准"],
+            &mode_labels,
             mode_selected,
             cx,
             move |this, ix, cx| {
@@ -888,7 +916,7 @@ impl SettingsView {
             .gap(px(8.0))
             .child(slider_control(
                 &self.taskbar_offset_slider,
-                "任务栏水平偏移",
+                crate::tr!("settings.taskbar.offset_x").into_owned(),
                 offset_label,
                 180.0,
             ))
@@ -897,7 +925,7 @@ impl SettingsView {
                     Button::new("tb-offset-reset")
                         .small()
                         .outline()
-                        .label("重置")
+                        .label(crate::tr!("common.reset").into_owned())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.ui_state.set_taskbar_offset_x(0);
                             cx.notify();
@@ -908,11 +936,11 @@ impl SettingsView {
 
         let position_group = form_group(
             "group-taskbar-position",
-            "位置避让",
+            crate::tr!("settings.taskbar.position"),
             foreground,
             vec![
                 field_right(
-                    "自动避让其他任务栏插件",
+                    crate::tr!("settings.taskbar.avoid_overlap"),
                     switch_control(
                         "toggle-taskbar-avoid",
                         avoid_overlap,
@@ -925,8 +953,8 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 ),
-                field_right("任务栏边界探测", mode_group),
-                field_right("任务栏水平偏移", offset_control),
+                field_right(crate::tr!("settings.taskbar.bounds_mode"), mode_group),
+                field_right(crate::tr!("settings.taskbar.offset_x"), offset_control),
             ],
         );
 
@@ -981,15 +1009,23 @@ impl SettingsView {
             ));
         }
 
-        let token_group = group_box("group-taskbar-token", "Token 样式", foreground)
-            .child(token_cards.into_any_element())
-            .into_any_element();
-        let stock_group = group_box("group-taskbar-stock", "股票样式", foreground)
-            .child(stock_cards.into_any_element())
-            .into_any_element();
+        let token_group = group_box(
+            "group-taskbar-token",
+            crate::tr!("settings.taskbar.token_style"),
+            foreground,
+        )
+        .child(token_cards.into_any_element())
+        .into_any_element();
+        let stock_group = group_box(
+            "group-taskbar-stock",
+            crate::tr!("settings.taskbar.stock_style"),
+            foreground,
+        )
+        .child(stock_cards.into_any_element())
+        .into_any_element();
 
         section_page(
-            "Windows 任务栏",
+            crate::tr!("settings.taskbar.page"),
             vec![basic_group, token_group, stock_group, position_group],
         )
     }

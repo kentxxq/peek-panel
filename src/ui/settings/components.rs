@@ -1,19 +1,26 @@
 use super::*;
-use gpui::Hsla;
+use gpui::{Hsla, SharedString};
 
-pub(super) fn section_page(title: &'static str, blocks: Vec<AnyElement>) -> AnyElement {
+pub(super) fn section_page(
+    title: impl Into<SharedString>,
+    blocks: Vec<AnyElement>,
+) -> AnyElement {
     let mut col = v_flex()
         .w_full()
         .min_w(px(0.0))
         .gap(px(14.0))
-        .child(div().text_lg().font_semibold().child(title));
+        .child(div().text_lg().font_semibold().child(title.into()));
     for block in blocks {
         col = col.child(block);
     }
     col.into_any_element()
 }
 
-pub(super) fn group_box(id: &'static str, title: &'static str, foreground: Hsla) -> GroupBox {
+pub(super) fn group_box(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    foreground: Hsla,
+) -> GroupBox {
     GroupBox::new()
         .id(id)
         .fill()
@@ -22,13 +29,13 @@ pub(super) fn group_box(id: &'static str, title: &'static str, foreground: Hsla)
                 .text_sm()
                 .font_semibold()
                 .text_color(foreground)
-                .child(title),
+                .child(title.into()),
         )
 }
 
 pub(super) fn form_group(
     id: &'static str,
-    title: &'static str,
+    title: impl Into<SharedString>,
     foreground: Hsla,
     fields: Vec<Field>,
 ) -> AnyElement {
@@ -41,16 +48,16 @@ pub(super) fn form_group(
         .into_any_element()
 }
 
-pub(super) fn field_right(label: &'static str, control: AnyElement) -> Field {
+pub(super) fn field_right(label: impl Into<SharedString>, control: AnyElement) -> Field {
     Field::new()
-        .label(label)
+        .label(label.into())
         .items_center()
         .child(div().flex().w_full().justify_end().child(control))
 }
 
-pub(super) fn field_full(label: &'static str, control: AnyElement) -> Field {
+pub(super) fn field_full(label: impl Into<SharedString>, control: AnyElement) -> Field {
     Field::new()
-        .label(label)
+        .label(label.into())
         .child(div().w_full().child(control))
 }
 
@@ -66,9 +73,9 @@ pub(super) fn switch_control(
         .on_click(on_click)
 }
 
-pub(super) fn button_group(
+pub(super) fn button_group<S: AsRef<str>>(
     id: &'static str,
-    labels: &[&'static str],
+    labels: &[S],
     selected: Option<usize>,
     cx: &mut Context<SettingsView>,
     on_change: impl Fn(&mut SettingsView, usize, &mut Context<SettingsView>) + 'static,
@@ -88,7 +95,7 @@ pub(super) fn button_group(
         .fold(group, |group, (ix, label)| {
             group.child(
                 Button::new(ElementId::named_usize(format!("{id}-opt"), ix))
-                    .label(*label)
+                    .label(label.as_ref().to_owned())
                     .selected(selected == Some(ix)),
             )
         })
@@ -96,7 +103,7 @@ pub(super) fn button_group(
 
 pub(super) fn slider_control(
     state: &Entity<SliderState>,
-    accessibility_label: &'static str,
+    accessibility_label: impl Into<SharedString>,
     value_text: String,
     width: f32,
 ) -> AnyElement {
@@ -106,7 +113,7 @@ pub(super) fn slider_control(
         .child(
             div()
                 .w(px(width))
-                .child(Slider::new(state).accessibility_label(accessibility_label)),
+                .child(Slider::new(state).accessibility_label(accessibility_label.into())),
         )
         .child(
             div()

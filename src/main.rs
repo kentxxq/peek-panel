@@ -2,6 +2,10 @@
 
 extern crate gpui_kit as gpui;
 
+rust_i18n::i18n!("locales", fallback = "en");
+
+#[macro_use]
+mod i18n;
 mod core;
 mod platform;
 mod providers;
@@ -18,7 +22,7 @@ use gpui::{
     WindowBounds, WindowHandle, WindowKind, WindowOptions, prelude::*, px, size,
 };
 use gpui_kit::base::Root;
-use gpui_kit::component::Theme;
+use gpui_kit::component::{Theme, ThemeMode};
 
 use crate::core::config::AppConfig;
 use crate::core::logging;
@@ -41,6 +45,13 @@ fn main() {
     ));
 
     let config = AppConfig::load_or_create();
+    let resolved_language = i18n::resolve(config.language);
+    i18n::set_active(resolved_language);
+    let initial_light = match config.theme {
+        crate::core::config::AppTheme::Auto => platform::is_system_light_theme(),
+        crate::core::config::AppTheme::Light => true,
+        crate::core::config::AppTheme::Dark => false,
+    };
 
     // 命令行诊断模式：单次拉取全部已启用数据源并输出标准化 JSON 后退出
     if std::env::args().any(|a| a == "--probe-providers") {
@@ -77,7 +88,16 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
         gpui_kit::init(cx);
-        Theme::sync_system_appearance(None, cx);
+        gpui_kit::component::set_locale(resolved_language.locale_code());
+        Theme::change(
+            if initial_light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            },
+            None,
+            cx,
+        );
         let store_all = Arc::clone(&store);
         let ui_all = Arc::clone(&ui_state);
         let update_all = Arc::clone(&update_manager);
@@ -273,7 +293,7 @@ fn spawn_settings_window_watcher(
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(centered)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some(crate::core::app_identity::SETTINGS_WINDOW_TITLE.into()),
+                    title: Some(crate::core::app_identity::settings_window_title().into()),
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),

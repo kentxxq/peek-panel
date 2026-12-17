@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 use crate::core::config::{
-    AnimationStyle, AppConfig, DragModifier, OverlayTextTheme, TaskbarBoundsMode, TaskbarConfig,
-    TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
+    AnimationStyle, AppConfig, AppLanguage, AppTheme, DragModifier, OverlayTextTheme,
+    TaskbarBoundsMode, TaskbarConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
 use crate::core::model::{
     BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
@@ -230,6 +230,10 @@ pub struct UiRuntimeState {
     text_theme: AtomicU8,
     /// 运行时缓存的系统应用主题是否为浅色（不落盘）
     system_light_theme: AtomicBool,
+    /// 界面语言偏好（0=Auto, 1=ZhCn, 2=En）
+    app_language: AtomicU8,
+    /// 应用主题偏好（0=Auto, 1=Light, 2=Dark）
+    app_theme: AtomicU8,
     /// 托盘悬停卡片是否可见
     tray_card_visible: AtomicBool,
     /// 请求立即收起托盘/任务栏悬停卡片（一次性消费）
@@ -289,6 +293,8 @@ impl UiRuntimeState {
         let show_header = config.overlay.show_header;
         let text_only = config.overlay.text_only;
         let text_theme_raw = text_theme_to_u8(config.overlay.text_theme);
+        let app_language_raw = app_language_to_u8(config.language);
+        let app_theme_raw = app_theme_to_u8(config.theme);
         let system_light = is_system_light_theme();
         let click_through = config.overlay.click_through;
         let taskbar_enabled = config.taskbar.enabled;
@@ -312,6 +318,8 @@ impl UiRuntimeState {
             text_only: AtomicBool::new(text_only),
             text_theme: AtomicU8::new(text_theme_raw),
             system_light_theme: AtomicBool::new(system_light),
+            app_language: AtomicU8::new(app_language_raw),
+            app_theme: AtomicU8::new(app_theme_raw),
             tray_card_visible: AtomicBool::new(false),
             tray_card_hide_requested: AtomicBool::new(false),
             taskbar_enabled: AtomicBool::new(taskbar_enabled),
@@ -717,6 +725,45 @@ impl UiRuntimeState {
         }
     }
 
+    pub fn app_language(&self) -> AppLanguage {
+        app_language_from_u8(self.app_language.load(Ordering::Acquire))
+    }
+
+    pub fn set_app_language(&self, language: AppLanguage) {
+        let raw = app_language_to_u8(language);
+        if self.app_language.swap(raw, Ordering::AcqRel) != raw {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.language = language;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    pub fn app_theme(&self) -> AppTheme {
+        app_theme_from_u8(self.app_theme.load(Ordering::Acquire))
+    }
+
+    pub fn set_app_theme(&self, theme: AppTheme) {
+        let raw = app_theme_to_u8(theme);
+        if self.app_theme.swap(raw, Ordering::AcqRel) != raw {
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.theme = theme;
+                let _ = cfg.save();
+            }
+            self.bump();
+        }
+    }
+
+    /// 当前解析后的应用主题是否为浅色（Auto 跟随系统）
+    pub fn is_app_light_theme(&self) -> bool {
+        match self.app_theme() {
+            AppTheme::Auto => self.is_system_light_theme(),
+            AppTheme::Light => true,
+            AppTheme::Dark => false,
+        }
+    }
+
     pub fn is_tray_card_visible(&self) -> bool {
         self.tray_card_visible.load(Ordering::Acquire)
     }
@@ -1118,6 +1165,38 @@ fn primary_metric_from_u8(raw: u8) -> PrimaryMetricMode {
     }
 }
 
+fn app_language_to_u8(language: AppLanguage) -> u8 {
+    match language {
+        AppLanguage::Auto => 0,
+        AppLanguage::ZhCn => 1,
+        AppLanguage::En => 2,
+    }
+}
+
+fn app_language_from_u8(raw: u8) -> AppLanguage {
+    match raw {
+        1 => AppLanguage::ZhCn,
+        2 => AppLanguage::En,
+        _ => AppLanguage::Auto,
+    }
+}
+
+fn app_theme_to_u8(theme: AppTheme) -> u8 {
+    match theme {
+        AppTheme::Auto => 0,
+        AppTheme::Light => 1,
+        AppTheme::Dark => 2,
+    }
+}
+
+fn app_theme_from_u8(raw: u8) -> AppTheme {
+    match raw {
+        1 => AppTheme::Light,
+        2 => AppTheme::Dark,
+        _ => AppTheme::Auto,
+    }
+}
+
 fn text_theme_to_u8(theme: OverlayTextTheme) -> u8 {
     match theme {
         OverlayTextTheme::Auto => 0,
@@ -1258,8 +1337,14 @@ pub fn open_external_url(url: &str) {
 
 /// 使用系统文件管理器打开指定目录
 pub fn open_directory(path: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(path)
-        .map_err(|err| format!("创建目录失败（{}）: {err}", path.display()))?;
+    std::fs::create_dir_all(path).map_err(|err| {
+        crate::tr!(
+            "platform.open_dir_create_failed",
+            path = path.display().to_string(),
+            error = err.to_string()
+        )
+        .into_owned()
+    })?;
 
     #[cfg(target_os = "windows")]
     {
@@ -1320,7 +1405,9 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
                     }
                 }
             });
-        spawned.map_err(|err| format!("启动打开目录线程失败: {err}"))?;
+        spawned.map_err(|err| {
+            crate::tr!("platform.open_dir_thread_failed", error = err.to_string()).into_owned()
+        })?;
         Ok(())
     }
 
@@ -1330,13 +1417,15 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
             .arg(path)
             .spawn()
             .map(|_| ())
-            .map_err(|err| format!("打开目录失败: {err}"))
+            .map_err(|err| {
+                crate::tr!("platform.open_dir_failed", error = err.to_string()).into_owned()
+            })
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = path;
-        Err("当前平台不支持打开目录。".to_string())
+        Err(crate::tr!("platform.open_dir_unsupported").into_owned())
     }
 }
 
@@ -1352,7 +1441,7 @@ pub fn check_self_update_writable() -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        Err("当前平台不支持应用内自动更新。".to_string())
+        Err(crate::tr!("platform.auto_update_unsupported").into_owned())
     }
 }
 
@@ -1369,7 +1458,7 @@ pub fn launch_staged_update_installer(staged_path: &Path) -> Result<(), String> 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = staged_path;
-        Err("当前平台不支持应用内自动更新。".to_string())
+        Err(crate::tr!("platform.auto_update_unsupported").into_owned())
     }
 }
 

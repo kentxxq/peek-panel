@@ -2,7 +2,7 @@ use gpui::{canvas, div, fill, linear_color_stop, linear_gradient, point, px, rgb
     AnyElement, Bounds, Context, ElementId, MouseMoveEvent, Path, PathBuilder, Pixels, Point, Window, prelude::*};
 use std::{cell::RefCell, rc::Rc, time::Instant};
 use crate::core::{market::{Stock, Quote}, scheduler::SnapshotStore};
-use super::theme::{self, TextPalette};
+use super::theme::{self, ThemePalette};
 
 #[derive(Clone, Copy)]
 pub enum ChartPointer {
@@ -13,26 +13,26 @@ pub enum ChartPointer {
 pub struct MarketCard;
 
 impl MarketCard {
-    pub fn list<V: 'static>(store: &SnapshotStore, palette: &TextPalette, text: bool,
+    pub fn list<V: 'static>(store: &SnapshotStore, palette: &ThemePalette, text: bool,
         opacity: f32, animate: bool, cursor: ChartPointer, window: &mut Window, cx: &mut Context<V>) -> Vec<AnyElement> {
         let cfg = store.market.borrow();
         if !cfg.enabled { return vec![] }
         let mut quotes = store.quotes();
         cfg.watchlist.iter().enumerate().map(|(i, stock)| {
             let q = quotes.remove(&stock.symbol).unwrap_or_default();
-            let color = q.color(cfg.color_scheme);
+            let color = palette.stock_color(q.color(cfg.color_scheme));
             let price = if q.price > 0. { price_text(q.price) } else { "--".into() };
             let mut card = div().flex().flex_col().flex_shrink_0().w_full()
-                .when(!text, |el| el.rounded_md().p_2().bg(theme::with_alpha_scale(rgba(theme::BG_CARD), opacity)))
-                .text_size(px(12.)).text_color(rgb(palette.text_primary))
+                .when(!text, |el| el.rounded_md().p_2().bg(theme::with_alpha_scale(rgba(palette.card_bg), opacity)))
+                .text_size(px(12.)).text_color(rgb(palette.text.text_primary))
                 .child(div().flex().items_center().gap_1().whitespace_nowrap()
                     .child(div().min_w(px(0.)).truncate().child(stock.name.clone()))
-                    .child(div().flex_shrink_0().text_size(px(10.)).text_color(rgb(palette.text_secondary)).child(stock.symbol.clone()))
+                    .child(div().flex_shrink_0().text_size(px(10.)).text_color(rgb(palette.text.text_secondary)).child(stock.symbol.clone()))
                     .child(div().flex_1())
                     .child(div().flex_shrink_0().text_color(rgb(color)).child(format!("{}  {}", price, q.percent())))
-                    .when(q.stale && q.price > 0., |el| el.child("过期")));
+                    .when(q.stale && q.price > 0., |el| el.child(crate::tr!("common.stale").into_owned())));
             if !text && cfg.show_chart && q.previous > 0. {
-                card = card.child(Sparkline::element(i, stock, q, color, animate, cursor, window, cx));
+                card = card.child(Sparkline::element(i, stock, q, color, animate, cursor, *palette, window, cx));
             }
             card.into_any_element()
         }).collect()
@@ -56,7 +56,7 @@ struct Sparkline {
 
 impl Sparkline {
     fn element<V: 'static>(index: usize, stock: &Stock, quote: Quote, color: u32,
-        animate: bool, cursor: ChartPointer, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
+        animate: bool, cursor: ChartPointer, palette: ThemePalette, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
         let state = window.use_keyed_state(gpui::SharedString::from(format!("chart-{index}-{}", stock.symbol)), cx,
             |_, _| Rc::new(RefCell::new(Self::default()))).read(cx).clone();
         let span = f32::from(stock.last_minute());
@@ -122,7 +122,7 @@ impl Sparkline {
                 s.previous = previous;
             }
             for i in (0..f32::from(bounds.size.width) as i32).step_by(6) {
-                window.paint_quad(fill(Bounds::new(point(bounds.origin.x + px(i as f32), mid), size(px(3.),px(1.))), rgba(0x94a3b85a)));
+                window.paint_quad(fill(Bounds::new(point(bounds.origin.x + px(i as f32), mid), size(px(3.),px(1.))), rgba(palette.border_subtle)));
             }
             for (line, area) in &s.paths {
                 window.paint_path(area.clone(), linear_gradient(180.,
@@ -145,7 +145,7 @@ impl Sparkline {
             }
             if let Some(item) = selected {
                 let p = pos(item);
-                window.paint_quad(fill(Bounds::new(point(p.x, bounds.origin.y),size(px(1.),px(56.))), rgba(0x94a3b8bb)));
+                window.paint_quad(fill(Bounds::new(point(p.x, bounds.origin.y),size(px(1.),px(56.))), rgba(palette.border_subtle)));
                 dot(window, p);
             }
         }).size_full());
@@ -154,7 +154,7 @@ impl Sparkline {
             chart = chart.child(div().absolute().top_0()
                 .when(x > width / 2., |el| el.left_0())
                 .when(x <= width / 2., |el| el.right_0())
-                .bg(rgba(0x101420ee)).text_color(rgb(theme::TEXT_PRIMARY)).rounded_sm().px_1().text_size(px(10.))
+                .bg(rgba(palette.tooltip_bg)).text_color(rgb(palette.text.text_primary)).rounded_sm().px_1().text_size(px(10.))
                 .child(format!("{}  {}  {:+.2}%", stock.time_label(minute), price_text(price), quote.change(price))));
         }
         chart.into_any_element()

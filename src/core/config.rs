@@ -12,6 +12,26 @@ fn default_true() -> bool {
     true
 }
 
+/// 界面语言偏好
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppLanguage {
+    #[default]
+    Auto,
+    ZhCn,
+    En,
+}
+
+/// 应用主题偏好
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppTheme {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
 /// 解锁拖拽所需的修饰键
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -500,6 +520,10 @@ impl ProviderConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
+    pub language: AppLanguage,
+    #[serde(default)]
+    pub theme: AppTheme,
+    #[serde(default)]
     pub market: super::market::MarketConfig,
     pub overlay: OverlayConfig,
     pub dock: DockConfig,
@@ -515,6 +539,8 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: AppLanguage::Auto,
+            theme: AppTheme::Auto,
             market: Default::default(),
             overlay: OverlayConfig::default(),
             dock: DockConfig::default(),
