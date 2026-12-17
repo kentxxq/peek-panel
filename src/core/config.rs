@@ -42,19 +42,6 @@ pub enum DragModifier {
     CtrlAlt,
 }
 
-/// 主展板文字配色方案
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OverlayTextTheme {
-    /// 自动：背景透明时跟随系统深浅主题，深色卡片底时保持浅色文字
-    #[default]
-    Auto,
-    /// 浅色文字
-    Light,
-    /// 深色文字
-    Dark,
-}
-
 fn default_background_opacity() -> f32 {
     1.0
 }
@@ -80,9 +67,6 @@ pub struct OverlayConfig {
     /// 纯文字模式（隐藏进度条与子卡片底框）
     #[serde(default)]
     pub text_only: bool,
-    /// 文字配色方案（自动 / 浅色 / 深色）
-    #[serde(default)]
-    pub text_theme: OverlayTextTheme,
     /// 默认是否开启点击穿透
     pub click_through: bool,
     /// 按住此修饰键时临时解除穿透并允许拖拽
@@ -106,7 +90,6 @@ impl Default for OverlayConfig {
             background_opacity: 1.0,
             show_header: true,
             text_only: false,
-            text_theme: OverlayTextTheme::Auto,
             click_through: true,
             drag_modifier: DragModifier::Alt,
             x: 120,
@@ -639,6 +622,15 @@ expanded_height = 360
         let raw = format!("enabled = false\n{MINIMAL_OVERLAY}");
         let cfg: OverlayConfig = toml::from_str(&raw).unwrap();
         assert!(!cfg.enabled);
+    }
+
+    #[test]
+    fn overlay_config_ignores_legacy_text_theme() {
+        for legacy in ["dark", "light", "auto"] {
+            let raw = format!("text_theme = \"{legacy}\"\n{MINIMAL_OVERLAY}");
+            let cfg: OverlayConfig = toml::from_str(&raw).unwrap();
+            assert_eq!(cfg.opacity, 0.88);
+        }
     }
 
     #[cfg(debug_assertions)]

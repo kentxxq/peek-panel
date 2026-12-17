@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::core::app_identity;
-use crate::core::config::{AnimationStyle, OverlayTextTheme};
+use crate::core::config::AnimationStyle;
 use crate::core::model::{BoardDisplayState, QuotaSnapshot};
 use crate::core::scheduler::SnapshotStore;
 use crate::platform::{self, LogicalRect, UiRuntimeState};
@@ -157,9 +157,6 @@ impl Render for BoardView {
         let bg_opacity = self.ui_state.background_opacity_ratio();
         let show_header = self.ui_state.show_header();
         let text_only = self.ui_state.is_text_only();
-        let text_theme = self.ui_state.text_theme();
-        let system_light = self.ui_state.is_system_light_theme();
-        let app_light = self.ui_state.is_app_light_theme();
         let peak = self.cached_peak;
 
         let viewport = window.viewport_size();
@@ -322,19 +319,11 @@ impl Render for BoardView {
             self.cur_h.max(4.0)
         };
 
-        // 自动文字：近透明时跟随系统，否则跟随应用主题；手动配色固定使用对应明暗调色板
-        let light_surface = match text_theme {
-            OverlayTextTheme::Auto => {
-                if bg_opacity < 0.35 {
-                    system_light
-                } else {
-                    app_light
-                }
-            }
-            OverlayTextTheme::Light => false,
-            OverlayTextTheme::Dark => true,
-        };
-        let palette = theme::ThemePalette::for_light_surface(light_surface);
+        // 主展板文字配色统一跟随「常规 → 主题」
+        let light_surface = self.ui_state.is_app_light_theme();
+        let base_palette = theme::ThemePalette::for_light_surface(light_surface);
+        let monochrome_palette = text_only.then(|| base_palette.monochrome());
+        let palette = monochrome_palette.as_ref().unwrap_or(base_palette);
 
         let strip_color = palette.text.usage_color(peak);
         let effective_bg_alpha = if drag_unlocked {
@@ -344,7 +333,12 @@ impl Render for BoardView {
         };
         let panel_bg = theme::with_alpha_scale(rgba(palette.panel_bg), effective_bg_alpha);
         let border_color = if drag_unlocked {
-            rgba(theme::BORDER_DRAG)
+            if text_only {
+                // 纯文字模式拖拽解锁态使用高对比中性灰边框
+                theme::with_alpha_scale(rgb(palette.text.text_primary), 0.75)
+            } else {
+                rgba(theme::BORDER_DRAG)
+            }
         } else {
             theme::with_alpha_scale(rgba(palette.border_subtle), bg_opacity)
         };

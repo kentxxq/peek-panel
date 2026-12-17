@@ -6,9 +6,11 @@ use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
 };
+use windows::Win32::Graphics::Gdi::{RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -266,9 +268,19 @@ pub fn load_embedded_app_icon(cx: i32, cy: i32) -> Option<HICON> {
     }
 }
 
-/// 初始化设置主窗口外观（深色标题栏、Win11 圆角与全局统一应用图标）
-pub fn install_settings_window(hwnd: HWND) {
-    let dark = BOOL::from(!crate::platform::is_system_light_theme());
+/// 应用设置主窗口标题栏明暗模式与自定义标题栏底色，并立即重绘标题栏
+pub fn apply_settings_window_theme(hwnd: HWND, light: bool, caption_rgb: Option<u32>) {
+    let dark = BOOL::from(!light);
+    // 0xRRGGBB -> COLORREF（0x00BBGGRR）
+    let caption_color = match caption_rgb {
+        Some(rgb) => {
+            let r = (rgb >> 16) & 0xFF;
+            let g = (rgb >> 8) & 0xFF;
+            let b = rgb & 0xFF;
+            (b << 16) | (g << 8) | r
+        }
+        None => DWMWA_COLOR_DEFAULT,
+    };
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -276,7 +288,29 @@ pub fn install_settings_window(hwnd: HWND) {
             (&dark as *const BOOL).cast(),
             size_of::<BOOL>() as u32,
         );
+        // Win11 生效，Win10 自动忽略不支持的错误
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            (&caption_color as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_FRAME | RDW_INVALIDATE);
     }
+}
+
+/// 初始化设置主窗口外观（按应用主题设置标题栏、Win11 圆角与全局统一应用图标）
+pub fn install_settings_window(hwnd: HWND, light: bool) {
+    apply_settings_window_theme(hwnd, light, None);
     apply_round_corners(hwnd);
 
     let small_w = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);

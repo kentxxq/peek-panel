@@ -13,6 +13,7 @@ pub enum ChartPointer {
 pub struct MarketCard;
 
 impl MarketCard {
+    #[allow(clippy::too_many_arguments)]
     pub fn list<V: 'static>(store: &SnapshotStore, palette: &ThemePalette, text: bool,
         opacity: f32, animate: bool, cursor: ChartPointer, window: &mut Window, cx: &mut Context<V>) -> Vec<AnyElement> {
         let cfg = store.market.borrow();
@@ -20,7 +21,12 @@ impl MarketCard {
         let mut quotes = store.quotes();
         cfg.watchlist.iter().enumerate().map(|(i, stock)| {
             let q = quotes.remove(&stock.symbol).unwrap_or_default();
-            let color = palette.stock_color(q.color(cfg.color_scheme));
+            // 纯文字模式彻底去彩：不使用红绿涨跌色，统一为中性主文字色
+            let color = if text {
+                palette.text.text_primary
+            } else {
+                palette.stock_color(q.color(cfg.color_scheme))
+            };
             let price = if q.price > 0. { price_text(q.price) } else { "--".into() };
             let mut card = div().flex().flex_col().flex_shrink_0().w_full()
                 .when(!text, |el| el.rounded_md().p_2().bg(theme::with_alpha_scale(rgba(palette.card_bg), opacity)))
@@ -30,7 +36,13 @@ impl MarketCard {
                     .child(div().flex_shrink_0().text_size(px(10.)).text_color(rgb(palette.text.text_secondary)).child(stock.symbol.clone()))
                     .child(div().flex_1())
                     .child(div().flex_shrink_0().text_color(rgb(color)).child(format!("{}  {}", price, q.percent())))
-                    .when(q.stale && q.price > 0., |el| el.child(crate::tr!("common.stale").into_owned())));
+                    .when(q.stale && q.price > 0., |el| {
+                        if text {
+                            el.child(div().text_color(rgb(palette.text.text_muted)).child(crate::tr!("common.stale").into_owned()))
+                        } else {
+                            el.child(crate::tr!("common.stale").into_owned())
+                        }
+                    }));
             if !text && cfg.show_chart && q.previous > 0. {
                 card = card.child(Sparkline::element(i, stock, q, color, animate, cursor, *palette, window, cx));
             }
@@ -55,6 +67,7 @@ struct Sparkline {
 }
 
 impl Sparkline {
+    #[allow(clippy::too_many_arguments)]
     fn element<V: 'static>(index: usize, stock: &Stock, quote: Quote, color: u32,
         animate: bool, cursor: ChartPointer, palette: ThemePalette, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
         let state = window.use_keyed_state(gpui::SharedString::from(format!("chart-{index}-{}", stock.symbol)), cx,

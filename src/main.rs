@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// rust-i18n 宏展开生成的多语言查找代码会触发该 lint 且 span 无效，统一在 crate 级忽略
+#![allow(clippy::unnecessary_to_owned)]
 
 extern crate gpui_kit as gpui;
 
@@ -272,7 +274,7 @@ fn spawn_settings_window_watcher(
                 let alive = handle
                     .update(cx, |_root, window, _cx| {
                         if open_about && let Some(view) = &view {
-                            let _ = view.update(_cx, |view, cx| view.show_about_section(cx));
+                            view.update(_cx, |view, cx| view.show_about_section(cx));
                         }
                         window.activate_window();
                     })
@@ -287,7 +289,7 @@ fn spawn_settings_window_watcher(
                 settings_hwnd.store(0, Ordering::Release);
             }
 
-            let window_size = size(px(860.0), px(640.0));
+            let window_size = size(px(960.0), px(640.0));
             let centered = cx.update(|app| Bounds::centered(None, window_size, app));
 
             let options = WindowOptions {
@@ -304,7 +306,7 @@ fn spawn_settings_window_watcher(
                 is_resizable: true,
                 is_minimizable: true,
                 window_background: WindowBackgroundAppearance::Opaque,
-                window_min_size: Some(size(px(680.0), px(480.0))),
+                window_min_size: Some(size(px(720.0), px(480.0))),
                 ..Default::default()
             };
 
@@ -318,7 +320,9 @@ fn spawn_settings_window_watcher(
 
             let open_task = cx.open_window(options, move |window, cx| {
                 #[cfg(target_os = "windows")]
-                if let Some(h) = platform::windows::attach_settings_window(window) {
+                if let Some(h) =
+                    platform::windows::attach_settings_window(window, ui_win.is_app_light_theme())
+                {
                     hwnd_out.store(h, Ordering::Release);
                 }
                 let view = cx.new(|cx| {

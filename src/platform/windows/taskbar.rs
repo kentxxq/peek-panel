@@ -1403,7 +1403,7 @@ impl StripDrawCtx<'_> {
                 right: left + width,
                 bottom,
             };
-            let _ = self.rt.DrawText(
+            self.rt.DrawText(
                 &wide,
                 format,
                 &rect,
@@ -1424,7 +1424,7 @@ impl StripDrawCtx<'_> {
                 bottom: top + size,
             };
             unsafe {
-                let _ = self.rt.DrawBitmap(
+                self.rt.DrawBitmap(
                     bitmap,
                     Some(&dest),
                     1.0,
@@ -1440,7 +1440,7 @@ impl StripDrawCtx<'_> {
                 self.brush.SetColor(&self.solid(self.colors.generic_rgb));
                 self.rt
                     .SetTransform(&Matrix3x2::translation(cx, cy));
-                let _ = self
+                self
                     .rt
                     .DrawGeometry(geometry, self.brush, stroke, self.round_stroke);
                 self.rt.SetTransform(&Matrix3x2::identity());
@@ -1515,7 +1515,7 @@ impl StripDrawCtx<'_> {
             for index in 1..=segments {
                 let angle = start + step * index as f32;
                 let next = Vector2::new(cx + radius * angle.cos(), cy + radius * angle.sin());
-                let _ = self
+                self
                     .rt
                     .DrawLine(prev, next, self.brush, stroke, self.round_stroke);
                 prev = next;
@@ -1563,7 +1563,7 @@ impl StripDrawCtx<'_> {
                 track_rgba.3,
             ));
             let baseline_stroke = (1.0 * self.metrics.dpi).max(1.0);
-            let _ = self.rt.DrawLine(
+            self.rt.DrawLine(
                 Vector2::new(left, mid),
                 Vector2::new(left + width, mid),
                 self.brush,
@@ -1586,7 +1586,7 @@ impl StripDrawCtx<'_> {
                 if pair[0].0 == pair[1].0 || pair[1].0 as i32 - pair[0].0 as i32 > 1 {
                     continue;
                 }
-                let _ = self.rt.DrawLine(
+                self.rt.DrawLine(
                     map(pair[0]),
                     map(pair[1]),
                     self.brush,

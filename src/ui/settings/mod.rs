@@ -24,8 +24,8 @@ use gpui_kit::component::{
 
 use crate::core::app_identity;
 use crate::core::config::{
-    AnimationStyle, AppLanguage, AppTheme, DragModifier, OverlayTextTheme, ProviderConfig,
-    TASKBAR_OFFSET_X_MAX, TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
+    AnimationStyle, AppLanguage, AppTheme, DragModifier, ProviderConfig, TASKBAR_OFFSET_X_MAX,
+    TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
 };
 use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
@@ -37,8 +37,6 @@ use crate::ui::theme;
 const POLL_PRESETS: &[u64] = &[30, 60, 120, 180, 300, 600];
 const PAGE_FADE_DURATION: Duration = Duration::from_millis(150);
 const DELAY_SLIDER_MAX_MS: [u64; 3] = [300, 500, 300];
-const OPACITY_PRESETS: [i32; 4] = [55, 70, 85, 100];
-const BG_OPACITY_PRESETS: [i32; 4] = [0, 35, 70, 100];
 
 mod about;
 mod components;
@@ -98,6 +96,8 @@ pub struct SettingsView {
     page_fade_from: f32,
     page_fade_start: Option<Instant>,
     last_window_title: String,
+    /// 已同步到原生标题栏的 (浅色主题, 标题栏底色 0xRRGGBB)
+    last_applied_titlebar: Option<(bool, u32)>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -217,11 +217,8 @@ impl SettingsView {
             this.ui_state.set_taskbar_offset_x(offset);
             cx.notify();
         });
-        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
-            // 仅自动主题响应系统外观变化，手动主题不被覆盖
-            if this.ui_state.app_theme() == AppTheme::Auto {
-                theme::apply_gpui_theme(this.ui_state.is_system_light_theme(), Some(window), cx);
-            }
+        let appearance_sub = cx.observe_window_appearance(window, |_this, _window, cx| {
+            // 主题与标题栏统一在 render 中按当前解析后的应用主题收敛
             cx.notify();
         });
 
@@ -252,13 +249,6 @@ impl SettingsView {
                         view.last_ui_ver = uv;
                         view.last_update_ver = upv;
                         view.autostart_enabled = platform::is_autostart_enabled();
-                        if ui_changed && ui_watch.app_theme() == AppTheme::Auto {
-                            theme::apply_gpui_theme(
-                                ui_watch.is_system_light_theme(),
-                                None,
-                                cx,
-                            );
-                        }
                         cx.notify();
                     }
                 });
@@ -298,6 +288,7 @@ impl SettingsView {
             page_fade_from: 1.0,
             page_fade_start: None,
             last_window_title: app_identity::settings_window_title(),
+            last_applied_titlebar: None,
             _subscriptions: vec![
                 search_sub,
                 opacity_sub,
@@ -402,6 +393,17 @@ impl Render for SettingsView {
         if self.last_window_title != title {
             self.last_window_title = title.clone();
             window.set_window_title(&title);
+        }
+        // 应用主题与内容区底色实时同步到设置页主题与原生标题栏（单点收敛）
+        let light = self.ui_state.is_app_light_theme();
+        theme::apply_gpui_theme(light, Some(window), cx);
+        let rgba: gpui::Rgba = cx.theme().background.into();
+        let bg_rgb = ((rgba.r * 255.0).round() as u32) << 16
+            | ((rgba.g * 255.0).round() as u32) << 8
+            | (rgba.b * 255.0).round() as u32;
+        if self.last_applied_titlebar != Some((light, bg_rgb)) {
+            platform::sync_settings_window_theme(window, light, Some(bg_rgb));
+            self.last_applied_titlebar = Some((light, bg_rgb));
         }
         let fade = self.page_opacity(window);
         let content = match self.active_section {

@@ -167,10 +167,10 @@ impl QuotaSnapshot {
 
     /// 任务栏样式取值：单指标优先 5h，其次周，再最高；双指标需 5h 与周同时存在，缺一简化为单层
     pub fn select_taskbar_metrics(&self) -> TaskbarMetricSelection<'_> {
-        fn pick<'a>(
-            snap: &'a QuotaSnapshot,
+        fn pick(
+            snap: &QuotaSnapshot,
             pred: impl Fn(&QuotaWindow) -> bool + Copy,
-        ) -> Option<&'a QuotaWindow> {
+        ) -> Option<&QuotaWindow> {
             max_used_window(snap.windows.iter().filter(|w| pred(w)))
                 .or_else(|| snap.primary.as_ref().filter(|w| pred(w)))
         }

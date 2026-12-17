@@ -12,7 +12,6 @@ impl SettingsView {
         let bg_opacity_pct = (self.ui_state.background_opacity_ratio() * 100.0).round() as i32;
         let show_header = self.ui_state.show_header();
         let text_only = self.ui_state.is_text_only();
-        let text_theme = self.ui_state.text_theme();
         let click_through = self.ui_state.is_click_through();
         let modifier = cfg.overlay.drag_modifier;
         let dock_enabled = self.ui_state.is_dock_enabled();
@@ -44,82 +43,18 @@ impl SettingsView {
             cx,
         );
 
-        let opacity_selected = OPACITY_PRESETS
-            .iter()
-            .position(|&pct| (opacity_pct - pct).abs() <= 2);
-        let opacity_presets = button_group(
-            "opacity-preset",
-            &["55%", "70%", "85%", "100%"],
-            opacity_selected,
-            cx,
-            move |this, ix, cx| {
-                this.ui_state
-                    .set_opacity_ratio(OPACITY_PRESETS[ix] as f32 / 100.0);
-                cx.notify();
-            },
-        )
-        .into_any_element();
-        let opacity_control = v_flex()
-            .items_end()
-            .gap(px(6.0))
-            .child(opacity_presets)
-            .child(slider_control(
-                &self.opacity_slider,
-                crate::tr!("settings.overlay.opacity").into_owned(),
-                format!("{opacity_pct}%"),
-                200.0,
-            ))
-            .into_any_element();
-
-        let bg_opacity_selected = BG_OPACITY_PRESETS
-            .iter()
-            .position(|&pct| (bg_opacity_pct - pct).abs() <= 2);
-        let bg_opacity_presets = button_group(
-            "bg-opacity-preset",
-            &["0%", "35%", "70%", "100%"],
-            bg_opacity_selected,
-            cx,
-            move |this, ix, cx| {
-                this.ui_state
-                    .set_background_opacity_ratio(BG_OPACITY_PRESETS[ix] as f32 / 100.0);
-                cx.notify();
-            },
-        )
-        .into_any_element();
-        let bg_opacity_control = v_flex()
-            .items_end()
-            .gap(px(6.0))
-            .child(bg_opacity_presets)
-            .child(slider_control(
-                &self.background_slider,
-                crate::tr!("settings.overlay.background_opacity").into_owned(),
-                format!("{bg_opacity_pct}%"),
-                200.0,
-            ))
-            .into_any_element();
-
-        let themes = [
-            OverlayTextTheme::Auto,
-            OverlayTextTheme::Light,
-            OverlayTextTheme::Dark,
-        ];
-        let theme_selected = themes.iter().position(|&theme| theme == text_theme);
-        let text_theme_labels = [
-            crate::tr!("settings.overlay.text_theme_auto").into_owned(),
-            crate::tr!("settings.overlay.text_theme_light").into_owned(),
-            crate::tr!("settings.overlay.text_theme_dark").into_owned(),
-        ];
-        let text_theme_group = button_group(
-            "text-theme",
-            &text_theme_labels,
-            theme_selected,
-            cx,
-            move |this, ix, cx| {
-                this.ui_state.set_text_theme(themes[ix]);
-                cx.notify();
-            },
-        )
-        .into_any_element();
+        let opacity_control = slider_control(
+            &self.opacity_slider,
+            crate::tr!("settings.overlay.opacity").into_owned(),
+            format!("{opacity_pct}%"),
+            210.0,
+        );
+        let bg_opacity_control = slider_control(
+            &self.background_slider,
+            crate::tr!("settings.overlay.background_opacity").into_owned(),
+            format!("{bg_opacity_pct}%"),
+            210.0,
+        );
 
         let modifiers = [
             DragModifier::Alt,
@@ -180,10 +115,6 @@ impl SettingsView {
                         }),
                     )
                     .into_any_element(),
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.text_theme"),
-                    text_theme_group,
                 ),
             ],
         );

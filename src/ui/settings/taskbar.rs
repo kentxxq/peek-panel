@@ -347,7 +347,7 @@ fn preview_token_style(
                 let secondary = display.secondary_used;
                 let primary_color = preview_severity(primary, false);
                 let secondary_color = secondary.map(|value| preview_severity(value, false));
-                let visual = div()
+                div()
                     .relative()
                     .w(px(RING_BOX))
                     .h(px(RING_BOX))
@@ -427,8 +427,7 @@ fn preview_token_style(
                             .left(px(8.0))
                             .child(preview_token_icon(icon_kind, 16.0)),
                     )
-                    .into_any_element();
-                visual
+                    .into_any_element()
             } else {
                 div()
                     .flex()

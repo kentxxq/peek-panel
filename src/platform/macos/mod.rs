@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{AsyncApp, Window};
 use objc2::rc::Retained;
 use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSColor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSScreen, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength, NSView, NSWindow, NSWindowCollectionBehavior,
 };
@@ -48,6 +49,23 @@ fn nswindow_ptr_from_window(window: &Window) -> Option<isize> {
         }
         _ => None,
     }
+}
+
+/// 同步 macOS 设置窗口原生外观（浅色 Aqua / 深色 DarkAqua）
+pub fn sync_settings_window_theme(window: &Window, light: bool) {
+    let Some(raw) = nswindow_ptr_from_window(window) else {
+        return;
+    };
+    let win = unsafe { &*(raw as *const NSWindow) };
+    let name = unsafe {
+        if light {
+            NSAppearanceNameAqua
+        } else {
+            NSAppearanceNameDarkAqua
+        }
+    };
+    let appearance = NSAppearance::appearanceNamed(name);
+    win.setAppearance(appearance.as_deref());
 }
 
 /// 绑定 macOS 主展板窗口（全空间置顶、透明背景、默认穿透不抢焦点）

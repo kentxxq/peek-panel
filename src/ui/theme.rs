@@ -45,6 +45,8 @@ pub struct TextPalette {
     pub color_warn: u32,
     pub color_crit: u32,
     pub color_info: u32,
+    /// 是否已去彩为中性灰阶（纯文字模式）
+    pub monochrome: bool,
 }
 
 impl TextPalette {
@@ -57,6 +59,7 @@ impl TextPalette {
         color_warn: COLOR_WARN,
         color_crit: COLOR_CRIT,
         color_info: COLOR_INFO,
+        monochrome: false,
     };
 
     /// 深色文字色板（高对比度色阶，适配浅色桌面透明底）
@@ -68,9 +71,22 @@ impl TextPalette {
         color_warn: 0xB45309,
         color_crit: 0xDC2626,
         color_info: 0x2563EB,
+        monochrome: false,
     };
 
-    /// 按已用百分比返回当前色板下的状态色（绿 / 黄 / 红）
+    /// 去彩单色色板：保留当前明暗主题的黑白灰三阶对比度，状态色全部映射为中性色
+    pub fn monochrome(&self) -> Self {
+        Self {
+            color_ok: self.text_primary,
+            color_warn: self.text_primary,
+            color_crit: self.text_primary,
+            color_info: self.text_secondary,
+            monochrome: true,
+            ..*self
+        }
+    }
+
+    /// 按已用百分比返回当前色板下的状态色（绿 / 黄 / 红；单色色板统一为主文字色）
     pub fn usage_color(&self, used_percent: f32) -> Rgba {
         if used_percent >= 85.0 {
             rgb(self.color_crit)
@@ -114,6 +130,14 @@ impl ThemePalette {
 
     pub fn for_light_surface(light: bool) -> &'static Self {
         if light { &Self::LIGHT } else { &Self::DARK }
+    }
+
+    /// 去彩单色调色板（纯文字模式使用，保留当前明暗主题的灰阶对比度）
+    pub fn monochrome(&self) -> Self {
+        Self {
+            text: self.text.monochrome(),
+            ..*self
+        }
     }
 
     /// 涨跌色按浅/深背景映射为高对比度色阶
@@ -172,19 +196,26 @@ pub fn settings_icon_button(
     button.into_any_element()
 }
 
-/// 紧凑 DEV 徽标（跟随文字色板在深浅背景间切换前景色）
+/// 紧凑 DEV 徽标（跟随文字色板在深浅背景间切换前景色；单色模式改用中性灰阶）
 pub fn dev_badge(palette: &TextPalette) -> AnyElement {
     let dark_text = palette.text_primary == TextPalette::DARK.text_primary;
-    let text_color = if dark_text {
-        rgb(0xB45309)
+    let (bg, text_color) = if palette.monochrome {
+        let bg = if dark_text {
+            rgba(0x0F17_2A14)
+        } else {
+            rgba(0x94A3_B824)
+        };
+        (bg, rgb(palette.text_secondary))
+    } else if dark_text {
+        (rgba(0xF59E0B33), rgb(0xB45309))
     } else {
-        rgb(0xFBBF24)
+        (rgba(0xF59E0B33), rgb(0xFBBF24))
     };
     div()
         .px(px(4.5))
         .py(px(1.5))
         .rounded(px(4.0))
-        .bg(rgba(0xF59E0B33))
+        .bg(bg)
         .text_size(px(9.5))
         .font_weight(FontWeight::BOLD)
         .line_height(px(10.0))
@@ -298,10 +329,15 @@ fn shows_stale_warning(snap: &QuotaSnapshot) -> bool {
 }
 
 fn stale_warning_icon(palette: &TextPalette) -> AnyElement {
+    let color = if palette.monochrome {
+        palette.text_secondary
+    } else {
+        palette.color_warn
+    };
     svg()
         .data(WARNING_TRIANGLE_SVG)
         .size(px(11.0))
-        .text_color(rgb(palette.color_warn))
+        .text_color(rgb(color))
         .into_any_element()
 }
 
@@ -309,19 +345,29 @@ fn provider_status_badge(snap: &QuotaSnapshot, palette: &TextPalette) -> Option<
     if shows_stale_warning(snap) {
         return None;
     }
+    let warn = rgb(if palette.monochrome {
+        palette.text_secondary
+    } else {
+        palette.color_warn
+    });
+    let crit = rgb(if palette.monochrome {
+        palette.text_secondary
+    } else {
+        palette.color_crit
+    });
     match &snap.status {
         ProviderStatus::Ok => None,
         ProviderStatus::AuthMissing => Some((
             crate::tr!("status.auth_missing").into_owned(),
-            rgb(palette.color_warn),
+            warn,
         )),
         ProviderStatus::RateLimited => Some((
             crate::tr!("status.rate_limited").into_owned(),
-            rgb(palette.color_crit),
+            crit,
         )),
         ProviderStatus::Error(msg) => {
             let short: String = msg.chars().take(24).collect();
-            Some((short, rgb(palette.color_crit)))
+            Some((short, crit))
         }
     }
 }
@@ -705,4 +751,35 @@ fn window_text_row(win: &QuotaWindow, palette: &TextPalette) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_palette_monochrome_removes_color_while_keeping_gray_scale() {
+        for base in [&ThemePalette::DARK, &ThemePalette::LIGHT] {
+            let mono = base.monochrome();
+            assert!(mono.text.monochrome);
+            assert_eq!(mono.text.text_primary, base.text.text_primary);
+            assert_eq!(mono.text.text_secondary, base.text.text_secondary);
+            assert_eq!(mono.text.text_muted, base.text.text_muted);
+            let neutrals = [
+                mono.text.text_primary,
+                mono.text.text_secondary,
+                mono.text.text_muted,
+            ];
+            for color in [
+                mono.text.color_ok,
+                mono.text.color_warn,
+                mono.text.color_crit,
+                mono.text.color_info,
+            ] {
+                assert!(neutrals.contains(&color));
+            }
+            assert_eq!(mono.panel_bg, base.panel_bg);
+            assert_eq!(mono.card_bg, base.card_bg);
+        }
+    }
 }

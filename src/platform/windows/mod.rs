@@ -30,11 +30,18 @@ pub fn attach_tray_card_window(window: &Window) -> Option<isize> {
     Some(hwnd.0 as isize)
 }
 
-/// 绑定设置主窗口（启用深色标题栏与系统圆角）
-pub fn attach_settings_window(window: &Window) -> Option<isize> {
+/// 绑定设置主窗口（按应用主题启用标题栏并应用系统圆角）
+pub fn attach_settings_window(window: &Window, light: bool) -> Option<isize> {
     let hwnd = desk::hwnd_from_window(window)?;
-    desk::install_settings_window(hwnd);
+    desk::install_settings_window(hwnd, light);
     Some(hwnd.0 as isize)
+}
+
+/// 同步设置主窗口原生标题栏明暗模式与底色
+pub fn sync_settings_window_theme(window: &Window, light: bool, caption_rgb: Option<u32>) {
+    if let Some(hwnd) = desk::hwnd_from_window(window) {
+        desk::apply_settings_window_theme(hwnd, light, caption_rgb);
+    }
 }
 
 /// 将已打开的设置主窗口恢复并置顶聚焦

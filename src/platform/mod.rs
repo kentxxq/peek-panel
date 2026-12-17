@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 use crate::core::config::{
-    AnimationStyle, AppConfig, AppLanguage, AppTheme, DragModifier, OverlayTextTheme,
-    TaskbarBoundsMode, TaskbarConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
+    AnimationStyle, AppConfig, AppLanguage, AppTheme, DragModifier, TaskbarBoundsMode,
+    TaskbarConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
 use crate::core::model::{
     BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
@@ -226,8 +226,6 @@ pub struct UiRuntimeState {
     show_header: AtomicBool,
     /// 是否开启纯文字模式
     text_only: AtomicBool,
-    /// 文字配色方案（0=Auto, 1=Light, 2=Dark）
-    text_theme: AtomicU8,
     /// 运行时缓存的系统应用主题是否为浅色（不落盘）
     system_light_theme: AtomicBool,
     /// 界面语言偏好（0=Auto, 1=ZhCn, 2=En）
@@ -292,7 +290,6 @@ impl UiRuntimeState {
         let bg_opacity = (config.overlay.background_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         let show_header = config.overlay.show_header;
         let text_only = config.overlay.text_only;
-        let text_theme_raw = text_theme_to_u8(config.overlay.text_theme);
         let app_language_raw = app_language_to_u8(config.language);
         let app_theme_raw = app_theme_to_u8(config.theme);
         let system_light = is_system_light_theme();
@@ -316,7 +313,6 @@ impl UiRuntimeState {
             background_opacity_u8: AtomicU8::new(bg_opacity),
             show_header: AtomicBool::new(show_header),
             text_only: AtomicBool::new(text_only),
-            text_theme: AtomicU8::new(text_theme_raw),
             system_light_theme: AtomicBool::new(system_light),
             app_language: AtomicU8::new(app_language_raw),
             app_theme: AtomicU8::new(app_theme_raw),
@@ -694,21 +690,6 @@ impl UiRuntimeState {
         if self.text_only.swap(text_only, Ordering::AcqRel) != text_only {
             if let Ok(mut cfg) = self.config.lock() {
                 cfg.overlay.text_only = text_only;
-                let _ = cfg.save();
-            }
-            self.bump();
-        }
-    }
-
-    pub fn text_theme(&self) -> OverlayTextTheme {
-        text_theme_from_u8(self.text_theme.load(Ordering::Acquire))
-    }
-
-    pub fn set_text_theme(&self, theme: OverlayTextTheme) {
-        let raw = text_theme_to_u8(theme);
-        if self.text_theme.swap(raw, Ordering::AcqRel) != raw {
-            if let Ok(mut cfg) = self.config.lock() {
-                cfg.overlay.text_theme = theme;
                 let _ = cfg.save();
             }
             self.bump();
@@ -1197,22 +1178,6 @@ fn app_theme_from_u8(raw: u8) -> AppTheme {
     }
 }
 
-fn text_theme_to_u8(theme: OverlayTextTheme) -> u8 {
-    match theme {
-        OverlayTextTheme::Auto => 0,
-        OverlayTextTheme::Light => 1,
-        OverlayTextTheme::Dark => 2,
-    }
-}
-
-fn text_theme_from_u8(raw: u8) -> OverlayTextTheme {
-    match raw {
-        1 => OverlayTextTheme::Light,
-        2 => OverlayTextTheme::Dark,
-        _ => OverlayTextTheme::Auto,
-    }
-}
-
 fn taskbar_bounds_mode_to_u8(mode: TaskbarBoundsMode) -> u8 {
     match mode {
         TaskbarBoundsMode::Lightweight => 0,
@@ -1224,6 +1189,23 @@ fn taskbar_bounds_mode_from_u8(raw: u8) -> TaskbarBoundsMode {
     match raw {
         1 => TaskbarBoundsMode::Uia,
         _ => TaskbarBoundsMode::Lightweight,
+    }
+}
+
+/// 同步设置主窗口原生标题栏明暗与底色（Windows DWM / macOS NSAppearance）
+pub fn sync_settings_window_theme(window: &gpui::Window, light: bool, caption_rgb: Option<u32>) {
+    #[cfg(target_os = "windows")]
+    {
+        windows::sync_settings_window_theme(window, light, caption_rgb);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = caption_rgb;
+        macos::sync_settings_window_theme(window, light);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (window, light, caption_rgb);
     }
 }
 

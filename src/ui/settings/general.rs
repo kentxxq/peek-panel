@@ -48,7 +48,6 @@ impl SettingsView {
             move |this, ix, cx| {
                 let theme = themes[ix];
                 this.ui_state.set_app_theme(theme);
-                theme::apply_gpui_theme(this.ui_state.is_app_light_theme(), None, cx);
                 cx.notify();
             },
         )
