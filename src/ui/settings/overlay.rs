@@ -1,13 +1,12 @@
 use super::*;
 
 impl SettingsView {
-    pub(super) fn render_overlay(
+    pub(super) fn overlay_page(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> SettingPage {
         let cfg = self.ui_state.config_snapshot();
-        let foreground = cx.theme().foreground;
         let opacity_pct = (self.ui_state.opacity_ratio() * 100.0).round() as i32;
         let bg_opacity_pct = (self.ui_state.background_opacity_ratio() * 100.0).round() as i32;
         let show_header = self.ui_state.show_header();
@@ -43,121 +42,128 @@ impl SettingsView {
             cx,
         );
 
-        let opacity_control = slider_control(
-            &self.opacity_slider,
-            crate::tr!("settings.overlay.opacity").into_owned(),
-            format!("{opacity_pct}%"),
-            210.0,
+        let opacity_label = crate::tr!("settings.overlay.opacity").into_owned();
+        let opacity_item = SettingItem::new(
+            opacity_label.clone(),
+            SettingField::render({
+                let slider = self.opacity_slider.clone();
+                let value_text = format!("{opacity_pct}%");
+                move |_, _, _| slider_control(&slider, opacity_label.clone(), value_text.clone(), 210.0)
+            }),
         );
-        let bg_opacity_control = slider_control(
-            &self.background_slider,
-            crate::tr!("settings.overlay.background_opacity").into_owned(),
-            format!("{bg_opacity_pct}%"),
-            210.0,
+        let bg_opacity_label = crate::tr!("settings.overlay.background_opacity").into_owned();
+        let bg_opacity_item = SettingItem::new(
+            bg_opacity_label.clone(),
+            SettingField::render({
+                let slider = self.background_slider.clone();
+                let value_text = format!("{bg_opacity_pct}%");
+                move |_, _, _| {
+                    slider_control(&slider, bg_opacity_label.clone(), value_text.clone(), 210.0)
+                }
+            }),
         );
 
-        let modifiers = [
-            DragModifier::Alt,
-            DragModifier::Ctrl,
-            DragModifier::Shift,
-            DragModifier::CtrlAlt,
+        let show_header_ui = Arc::clone(&self.ui_state);
+        let show_header_weak = cx.weak_entity();
+        let show_header_item = SettingItem::new(
+            crate::tr!("settings.overlay.show_header").into_owned(),
+            SettingField::switch(
+                move |_| show_header,
+                move |checked, cx| {
+                    show_header_ui.set_show_header(checked);
+                    let _ = show_header_weak.update(cx, |_view, cx| cx.notify());
+                },
+            ),
+        );
+        let text_only_ui = Arc::clone(&self.ui_state);
+        let text_only_weak = cx.weak_entity();
+        let text_only_item = SettingItem::new(
+            crate::tr!("settings.overlay.text_only").into_owned(),
+            SettingField::switch(
+                move |_| text_only,
+                move |checked, cx| {
+                    text_only_ui.set_text_only(checked);
+                    let _ = text_only_weak.update(cx, |_view, cx| cx.notify());
+                },
+            ),
+        );
+
+        let appearance_group =
+            SettingGroup::new().items([opacity_item, bg_opacity_item, show_header_item, text_only_item]);
+
+        let click_through_ui = Arc::clone(&self.ui_state);
+        let click_through_weak = cx.weak_entity();
+        let click_through_item = SettingItem::new(
+            crate::tr!("settings.overlay.click_through").into_owned(),
+            SettingField::switch(
+                move |_| click_through,
+                move |checked, cx| {
+                    click_through_ui.set_click_through(checked);
+                    let _ = click_through_weak.update(cx, |_view, cx| cx.notify());
+                },
+            ),
+        );
+
+        let modifier_labels = vec![
+            "Alt".to_string(),
+            "Ctrl".to_string(),
+            "Shift".to_string(),
+            "Ctrl+Alt".to_string(),
         ];
-        let modifier_selected = modifiers.iter().position(|&item| item == modifier);
-        let modifier_group = button_group(
-            "drag-mod",
-            &["Alt", "Ctrl", "Shift", "Ctrl+Alt"],
-            modifier_selected,
-            cx,
-            move |this, ix, cx| {
-                this.ui_state.set_drag_modifier(modifiers[ix]);
-                cx.notify();
-            },
-        )
-        .into_any_element();
-
-        let appearance_group = form_group(
-            "group-overlay-appearance",
-            crate::tr!("settings.overlay.appearance"),
-            foreground,
-            vec![
-                field_right(
-                    crate::tr!("settings.overlay.opacity"),
-                    opacity_control,
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.background_opacity"),
-                    bg_opacity_control,
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.show_header"),
-                    switch_control(
-                        "toggle-show-header",
-                        show_header,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.ui_state.show_header();
-                            this.ui_state.set_show_header(next);
-                            cx.notify();
-                        }),
+        let modifier_selected = Some(match modifier {
+            DragModifier::Alt => 0,
+            DragModifier::Ctrl => 1,
+            DragModifier::Shift => 2,
+            DragModifier::CtrlAlt => 3,
+        });
+        let modifier_title = crate::tr!("settings.overlay.drag_modifier").into_owned();
+        let modifier_ui = Arc::clone(&self.ui_state);
+        let modifier_weak = cx.weak_entity();
+        let modifier_item = SettingItem::new(
+            modifier_title.clone(),
+            SettingField::render({
+                let group_label = modifier_title.clone();
+                let ui_state = Arc::clone(&modifier_ui);
+                let weak = modifier_weak.clone();
+                move |_, _, _| {
+                    let ui_state = Arc::clone(&ui_state);
+                    let weak = weak.clone();
+                    option_button_group(
+                        "drag-mod",
+                        group_label.clone(),
+                        &modifier_labels,
+                        modifier_selected,
+                        move |ix, cx| {
+                            let modifier = match ix {
+                                0 => DragModifier::Alt,
+                                1 => DragModifier::Ctrl,
+                                2 => DragModifier::Shift,
+                                _ => DragModifier::CtrlAlt,
+                            };
+                            ui_state.set_drag_modifier(modifier);
+                            let _ = weak.update(cx, |_view, cx| cx.notify());
+                        },
                     )
-                    .into_any_element(),
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.text_only"),
-                    switch_control(
-                        "toggle-text-only",
-                        text_only,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.ui_state.is_text_only();
-                            this.ui_state.set_text_only(next);
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                ),
-            ],
+                    .into_any_element()
+                }
+            }),
         );
 
-        let interaction_group = form_group(
-            "group-overlay-interaction",
-            crate::tr!("settings.overlay.interaction"),
-            foreground,
-            vec![
-                field_right(
-                    crate::tr!("settings.overlay.click_through"),
-                    switch_control(
-                        "toggle-click-through",
-                        click_through,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.ui_state.is_click_through();
-                            this.ui_state.set_click_through(next);
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.drag_modifier"),
-                    modifier_group,
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.dock_enabled"),
-                    switch_control(
-                        "toggle-dock-enabled",
-                        dock_enabled,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.ui_state.is_dock_enabled();
-                            this.ui_state.set_dock_enabled(next);
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                ),
-            ],
+        let dock_ui = Arc::clone(&self.ui_state);
+        let dock_weak = cx.weak_entity();
+        let dock_item = SettingItem::new(
+            crate::tr!("settings.overlay.dock_enabled").into_owned(),
+            SettingField::switch(
+                move |_| dock_enabled,
+                move |checked, cx| {
+                    dock_ui.set_dock_enabled(checked);
+                    let _ = dock_weak.update(cx, |_view, cx| cx.notify());
+                },
+            ),
         );
+
+        let interaction_group =
+            SettingGroup::new().items([click_through_item, modifier_item, dock_item]);
 
         let is_standard = trigger_ms == 90
             && leave_ms == 260
@@ -181,105 +187,140 @@ impl SettingsView {
         } else {
             None
         };
-        let speed_labels = [
+        let speed_labels = vec![
             crate::tr!("settings.overlay.speed_standard").into_owned(),
             crate::tr!("settings.overlay.speed_fast").into_owned(),
             crate::tr!("settings.overlay.speed_turbo").into_owned(),
         ];
-        let speed_group = button_group(
-            "speed-preset",
-            &speed_labels,
-            speed_selected,
-            cx,
-            move |this, ix, cx| {
-                let (trigger, leave, tray) = match ix {
-                    0 => (90, 260, 120),
-                    1 => (40, 150, 50),
-                    _ => (0, 0, 0),
-                };
-                this.ui_state.apply_speed_preset(trigger, leave, tray);
-                cx.notify();
-            },
+        let speed_title = crate::tr!("settings.overlay.speed_preset").into_owned();
+        let speed_ui = Arc::clone(&self.ui_state);
+        let speed_weak = cx.weak_entity();
+        let speed_item = SettingItem::new(
+            speed_title.clone(),
+            SettingField::render({
+                let group_label = speed_title.clone();
+                let ui_state = Arc::clone(&speed_ui);
+                let weak = speed_weak.clone();
+                move |_, _, _| {
+                    let ui_state = Arc::clone(&ui_state);
+                    let weak = weak.clone();
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(option_button_group(
+                            "speed-preset",
+                            group_label.clone(),
+                            &speed_labels,
+                            speed_selected,
+                            move |ix, cx| {
+                                let (trigger, leave, tray) = match ix {
+                                    0 => (90, 260, 120),
+                                    1 => (40, 150, 50),
+                                    _ => (0, 0, 0),
+                                };
+                                ui_state.apply_speed_preset(trigger, leave, tray);
+                                let _ = weak.update(cx, |_view, cx| cx.notify());
+                            },
+                        ))
+                        .when(is_custom, |el| {
+                            el.child(
+                                Tag::secondary()
+                                    .xsmall()
+                                    .child(crate::tr!("common.custom").into_owned()),
+                            )
+                        })
+                        .into_any_element()
+                }
+            }),
         );
-        let mut speed_control = h_flex().items_center().gap(px(8.0)).child(speed_group);
-        if is_custom {
-            speed_control = speed_control
-                .child(Tag::secondary().xsmall().child(crate::tr!("common.custom").into_owned()));
-        }
 
-        let anim_styles = [
-            AnimationStyle::Smooth,
-            AnimationStyle::Snappy,
-            AnimationStyle::None,
-        ];
-        let anim_selected = anim_styles.iter().position(|&style| style == anim_style);
-        let anim_labels = [
+        let anim_labels = vec![
             crate::tr!("settings.overlay.anim_smooth").into_owned(),
             crate::tr!("settings.overlay.anim_snappy").into_owned(),
             crate::tr!("settings.overlay.anim_off").into_owned(),
         ];
-        let anim_group = button_group(
-            "anim-style",
-            &anim_labels,
-            anim_selected,
-            cx,
-            move |this, ix, cx| {
-                this.ui_state.set_animation_style(anim_styles[ix]);
-                cx.notify();
-            },
-        )
-        .into_any_element();
-
-        let trigger_slider = slider_control(
-            &self.delay_sliders[DelaySliderKind::Trigger.index()],
-            crate::tr!("settings.overlay.show_delay").into_owned(),
-            format!("{trigger_ms}ms"),
-            210.0,
-        );
-        let leave_slider = slider_control(
-            &self.delay_sliders[DelaySliderKind::Leave.index()],
-            crate::tr!("settings.overlay.hide_delay").into_owned(),
-            format!("{leave_ms}ms"),
-            210.0,
-        );
-        let tray_delay_slider = slider_control(
-            &self.delay_sliders[DelaySliderKind::TrayHover.index()],
-            crate::tr!("settings.overlay.tray_hover_delay").into_owned(),
-            format!("{tray_hover_ms}ms"),
-            210.0,
-        );
-
-        let delay_group = form_group(
-            "group-overlay-delay",
-            crate::tr!("settings.overlay.animation_delay"),
-            foreground,
-            vec![
-                field_right(
-                    crate::tr!("settings.overlay.speed_preset"),
-                    speed_control.into_any_element(),
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.animation_effect"),
-                    anim_group,
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.show_delay"),
-                    trigger_slider,
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.hide_delay"),
-                    leave_slider,
-                ),
-                field_right(
-                    crate::tr!("settings.overlay.tray_hover_delay"),
-                    tray_delay_slider,
-                ),
-            ],
+        let anim_selected = Some(match anim_style {
+            AnimationStyle::Smooth => 0,
+            AnimationStyle::Snappy => 1,
+            AnimationStyle::None => 2,
+        });
+        let anim_title = crate::tr!("settings.overlay.animation_effect").into_owned();
+        let anim_ui = Arc::clone(&self.ui_state);
+        let anim_weak = cx.weak_entity();
+        let anim_item = SettingItem::new(
+            anim_title.clone(),
+            SettingField::render({
+                let group_label = anim_title.clone();
+                let ui_state = Arc::clone(&anim_ui);
+                let weak = anim_weak.clone();
+                move |_, _, _| {
+                    let ui_state = Arc::clone(&ui_state);
+                    let weak = weak.clone();
+                    option_button_group(
+                        "anim-style",
+                        group_label.clone(),
+                        &anim_labels,
+                        anim_selected,
+                        move |ix, cx| {
+                            let style = match ix {
+                                0 => AnimationStyle::Smooth,
+                                1 => AnimationStyle::Snappy,
+                                _ => AnimationStyle::None,
+                            };
+                            ui_state.set_animation_style(style);
+                            let _ = weak.update(cx, |_view, cx| cx.notify());
+                        },
+                    )
+                    .into_any_element()
+                }
+            }),
         );
 
-        section_page(
-            crate::tr!("settings.overlay.page"),
-            vec![appearance_group, interaction_group, delay_group],
-        )
+        let trigger_label = crate::tr!("settings.overlay.show_delay").into_owned();
+        let trigger_item = SettingItem::new(
+            trigger_label.clone(),
+            SettingField::render({
+                let slider = self.delay_sliders[DelaySliderKind::Trigger.index()].clone();
+                let value_text = format!("{trigger_ms}ms");
+                move |_, _, _| {
+                    slider_control(&slider, trigger_label.clone(), value_text.clone(), 210.0)
+                }
+            }),
+        );
+        let leave_label = crate::tr!("settings.overlay.hide_delay").into_owned();
+        let leave_item = SettingItem::new(
+            leave_label.clone(),
+            SettingField::render({
+                let slider = self.delay_sliders[DelaySliderKind::Leave.index()].clone();
+                let value_text = format!("{leave_ms}ms");
+                move |_, _, _| {
+                    slider_control(&slider, leave_label.clone(), value_text.clone(), 210.0)
+                }
+            }),
+        );
+        let tray_label = crate::tr!("settings.overlay.tray_hover_delay").into_owned();
+        let tray_item = SettingItem::new(
+            tray_label.clone(),
+            SettingField::render({
+                let slider = self.delay_sliders[DelaySliderKind::TrayHover.index()].clone();
+                let value_text = format!("{tray_hover_ms}ms");
+                move |_, _, _| {
+                    slider_control(&slider, tray_label.clone(), value_text.clone(), 210.0)
+                }
+            }),
+        );
+
+        let delay_group = SettingGroup::new().items([
+            speed_item,
+            anim_item,
+            trigger_item,
+            leave_item,
+            tray_item,
+        ]);
+
+        SettingPage::new(crate::tr!("settings.nav.overlay").into_owned())
+            .icon(Icon::new(IconName::LayoutDashboard).with_size(px(16.0)))
+            .resettable(false)
+            .groups([appearance_group, interaction_group, delay_group])
     }
 }

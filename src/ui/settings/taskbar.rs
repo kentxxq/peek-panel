@@ -112,15 +112,8 @@ fn preview_text_metrics(text_size: TaskbarTextSize) -> PreviewTextMetrics {
     }
 }
 
-fn preview_severity(used_percent: f32, is_error: bool) -> u32 {
-    if is_error || used_percent >= 85.0 {
-        0xFB7185
-    } else if used_percent >= 60.0 {
-        0xFBBF24
-    } else {
-        0x34D399
-    }
-}
+/// 深色任务栏模拟槽底色（在浅色设置页中示意真实深色任务栏背景）
+pub(super) const PREVIEW_TASKBAR_BG: u32 = 0x101827;
 
 fn preview_shell(content: AnyElement) -> AnyElement {
     div()
@@ -164,7 +157,7 @@ fn preview_token_icon(kind: PreviewIconKind, size: f32) -> AnyElement {
     }
 }
 
-fn preview_bar(width: f32, height: f32, percent: f32, color: u32) -> AnyElement {
+fn preview_bar(width: f32, height: f32, percent: f32, color: gpui::Rgba) -> AnyElement {
     let ratio = (percent / 100.0).clamp(0.0, 1.0);
     div()
         .w(px(width))
@@ -177,7 +170,7 @@ fn preview_bar(width: f32, height: f32, percent: f32, color: u32) -> AnyElement 
                 .h_full()
                 .w(relative(ratio))
                 .rounded(px(height * 0.5))
-                .bg(rgb(color)),
+                .bg(color),
         )
         .into_any_element()
 }
@@ -237,12 +230,12 @@ fn preview_token_style(
     text_size: TaskbarTextSize,
 ) -> AnyElement {
     let pm = preview_text_metrics(text_size);
-    let primary_rgb = if display.is_error {
-        preview_severity(0.0, true)
+    let primary_color = if display.is_error {
+        rgb(theme::TextPalette::LIGHT.color_crit)
     } else if let Some(used) = display.primary_used {
-        preview_severity(used, false)
+        theme::TextPalette::LIGHT.usage_color(used)
     } else {
-        theme::TEXT_PRIMARY
+        rgb(theme::TEXT_PRIMARY)
     };
     let icon = preview_token_icon(icon_kind, pm.icon);
     let inner = match style {
@@ -256,7 +249,7 @@ fn preview_token_style(
                     .text_size(px(pm.ordinary))
                     .line_height(px(pm.line))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(primary_rgb))
+                    .text_color(primary_color)
                     .child(display.single_text.clone()),
             )
             .into_any_element(),
@@ -265,20 +258,20 @@ fn preview_token_style(
                 .text_size(px(pm.ordinary))
                 .line_height(px(pm.tight_line))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(primary_rgb))
+                .text_color(primary_color)
                 .child(display.line1_text.clone());
             let mut col = div().flex().flex_col().items_start().child(first);
             if let Some(line2) = display.line2_text.clone() {
-                let line2_rgb = display
+                let line2_color = display
                     .secondary_used
-                    .map(|used| preview_severity(used, false))
-                    .unwrap_or(theme::TEXT_PRIMARY);
+                    .map(|used| theme::TextPalette::LIGHT.usage_color(used))
+                    .unwrap_or_else(|| rgb(theme::TEXT_PRIMARY));
                 col = col.child(
                     div()
                         .text_size(px(pm.ordinary))
                         .line_height(px(pm.tight_line))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(line2_rgb))
+                        .text_color(line2_color)
                         .child(line2),
                 );
             }
@@ -300,7 +293,7 @@ fn preview_token_style(
                     .text_size(px(pm.big))
                     .line_height(px(pm.big_line))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(primary_rgb))
+                    .text_color(primary_color)
                     .child(display.single_text.clone()),
             )
             .into_any_element(),
@@ -309,7 +302,7 @@ fn preview_token_style(
                 let rows = token_progress_rows(display);
                 let mut col = div().flex().flex_col().justify_center().gap(px(2.0));
                 for row in rows {
-                    let bar_color = preview_severity(row.used_percent, false);
+                    let bar_color = theme::TextPalette::LIGHT.usage_color(row.used_percent);
                     let mut row_el = div().flex().items_center().gap(px(2.5));
                     if !row.period.is_empty() {
                         row_el = row_el.child(
@@ -330,7 +323,7 @@ fn preview_token_style(
                     .text_size(px(pm.ordinary))
                     .line_height(px(pm.line))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(primary_rgb))
+                    .text_color(primary_color)
                     .child(display.single_text.clone())
                     .into_any_element()
             };
@@ -345,8 +338,9 @@ fn preview_token_style(
         TaskbarTokenStyle::Rings => {
             if let Some(primary) = display.primary_used {
                 let secondary = display.secondary_used;
-                let primary_color = preview_severity(primary, false);
-                let secondary_color = secondary.map(|value| preview_severity(value, false));
+                let primary_color = theme::TextPalette::LIGHT.usage_color(primary);
+                let secondary_color = secondary
+                    .map(|value| theme::TextPalette::LIGHT.usage_color(value));
                 div()
                     .relative()
                     .w(px(RING_BOX))
@@ -373,7 +367,7 @@ fn preview_token_style(
                                         RING_STROKE,
                                         RING_TOP_START,
                                         RING_TOP_SPAN * (primary / 100.0).clamp(0.0, 1.0),
-                                        rgb(primary_color),
+                                        primary_color,
                                     );
                                     paint_preview_arc(
                                         window,
@@ -392,7 +386,7 @@ fn preview_token_style(
                                         RING_BOTTOM_START,
                                         -RING_BOTTOM_SPAN
                                             * (secondary / 100.0).clamp(0.0, 1.0),
-                                        rgb(secondary_color.unwrap_or(primary_color)),
+                                        secondary_color.unwrap_or(primary_color),
                                     );
                                 } else {
                                     let full = std::f32::consts::TAU;
@@ -412,7 +406,7 @@ fn preview_token_style(
                                         RING_STROKE,
                                         -std::f32::consts::FRAC_PI_2,
                                         full * (primary / 100.0).clamp(0.0, 1.0),
-                                        rgb(primary_color),
+                                        primary_color,
                                     );
                                 }
                             },
@@ -439,7 +433,7 @@ fn preview_token_style(
                             .text_size(px(pm.ordinary))
                             .line_height(px(pm.line))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(primary_rgb))
+                            .text_color(primary_color)
                             .child(display.single_text.clone()),
                     )
                     .into_any_element()
@@ -655,48 +649,6 @@ fn preview_stock_style(
     preview_shell(inner)
 }
 
-fn render_style_card(
-    id: impl Into<ElementId>,
-    title: String,
-    selected: bool,
-    preview: AnyElement,
-    title_color: gpui::Hsla,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    Button::new(id)
-        .ghost()
-        .selected(selected)
-        .w(px(180.0))
-        .h(px(86.0))
-        .p(px(8.0))
-        .rounded(px(8.0))
-        .child(
-            v_flex()
-                .w_full()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .h(px(48.0))
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.0))
-                        .bg(rgb(0x101827))
-                        .overflow_hidden()
-                        .child(preview),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(title_color)
-                        .child(title),
-                ),
-        )
-        .on_click(on_click)
-        .into_any_element()
-}
 
 impl SettingsView {
     fn preview_snapshot(&self) -> Option<QuotaSnapshot> {
@@ -805,13 +757,12 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn render_taskbar(
+    pub(super) fn taskbar_page(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> SettingPage {
         let cfg = self.ui_state.config_snapshot();
-        let foreground = cx.theme().foreground;
         let taskbar_on = self.ui_state.is_taskbar_enabled();
         let avoid_overlap = self.ui_state.is_taskbar_avoid_overlap();
         let max_items = cfg.taskbar.max_items.clamp(1, 5);
@@ -820,212 +771,280 @@ impl SettingsView {
         let token_style = cfg.taskbar.token_style;
         let stock_style = cfg.taskbar.stock_style;
         let text_size = cfg.taskbar.text_size;
+        let weak = cx.weak_entity();
+        let ui_state = Arc::clone(&self.ui_state);
 
         sync_slider(&self.taskbar_offset_slider, offset_x as f32, window, cx);
 
-        let size_selected = if text_size == TaskbarTextSize::Large {
-            0
-        } else {
-            1
-        };
-        let size_labels = [
+        let taskbar_ui = Arc::clone(&ui_state);
+        let taskbar_weak = weak.clone();
+        let enabled_item = SettingItem::new(
+            crate::tr!("settings.taskbar.enabled").into_owned(),
+            SettingField::switch(
+                move |_| taskbar_on,
+                move |checked, cx| {
+                    taskbar_ui.set_taskbar_enabled(checked);
+                    let _ = taskbar_weak.update(cx, |_view, cx| cx.notify());
+                },
+            ),
+        );
+
+        let max_labels: Vec<String> = (1..=5).map(|n| n.to_string()).collect();
+        let max_title = crate::tr!("settings.taskbar.max_items").into_owned();
+        let max_ui = Arc::clone(&ui_state);
+        let max_weak = weak.clone();
+        let max_item = SettingItem::new(
+            max_title.clone(),
+            SettingField::render({
+                let group_label = max_title.clone();
+                let ui_state = Arc::clone(&max_ui);
+                let weak = max_weak.clone();
+                move |_, _, _| {
+                    let ui_state = Arc::clone(&ui_state);
+                    let weak = weak.clone();
+                    option_button_group(
+                        "taskbar-max",
+                        group_label.clone(),
+                        &max_labels,
+                        Some(max_items.saturating_sub(1)),
+                        move |ix, cx| {
+                            ui_state.set_taskbar_max_items(ix + 1);
+                            let _ = weak.update(cx, |_view, cx| cx.notify());
+                        },
+                    )
+                    .into_any_element()
+                }
+            }),
+        );
+
+        let size_labels = vec![
             crate::tr!("settings.taskbar.text_large").into_owned(),
             crate::tr!("settings.taskbar.text_small").into_owned(),
         ];
-        let size_group = button_group(
-            "tb-text-size",
-            &size_labels,
-            Some(size_selected),
-            cx,
-            move |this, ix, cx| {
-                let size = if ix == 0 {
-                    TaskbarTextSize::Large
-                } else {
-                    TaskbarTextSize::Small
-                };
-                this.ui_state.set_taskbar_text_size(size);
-                cx.notify();
-            },
-        )
-        .into_any_element();
-
-        let max_group = button_group(
-            "taskbar-max",
-            &["1", "2", "3", "4", "5"],
-            Some(max_items - 1),
-            cx,
-            move |this, ix, cx| {
-                this.ui_state.set_taskbar_max_items(ix + 1);
-                cx.notify();
-            },
-        )
-        .into_any_element();
-
-        let basic_group = form_group(
-            "group-taskbar-basic",
-            crate::tr!("settings.taskbar.basic"),
-            foreground,
-            vec![
-                field_right(
-                    crate::tr!("settings.taskbar.enabled"),
-                    switch_control(
-                        "toggle-taskbar",
-                        taskbar_on,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.ui_state.is_taskbar_enabled();
-                            this.ui_state.set_taskbar_enabled(next);
-                            cx.notify();
-                        }),
+        let size_selected = Some(match text_size {
+            TaskbarTextSize::Large => 0,
+            TaskbarTextSize::Small => 1,
+        });
+        let size_title = crate::tr!("settings.taskbar.text_size").into_owned();
+        let size_ui = Arc::clone(&ui_state);
+        let size_weak = weak.clone();
+        let size_item = SettingItem::new(
+            size_title.clone(),
+            SettingField::render({
+                let group_label = size_title.clone();
+                let ui_state = Arc::clone(&size_ui);
+                let weak = size_weak.clone();
+                move |_, _, _| {
+                    let ui_state = Arc::clone(&ui_state);
+                    let weak = weak.clone();
+                    option_button_group(
+                        "tb-text-size",
+                        group_label.clone(),
+                        &size_labels,
+                        size_selected,
+                        move |ix, cx| {
+                            let size = if ix == 0 {
+                                TaskbarTextSize::Large
+                            } else {
+                                TaskbarTextSize::Small
+                            };
+                            ui_state.set_taskbar_text_size(size);
+                            let _ = weak.update(cx, |_view, cx| cx.notify());
+                        },
                     )
-                    .into_any_element(),
-                ),
-                field_right(crate::tr!("settings.taskbar.max_items"), max_group),
-                field_right(crate::tr!("settings.taskbar.text_size"), size_group),
-            ],
+                    .into_any_element()
+                }
+            }),
         );
 
-        let modes = [TaskbarBoundsMode::Lightweight, TaskbarBoundsMode::Uia];
-        let mode_selected = modes
-            .iter()
-            .position(|&mode| mode == bounds_mode);
-        let mode_labels = [
+        let basic_group = SettingGroup::new().items([enabled_item, max_item, size_item]);
+
+        let token_preview = self.token_preview_data();
+        let token_icon = self.token_preview_icon();
+        let stock_preview = self.stock_preview_data();
+        let token_title = crate::tr!("settings.taskbar.token_style").into_owned();
+        let stock_title = crate::tr!("settings.taskbar.stock_style").into_owned();
+        let token_weak = weak.clone();
+        let token_ui = Arc::clone(&ui_state);
+        let token_prefix = token_title.clone();
+        let token_heading = token_title.clone();
+        let token_item = SettingItem::render(move |_, _, cx| {
+            let mut cards = h_flex().w_full().flex_wrap().gap(px(8.0));
+            for (idx, style) in TOKEN_STYLES.into_iter().enumerate() {
+                let card_weak = token_weak.clone();
+                let card_ui = Arc::clone(&token_ui);
+                let label = token_style_label(style);
+                let accessibility_label = format!("{token_prefix}: {label}");
+                let preview = preview_token_style(style, &token_preview, token_icon, text_size);
+                cards = cards.child(selectable_card(
+                    ElementId::named_usize("tb-token-style", idx),
+                    label,
+                    accessibility_label,
+                    token_style == style,
+                    preview,
+                    cx,
+                    move |_, _, cx| {
+                        card_ui.set_taskbar_token_style(style);
+                        let _ = card_weak.update(cx, |_view, cx| cx.notify());
+                    },
+                ));
+            }
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(token_heading.clone()),
+                )
+                .child(cards)
+                .into_any_element()
+        })
+        .keywords([token_title.clone()]);
+        let stock_weak = weak.clone();
+        let stock_ui = Arc::clone(&ui_state);
+        let stock_prefix = stock_title.clone();
+        let stock_heading = stock_title.clone();
+        let stock_item = SettingItem::render(move |_, _, cx| {
+            let mut cards = h_flex().w_full().flex_wrap().gap(px(8.0));
+            for (idx, style) in STOCK_STYLES.into_iter().enumerate() {
+                let card_weak = stock_weak.clone();
+                let card_ui = Arc::clone(&stock_ui);
+                let label = stock_style_label(style);
+                let accessibility_label = format!("{stock_prefix}: {label}");
+                let preview = preview_stock_style(style, &stock_preview, text_size);
+                cards = cards.child(selectable_card(
+                    ElementId::named_usize("tb-stock-style", idx),
+                    label,
+                    accessibility_label,
+                    stock_style == style,
+                    preview,
+                    cx,
+                    move |_, _, cx| {
+                        card_ui.set_taskbar_stock_style(style);
+                        let _ = card_weak.update(cx, |_view, cx| cx.notify());
+                    },
+                ));
+            }
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(stock_heading.clone()),
+                )
+                .child(cards)
+                .into_any_element()
+        })
+        .keywords([stock_title.clone()]);
+
+        let token_group = SettingGroup::new().item(token_item);
+        let stock_group = SettingGroup::new().item(stock_item);
+
+        let mode_labels = vec![
             crate::tr!("settings.taskbar.bounds_lightweight").into_owned(),
             crate::tr!("settings.taskbar.bounds_uia").into_owned(),
         ];
-        let mode_group = button_group(
-            "tb-bounds-mode",
-            &mode_labels,
-            mode_selected,
-            cx,
-            move |this, ix, cx| {
-                this.ui_state.set_taskbar_bounds_mode(modes[ix]);
-                cx.notify();
-            },
-        )
-        .into_any_element();
+        let mode_selected = Some(match bounds_mode {
+            TaskbarBoundsMode::Lightweight => 0,
+            TaskbarBoundsMode::Uia => 1,
+        });
+        let avoid_ui = Arc::clone(&ui_state);
+        let avoid_weak = weak.clone();
+        let avoid_item = SettingItem::new(
+            crate::tr!("settings.taskbar.avoid_overlap").into_owned(),
+            SettingField::switch(
+                move |_| avoid_overlap,
+                move |checked, cx| {
+                    avoid_ui.set_taskbar_avoid_overlap(checked);
+                    let _ = avoid_weak.update(cx, |_view, cx| cx.notify());
+                },
+            ),
+        );
+        let mode_title = crate::tr!("settings.taskbar.bounds_mode").into_owned();
+        let mode_ui = Arc::clone(&ui_state);
+        let mode_weak = weak.clone();
+        let mode_item = SettingItem::new(
+            mode_title.clone(),
+            SettingField::render({
+                let group_label = mode_title.clone();
+                let ui_state = Arc::clone(&mode_ui);
+                let weak = mode_weak.clone();
+                move |_, _, _| {
+                    let ui_state = Arc::clone(&ui_state);
+                    let weak = weak.clone();
+                    option_button_group(
+                        "tb-bounds-mode",
+                        group_label.clone(),
+                        &mode_labels,
+                        mode_selected,
+                        move |ix, cx| {
+                            let mode = if ix == 1 {
+                                TaskbarBoundsMode::Uia
+                            } else {
+                                TaskbarBoundsMode::Lightweight
+                            };
+                            ui_state.set_taskbar_bounds_mode(mode);
+                            let _ = weak.update(cx, |_view, cx| cx.notify());
+                        },
+                    )
+                    .into_any_element()
+                }
+            }),
+        );
 
         let offset_label = if offset_x > 0 {
             format!("+{offset_x}px")
         } else {
             format!("{offset_x}px")
         };
-        let offset_control = h_flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(slider_control(
-                &self.taskbar_offset_slider,
-                crate::tr!("settings.taskbar.offset_x").into_owned(),
-                offset_label,
-                180.0,
-            ))
-            .when(offset_x != 0, |el| {
-                el.child(
-                    Button::new("tb-offset-reset")
-                        .small()
-                        .outline()
-                        .label(crate::tr!("common.reset").into_owned())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ui_state.set_taskbar_offset_x(0);
-                            cx.notify();
-                        })),
-                )
-            })
-            .into_any_element();
-
-        let position_group = form_group(
-            "group-taskbar-position",
-            crate::tr!("settings.taskbar.position"),
-            foreground,
-            vec![
-                field_right(
-                    crate::tr!("settings.taskbar.avoid_overlap"),
-                    switch_control(
-                        "toggle-taskbar-avoid",
-                        avoid_overlap,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.ui_state.is_taskbar_avoid_overlap();
-                            this.ui_state.set_taskbar_avoid_overlap(next);
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                ),
-                field_right(crate::tr!("settings.taskbar.bounds_mode"), mode_group),
-                field_right(crate::tr!("settings.taskbar.offset_x"), offset_control),
-            ],
+        let offset_title = crate::tr!("settings.taskbar.offset_x").into_owned();
+        let offset_item = SettingItem::new(
+            offset_title.clone(),
+            SettingField::render({
+                let slider = self.taskbar_offset_slider.clone();
+                let offset_ui = Arc::clone(&ui_state);
+                let offset_weak = weak.clone();
+                move |_, _, _| {
+                    let reset_ui = Arc::clone(&offset_ui);
+                    let reset_weak = offset_weak.clone();
+                    let slider_row = slider_control(
+                        &slider,
+                        offset_title.clone(),
+                        offset_label.clone(),
+                        180.0,
+                    );
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(slider_row)
+                        .when(offset_x != 0, |el| {
+                            el.child(
+                                Button::new("tb-offset-reset")
+                                    .small()
+                                    .outline()
+                                    .label(crate::tr!("common.reset").into_owned())
+                                    .on_click(move |_, _, cx| {
+                                        reset_ui.set_taskbar_offset_x(0);
+                                        let _ = reset_weak.update(cx, |_view, cx| cx.notify());
+                                    }),
+                            )
+                        })
+                        .into_any_element()
+                }
+            }),
         );
 
-        let token_preview = self.token_preview_data();
-        let token_icon = self.token_preview_icon();
-        let stock_preview = self.stock_preview_data();
-        let primary = cx.theme().primary;
-        let token_title_color = if token_style == TaskbarTokenStyle::default() {
-            primary
-        } else {
-            foreground
-        };
-        let stock_title_color = if stock_style == TaskbarStockStyle::default() {
-            primary
-        } else {
-            foreground
-        };
-        let mut token_cards = h_flex().w_full().flex_wrap().gap(px(8.0));
-        for (idx, style) in TOKEN_STYLES.into_iter().enumerate() {
-            token_cards = token_cards.child(render_style_card(
-                ElementId::named_usize("tb-token-style", idx),
-                token_style_label(style),
-                token_style == style,
-                preview_token_style(style, &token_preview, token_icon, text_size),
-                if token_style == style {
-                    primary
-                } else {
-                    token_title_color
-                },
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_taskbar_token_style(style);
-                    cx.notify();
-                }),
-            ));
-        }
-        let mut stock_cards = h_flex().w_full().flex_wrap().gap(px(8.0));
-        for (idx, style) in STOCK_STYLES.into_iter().enumerate() {
-            stock_cards = stock_cards.child(render_style_card(
-                ElementId::named_usize("tb-stock-style", idx),
-                stock_style_label(style),
-                stock_style == style,
-                preview_stock_style(style, &stock_preview, text_size),
-                if stock_style == style {
-                    primary
-                } else {
-                    stock_title_color
-                },
-                cx.listener(move |this, _, _, cx| {
-                    this.ui_state.set_taskbar_stock_style(style);
-                    cx.notify();
-                }),
-            ));
-        }
+        let position_group = SettingGroup::new().items([avoid_item, mode_item, offset_item]);
 
-        let token_group = group_box(
-            "group-taskbar-token",
-            crate::tr!("settings.taskbar.token_style"),
-            foreground,
-        )
-        .child(token_cards.into_any_element())
-        .into_any_element();
-        let stock_group = group_box(
-            "group-taskbar-stock",
-            crate::tr!("settings.taskbar.stock_style"),
-            foreground,
-        )
-        .child(stock_cards.into_any_element())
-        .into_any_element();
-
-        section_page(
-            crate::tr!("settings.taskbar.page"),
-            vec![basic_group, token_group, stock_group, position_group],
-        )
+        SettingPage::new(crate::tr!("settings.nav.taskbar").into_owned())
+            .icon(Icon::new(IconName::PanelBottom).with_size(px(16.0)))
+            .resettable(false)
+            .groups([basic_group, token_group, stock_group, position_group])
     }
 }

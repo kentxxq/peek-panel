@@ -1,21 +1,23 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, AsyncApp, Context, ElementId, Entity, IntoElement, Render, ScrollHandle, Task,
-    WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AsyncApp, Context, ElementId, Entity, IntoElement, Render, ScrollHandle,
+    SharedString, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, Selectable, StyledExt,
     button::{Button, ButtonGroup, ButtonVariants},
-    form::{Field, Form},
-    group_box::{GroupBox, GroupBoxVariants},
+    group_box::GroupBoxVariant,
     h_flex,
     input::{Input, InputEvent, InputState},
     progress::Progress,
     scroll::ScrollableElement,
     separator::Separator,
-    sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem},
+    setting::{
+        SettingField, SettingGroup, SettingItem, SettingPage, SettingSection, Settings,
+        SettingsState, SelectIndex,
+    },
     slider::{Slider, SliderEvent, SliderState},
     switch::Switch,
     tag::Tag,
@@ -30,24 +32,32 @@ use crate::core::config::{
 use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
 use crate::core::scheduler::SnapshotStore;
-use crate::core::updater::{self, CURRENT_VERSION, UpdateErrorCode, UpdateManager, UpdatePhase};
+use crate::core::updater::{self, UpdateErrorCode, UpdateManager, UpdatePhase};
 use crate::platform::{self, UiRuntimeState};
 use crate::ui::theme;
 
 const POLL_PRESETS: &[u64] = &[30, 60, 120, 180, 300, 600];
-const PAGE_FADE_DURATION: Duration = Duration::from_millis(150);
 const DELAY_SLIDER_MAX_MS: [u64; 3] = [300, 500, 300];
 
 mod about;
 mod components;
 mod general;
 mod market;
-mod navigation;
 mod overlay;
 mod taskbar;
 mod tokens;
 use components::*;
-use navigation::SettingsSection;
+
+/// Windows 下多一个任务栏页，关于页下标后移一位
+#[cfg(target_os = "windows")]
+const fn about_page_ix() -> usize {
+    5
+}
+
+#[cfg(not(target_os = "windows"))]
+const fn about_page_ix() -> usize {
+    4
+}
 
 /// 延迟滑动条类型（索引对应 SettingsView::delay_sliders 下标）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +88,7 @@ pub struct SettingsView {
     store: Arc<SnapshotStore>,
     ui_state: Arc<UiRuntimeState>,
     update_manager: Arc<UpdateManager>,
-    active_section: SettingsSection,
+    settings_state: Entity<SettingsState>,
     autostart_enabled: bool,
     last_store_ver: u64,
     last_ui_ver: u64,
@@ -91,10 +101,9 @@ pub struct SettingsView {
     background_slider: Entity<SliderState>,
     delay_sliders: [Entity<SliderState>; 3],
     taskbar_offset_slider: Entity<SliderState>,
-    page_scroll: ScrollHandle,
     notes_scroll: ScrollHandle,
-    page_fade_from: f32,
-    page_fade_start: Option<Instant>,
+    /// 托盘直达「关于与更新」后，下一帧渲染时清空可能残留的侧栏搜索词
+    pending_clear_settings_search: bool,
     last_window_title: String,
     /// 已同步到原生标题栏的 (浅色主题, 标题栏底色 0xRRGGBB)
     last_applied_titlebar: Option<(bool, u32)>,
@@ -124,6 +133,18 @@ impl SettingsView {
                 }
             },
         );
+        let settings_state = cx.new(|cx| SettingsState::new(window, cx));
+        if open_about {
+            settings_state.update(cx, |state, cx| {
+                state.set_selected_index(
+                    SelectIndex {
+                        page_ix: about_page_ix(),
+                        group_ix: None,
+                    },
+                    cx,
+                );
+            });
+        }
 
         let opacity_slider = cx.new(|_| {
             SliderState::new()
@@ -266,11 +287,7 @@ impl SettingsView {
             store,
             ui_state,
             update_manager,
-            active_section: if open_about {
-                SettingsSection::About
-            } else {
-                SettingsSection::General
-            },
+            settings_state,
             autostart_enabled: platform::is_autostart_enabled(),
             last_store_ver,
             last_ui_ver,
@@ -283,10 +300,8 @@ impl SettingsView {
             background_slider,
             delay_sliders,
             taskbar_offset_slider,
-            page_scroll: ScrollHandle::new(),
             notes_scroll: ScrollHandle::new(),
-            page_fade_from: 1.0,
-            page_fade_start: None,
+            pending_clear_settings_search: false,
             last_window_title: app_identity::settings_window_title(),
             last_applied_titlebar: None,
             _subscriptions: vec![
@@ -304,47 +319,17 @@ impl SettingsView {
 
     /// 切换到「关于与更新」标签（供托盘快捷入口唤醒已打开设置窗时调用）
     pub fn show_about_section(&mut self, cx: &mut Context<Self>) {
-        self.switch_section(SettingsSection::About, cx);
-    }
-
-    fn current_fade_opacity(&self) -> f32 {
-        match self.page_fade_start {
-            Some(start) => {
-                let t = (start.elapsed().as_secs_f32() / PAGE_FADE_DURATION.as_secs_f32())
-                    .clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - t).powi(3);
-                self.page_fade_from + (1.0 - self.page_fade_from) * eased
-            }
-            None => 1.0,
-        }
-    }
-
-    fn switch_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
-        if self.active_section == section {
-            return;
-        }
-        self.page_fade_from = self.current_fade_opacity();
-        self.page_fade_start = Some(Instant::now());
-        self.active_section = section;
-        self.page_scroll
-            .set_offset(gpui::point(px(0.0), px(0.0)));
+        self.settings_state.update(cx, |state, cx| {
+            state.set_selected_index(
+                SelectIndex {
+                    page_ix: about_page_ix(),
+                    group_ix: None,
+                },
+                cx,
+            );
+        });
+        self.pending_clear_settings_search = true;
         cx.notify();
-    }
-
-    fn page_opacity(&mut self, window: &mut Window) -> f32 {
-        let Some(start) = self.page_fade_start else {
-            return 1.0;
-        };
-        let t = (start.elapsed().as_secs_f32() / PAGE_FADE_DURATION.as_secs_f32()).clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - t).powi(3);
-        let opacity = self.page_fade_from + (1.0 - self.page_fade_from) * eased;
-        if t >= 1.0 {
-            self.page_fade_start = None;
-            self.page_fade_from = 1.0;
-        } else {
-            window.request_animation_frame();
-        }
-        opacity
     }
 
     fn lookup(&mut self, query: String, cx: &mut Context<Self>) {
@@ -405,42 +390,43 @@ impl Render for SettingsView {
             platform::sync_settings_window_theme(window, light, Some(bg_rgb));
             self.last_applied_titlebar = Some((light, bg_rgb));
         }
-        let fade = self.page_opacity(window);
-        let content = match self.active_section {
-            SettingsSection::General => self.render_general(cx),
-            SettingsSection::Overlay => self.render_overlay(window, cx),
-            SettingsSection::Providers => self.render_providers(cx),
-            SettingsSection::Taskbar => self.render_taskbar(window, cx),
-            SettingsSection::Market => self.render_market(window, cx),
-            SettingsSection::About => self.render_about(cx),
-        };
-        let sidebar = self.render_sidebar(window, cx);
-        let page_scroll = self.page_scroll.clone();
-        let theme_bg = cx.theme().background;
-        let theme_fg = cx.theme().foreground;
+        // 托盘直达关于页时清除残留搜索词，避免目标页被搜索过滤隐藏
+        if self.pending_clear_settings_search {
+            self.pending_clear_settings_search = false;
+            let has_query = !self.settings_state.read(cx).query(cx).is_empty();
+            if has_query {
+                self.settings_state
+                    .update(cx, |state, cx| state.set_query("", window, cx));
+            }
+        }
 
-        h_flex()
-            .size_full()
-            .bg(theme_bg)
-            .text_color(theme_fg)
-            .child(sidebar)
-            .child(
-                div()
-                    .id("settings-content-scroll")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .track_scroll(&page_scroll)
-                    .overflow_y_scroll()
-                    .overflow_x_hidden()
-                    .vertical_scrollbar(&page_scroll)
-                    .p(px(18.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w(px(0.0))
-                            .child(div().opacity(fade).child(content)),
-                    ),
-            )
+        let general_page = self.general_page(cx);
+        let overlay_page = self.overlay_page(window, cx);
+        #[cfg(target_os = "windows")]
+        let taskbar_page = self.taskbar_page(window, cx);
+        let providers_page = self.providers_page(cx);
+        let market_page = self.market_page(window, cx);
+        let about_page = self.about_page(cx);
+
+        let mut general_section = SettingSection::new(crate::tr!("settings.section.general").into_owned())
+            .page(general_page)
+            .page(overlay_page);
+        #[cfg(target_os = "windows")]
+        {
+            general_section = general_section.page(taskbar_page);
+        }
+        let data_section = SettingSection::new(crate::tr!("settings.section.data").into_owned())
+            .pages([providers_page, market_page]);
+        let system_section = SettingSection::new(crate::tr!("settings.section.system").into_owned())
+            .page(about_page);
+
+        Settings::new("peek-panel-settings")
+            .state(&self.settings_state)
+            .searchable(true)
+            .sidebar_width(px(220.0))
+            .with_group_variant(GroupBoxVariant::Fill)
+            .section(general_section)
+            .section(data_section)
+            .section(system_section)
     }
 }

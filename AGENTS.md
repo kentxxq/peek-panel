@@ -41,6 +41,14 @@
 4. **只读外部数据**：数据源对第三方工具的本地文件（如 `~/.codex/auth.json`、`opencode.db`）严格保持只读，不得写入或修改上游工具状态。
 5. **非激活浮窗原则**：主展板与托盘悬停卡片不得抢占前台焦点，也不得破坏点击穿透语义；Windows 侧展开/收起过渡应维持固定透明画布避免频繁重建 SwapChain。
 
+### UI 组件复用、无障碍与主题规范
+
+1. **优先复用 `gpui-kit` 标准组件与模板**：设置窗口统一基于 `gpui-kit::component::setting::Settings`（`SettingPage` / `SettingGroup` / `SettingItem` / `SettingField`）构建，优先使用 `SettingField::switch`、`input`、`number_input` 等内置字段；单选设置优先用 `ButtonGroup`（2~5 项短选项，经 `components::option_button_group` 带上下文无障碍名）或 `Select`（原生 `Role::ComboBox`），避免在需 CUA 语义操作的设置项上使用 `SettingField::dropdown` / `DropdownMenuPopover`（Windows UIA 缺 `Invoke`/`Expand`）。通用交互与反馈控件（`Button`、`Slider`、`Progress`、`Alert`、`Tag`、`PopupMenu`、`Empty` 等）一律直接复用 `gpui-kit`。禁止手写 `div + on_click` 自造按钮、开关或单选组。
+2. **自定义 UI 准入边界**：仅限三类场景允许自定义实现：① 特殊桌面浮窗形态、弹簧动效与点击穿透交互（主展板、托盘悬停卡片）；② 数据可视化 `canvas`（行情分时图、任务栏双环与迷你曲线预览）；③ `gpui-kit` 无法组合实现的紧凑领域展示卡片。若自定义内容嵌在交互控件中（如样式选择卡），需收口到 `src/ui/settings/components.rs` 或 `src/ui/theme.rs` 的共享包装函数，避免散落手写。
+3. **无障碍树（支持 CUA 无鼠标操作）的最低要求与权衡**：优先依靠 `gpui-kit` 标准控件自动生成无障碍树（`SettingField` 与带 `.label()` 的 `Button` 会自动填充名称、角色与状态）。仅以下场景须显式补充 `.accessibility_label(...)`（及选中态 `.toggled(selected)`）：① 纯图标按钮（`Button::icon(...)`）；② 使用 `Button::child(...)` 包裹复杂内容的交互卡片；③ 列表中多行同名操作按钮/开关（需包含数据源名或股票名上下文）；④ `Slider` 与 `Progress`。仅支持鼠标拖拽的交互（如列表排序）在成本低时应提供轻量按钮兜底（如上移/下移），使自动化测试无需占用物理鼠标。权衡投入产出：不为复杂自绘图形（如分时曲线逐分钟悬停点）或纯展示浮窗文本强行编写复杂的合成无障碍树或读屏器播报。
+4. **主题 Token 与图标统一**：设置窗口所有样式严格取自 `cx.theme()`，禁止在 `src/ui/settings/` 中新增散落的硬编码 `rgb(0x...)` / `rgba(0x...)`（任务栏深色预览槽等极少数模拟底色须收口为命名常量并复用共享状态色函数）。主展板与托盘悬停卡片统一通过 `ui::theme::ThemePalette` 取色（兼顾透明度与纯文字单色去彩）。通用图标优先使用 `gpui-kit-assets` 默认 `Assets` 内置的 `IconName`，不手写重复内嵌 SVG，也不为单个图标切换体积较大的 `AllAssets`。
+5. **页面分组与侧栏一级直达**：设置页默认使用无标题 `SettingGroup` 保持侧栏一级直达（点击即显示，不生成二级子菜单）；卡片网格等需页内区隔的场景可在 `SettingItem` 内放简洁小标题。
+
 ### 设计文档同步规则
 
 1. 进行实质性功能或结构改动前，先阅读对应的 `docs/design/` 文档，并与实际代码核对是否存在偏差；发现偏差时应明确指出，不擅自假设某一方正确。

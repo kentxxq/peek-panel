@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, ElementId, FontWeight, IntoElement, Rgba, div, prelude::*, px, rgb, rgba, svg,
+    AnyElement, ElementId, FontWeight, IntoElement, Rgba, div, prelude::*, px, rgb, rgba,
 };
 use gpui_kit::component::{
     Disableable, Icon, IconName, Selectable, Sizable, Theme, ThemeMode,
@@ -31,9 +31,6 @@ pub const COLOR_OK: u32 = 0x34D399;
 pub const COLOR_WARN: u32 = 0xFBBF24;
 pub const COLOR_CRIT: u32 = 0xFB7185;
 pub const COLOR_INFO: u32 = 0x60A5FA;
-
-/// 数据源刷新失败但保留旧值时的紧凑黄色警示三角图标
-pub const WARNING_TRIANGLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>"##;
 
 /// 文字与状态色板（支持深色底浅色字与浅色桌面高对比深色字）
 #[derive(Clone, Copy, Debug)]
@@ -181,6 +178,7 @@ pub fn settings_icon_button(
 ) -> AnyElement {
     let mut button = Button::new(id)
         .ghost()
+        .accessibility_label(crate::tr!("tray.open_settings").into_owned())
         .icon(Icon::new(IconName::Settings).with_size(px(12.0)))
         .size(px(20.0))
         .rounded(px(5.0))
@@ -194,6 +192,28 @@ pub fn settings_icon_button(
         button = button.disabled(true).selected(false);
     }
     button.into_any_element()
+}
+
+/// 紧凑胶囊徽标共享骨架（dev_badge 与 plan_tag 复用，保持统一尺寸与行高）
+fn compact_badge(
+    label: impl Into<gpui::SharedString>,
+    bg: Rgba,
+    text_color: impl Into<gpui::Hsla>,
+    weight: FontWeight,
+) -> AnyElement {
+    div()
+        .px(px(4.5))
+        .py(px(1.5))
+        .rounded(px(4.0))
+        .bg(bg)
+        .text_size(px(9.5))
+        .font_weight(weight)
+        .line_height(px(10.0))
+        .text_color(text_color)
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .child(label.into())
+        .into_any_element()
 }
 
 /// 紧凑 DEV 徽标（跟随文字色板在深浅背景间切换前景色；单色模式改用中性灰阶）
@@ -211,19 +231,7 @@ pub fn dev_badge(palette: &TextPalette) -> AnyElement {
     } else {
         (rgba(0xF59E0B33), rgb(0xFBBF24))
     };
-    div()
-        .px(px(4.5))
-        .py(px(1.5))
-        .rounded(px(4.0))
-        .bg(bg)
-        .text_size(px(9.5))
-        .font_weight(FontWeight::BOLD)
-        .line_height(px(10.0))
-        .text_color(text_color)
-        .whitespace_nowrap()
-        .flex_shrink_0()
-        .child("DEV")
-        .into_any_element()
+    compact_badge("DEV", bg, text_color, FontWeight::BOLD)
 }
 
 /// 底部最近更新时间戳（存在有效 updated_at > 0 时渲染）
@@ -287,11 +295,13 @@ pub fn progress_bar(
     used_percent: f32,
     height_px: f32,
     palette: &TextPalette,
+    accessibility_label: impl Into<gpui::SharedString>,
 ) -> AnyElement {
     Progress::new(id)
         .value(used_percent.clamp(0.0, 100.0))
         .color(palette.usage_color(used_percent))
         .with_size(px(height_px))
+        .accessibility_label(accessibility_label)
         .into_any_element()
 }
 
@@ -303,19 +313,12 @@ pub fn plan_tag(plan: &str, palette: &TextPalette) -> AnyElement {
     } else {
         rgba(0x94A3_B824)
     };
-    div()
-        .px(px(4.5))
-        .py(px(1.5))
-        .rounded(px(4.0))
-        .bg(bg)
-        .text_size(px(9.5))
-        .font_weight(FontWeight::MEDIUM)
-        .line_height(px(10.0))
-        .text_color(rgb(palette.text_secondary))
-        .whitespace_nowrap()
-        .flex_shrink_0()
-        .child(plan.to_string())
-        .into_any_element()
+    compact_badge(
+        plan.to_string(),
+        bg,
+        rgb(palette.text_secondary),
+        FontWeight::MEDIUM,
+    )
 }
 
 /// 快照是否带有可展示数据（保留旧值或限流快照仍含窗口）
@@ -334,9 +337,8 @@ fn stale_warning_icon(palette: &TextPalette) -> AnyElement {
     } else {
         palette.color_warn
     };
-    svg()
-        .data(WARNING_TRIANGLE_SVG)
-        .size(px(11.0))
+    Icon::new(IconName::TriangleAlert)
+        .with_size(px(11.0))
         .text_color(rgb(color))
         .into_any_element()
 }
@@ -572,7 +574,12 @@ pub fn detailed_provider_card(
 
     if snap.windows.is_empty() {
         if let Some(primary) = &snap.primary {
-            card = card.child(window_row(primary, text, format!("{}-primary", snap.provider_id)));
+            card = card.child(window_row(
+                primary,
+                text,
+                format!("{}-primary", snap.provider_id),
+                &snap.display_name,
+            ));
         } else if matches!(snap.status, ProviderStatus::Ok) {
             card = card.child(
                 div()
@@ -587,6 +594,7 @@ pub fn detailed_provider_card(
                 win,
                 text,
                 format!("{}-{idx}-{}", snap.provider_id, win.id),
+                &snap.display_name,
             ));
         }
     }
@@ -671,9 +679,16 @@ fn format_window_meta(win: &QuotaWindow) -> String {
     meta.join(" · ")
 }
 
-fn window_row(win: &QuotaWindow, palette: &TextPalette, id: impl Into<ElementId>) -> AnyElement {
+fn window_row(
+    win: &QuotaWindow,
+    palette: &TextPalette,
+    id: impl Into<ElementId>,
+    provider_name: &str,
+) -> AnyElement {
     let meta_text = format_window_meta(win);
     let progress_id = id.into();
+    let window_label = localized_window_label(win);
+    let accessibility_label = format!("{provider_name} {window_label}");
 
     div()
         .flex()
@@ -688,7 +703,7 @@ fn window_row(win: &QuotaWindow, palette: &TextPalette, id: impl Into<ElementId>
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(palette.text_secondary))
-                        .child(localized_window_label(win)),
+                        .child(window_label),
                 )
                 .child(
                     div()
@@ -711,7 +726,13 @@ fn window_row(win: &QuotaWindow, palette: &TextPalette, id: impl Into<ElementId>
                         ),
                 ),
         )
-        .child(progress_bar(progress_id, win.used_percent, 4.0, palette))
+        .child(progress_bar(
+            progress_id,
+            win.used_percent,
+            4.0,
+            palette,
+            accessibility_label,
+        ))
         .into_any_element()
 }
 
