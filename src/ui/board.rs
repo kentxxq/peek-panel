@@ -491,19 +491,6 @@ impl Render for BoardView {
                                 .flex_shrink_0()
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
-                                        .text_color(palette.text.usage_color(peak))
-                                        .whitespace_nowrap()
-                                        .when(!self.cached_snapshots.is_empty(), |el| {
-                                            el.child(crate::tr!(
-                                                "common.peak",
-                                                value = format!("{peak:.0}")
-                                            )
-                                            .into_owned())
-                                        }),
-                                )
-                                .child(
-                                    div()
                                         .flex_shrink_0()
                                         .when(button_rect_active, |el| {
                                             el.on_children_prepainted(

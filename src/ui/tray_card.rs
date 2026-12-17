@@ -73,8 +73,6 @@ impl Render for TrayCardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshots = self.store.list();
         let layout_sig = platform::snapshots_layout_signature(&snapshots);
-        let metric_mode = self.ui_state.primary_metric();
-        let peak = theme::peak_from_snapshots(&snapshots, metric_mode);
         let palette = theme::ThemePalette::for_light_surface(self.ui_state.is_app_light_theme());
         let ui_for_settings = Arc::clone(&self.ui_state);
         let settings_btn = theme::settings_icon_button(
@@ -114,26 +112,7 @@ impl Render for TrayCardView {
                                 el.child(theme::dev_badge(&palette.text))
                             }),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(palette.text.usage_color(peak))
-                                    .whitespace_nowrap()
-                                    .when(!snapshots.is_empty(), |el| {
-                                        el.child(crate::tr!(
-                                            "common.peak",
-                                            value = format!("{peak:.0}")
-                                        )
-                                        .into_owned())
-                                    }),
-                            )
-                            .child(settings_btn),
-                    ),
+                    .child(settings_btn),
             );
 
         for snap in &snapshots {
