@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 
 use crate::core::config::{
     AnimationStyle, AppConfig, DragModifier, OverlayTextTheme, TaskbarBoundsMode, TaskbarConfig,
-    TaskbarStockStyle, TaskbarTokenStyle,
+    TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
 use crate::core::model::{
     BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
@@ -811,6 +811,17 @@ impl UiRuntimeState {
             && cfg.taskbar.stock_style != style
         {
             cfg.taskbar.stock_style = style;
+            let _ = cfg.save();
+            drop(cfg);
+            self.bump();
+        }
+    }
+
+    pub fn set_taskbar_text_size(&self, size: TaskbarTextSize) {
+        if let Ok(mut cfg) = self.config.lock()
+            && cfg.taskbar.text_size != size
+        {
+            cfg.taskbar.text_size = size;
             let _ = cfg.save();
             drop(cfg);
             self.bump();

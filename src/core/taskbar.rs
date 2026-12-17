@@ -10,6 +10,36 @@ pub const RING_BOTTOM_SPAN: f32 = (std::f32::consts::TAU - RING_GAP_RAD * 2.0) *
 /// 上弧以 12 点方向居中，下弧以 6 点方向居中；两端分别从左向右侧填充。
 pub const RING_TOP_START: f32 = std::f32::consts::PI * 1.5 - RING_TOP_SPAN * 0.5;
 pub const RING_BOTTOM_START: f32 = std::f32::consts::PI * 0.5 + RING_BOTTOM_SPAN * 0.5;
+/// 双环 100% 逻辑像素设计尺寸：环框 32、环内图标 16（半径/线宽与任务栏绘制及设置预览共用）
+pub const RING_BOX: f32 = 32.0;
+pub const RING_RADIUS: f32 = 11.5;
+pub const RING_STROKE: f32 = 2.6;
+pub const RING_ICON: f32 = 16.0;
+
+/// 双进度条样式每行结构化数据：仅保留周期标签与用量，预览/状态条不显示百分比数字
+#[derive(Clone, Debug, PartialEq)]
+pub struct TokenProgressRow {
+    pub period: &'static str,
+    pub used_percent: f32,
+}
+
+/// 双进度条样式每行的周期与用量（单周期仅一行；无周期标签时为空串）
+pub fn token_progress_rows(display: &TokenDisplay) -> Vec<TokenProgressRow> {
+    let Some(primary) = display.primary_used else {
+        return Vec::new();
+    };
+    let mut rows = vec![TokenProgressRow {
+        period: display.primary_label,
+        used_percent: primary,
+    }];
+    if let Some(secondary) = display.secondary_used {
+        rows.push(TokenProgressRow {
+            period: "7d",
+            used_percent: secondary,
+        });
+    }
+    rows
+}
 
 /// 任务栏 Token 样式共享展示数据（状态条与设置预览共用）
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +145,19 @@ pub fn stock_display(stock: &Stock, quote: &Quote, scheme: Colors) -> StockDispl
         previous: quote.previous,
         points,
         span: stock.last_minute() as f32,
+    }
+}
+
+/// 浅色任务栏下提高股票涨跌色对比度（保留红涨绿跌语义，深色任务栏保持原色）
+pub fn stock_color_for_theme(color: u32, light: bool) -> u32 {
+    if !light {
+        return color;
+    }
+    match color {
+        0xef5056 => 0xB91C1C,
+        0x21b684 => 0x006B37,
+        0x9299ab => 0x475569,
+        other => other,
     }
 }
 

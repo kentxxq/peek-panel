@@ -94,6 +94,8 @@ pub struct LayoutQuery<'a> {
     /// 额外固定宽度（DEV 构建下为紧凑 DEV 徽标宽度，正式版固定为 0）
     pub extra_width: i32,
     pub gap: i32,
+    /// 相邻数据源格的水平间距（与避让呼吸间距 `gap` 独立）
+    pub item_gap: i32,
     pub avoid_overlap: bool,
     pub bounds_mode: TaskbarBoundsMode,
     pub offset_x: i32,
@@ -342,13 +344,16 @@ fn strip_width_for_count(q: &LayoutQuery<'_>, count: usize) -> Option<i32> {
     if count == 0 {
         return None;
     }
-    let content_w = if !q.item_widths.is_empty() {
+    let item_w = if !q.item_widths.is_empty() {
         let widths = q.item_widths.get(..count)?;
         widths.iter().try_fold(0_i32, |acc, width| acc.checked_add(*width))?
     } else {
         (count as i32).checked_mul(q.cell_w)?
     };
-    content_w.checked_add(q.pad_x * 2 + q.extra_width)
+    let gaps_w = q.item_gap.saturating_mul(count.saturating_sub(1) as i32);
+    item_w
+        .checked_add(gaps_w)?
+        .checked_add(q.pad_x * 2 + q.extra_width)
 }
 
 /// 在给定锚点右边界、左安全边界与合并后的障碍物区间下，计算最佳完整项前缀与相对 X 坐标
@@ -969,6 +974,7 @@ mod tests {
             pad_x: 6,
             extra_width,
             gap: 8,
+            item_gap: 0,
             avoid_overlap: true,
             bounds_mode: TaskbarBoundsMode::Lightweight,
             offset_x: 0,

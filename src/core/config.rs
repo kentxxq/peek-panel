@@ -225,18 +225,15 @@ pub enum TaskbarBoundsMode {
 pub enum TaskbarTokenStyle {
     /// 紧凑单行
     CompactSingle,
-    /// 双行（5h/7d 数值）
+    /// 双行（5h/7d 周期与百分比）
     TwoLine,
-    /// 圆角胶囊
-    RoundedCapsule,
     /// 大数字（小标识大数值）
     BigDigits,
-    /// 组合双层信号柱（默认）
-    #[default]
-    SignalBars,
     /// 双进度条
     ProgressBars,
-    /// 双环（外 5h 内 7d）
+    /// 双环（默认；旧 rounded_capsule / signal_bars 配置兼容映射到此）
+    #[default]
+    #[serde(alias = "rounded_capsule", alias = "signal_bars")]
     Rings,
 }
 
@@ -244,13 +241,12 @@ pub enum TaskbarTokenStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskbarStockStyle {
-    /// 紧凑单行
+    /// 紧凑单行（旧 rounded_capsule 配置兼容映射到此）
+    #[serde(alias = "rounded_capsule")]
     CompactSingle,
     /// 双行（名称/涨跌幅）
     TwoLine,
-    /// 圆角胶囊
-    RoundedCapsule,
-    /// 大数字（小标识大数值）
+    /// 大数字（名称与涨跌幅横排放大）
     BigDigits,
     /// 价格行情（默认）
     #[default]
@@ -259,6 +255,17 @@ pub enum TaskbarStockStyle {
     IntradayChart,
     /// 极简涨跌
     MinimalChange,
+}
+
+/// Windows 任务栏文字大小档位（Token 与股票共用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarTextSize {
+    /// 大号（默认）
+    #[default]
+    Large,
+    /// 小号
+    Small,
 }
 
 /// Windows 任务栏内联状态条配置（参考 Argus Taskbar Monitor）
@@ -276,12 +283,15 @@ pub struct TaskbarConfig {
     /// 手动水平偏移兜底（逻辑像素，负值向左，正值向右）
     #[serde(default)]
     pub offset_x: i32,
-    /// Token 状态条样式（缺省兼容旧配置为组合双层信号柱）
+    /// Token 状态条样式（缺省兼容旧配置为双环）
     #[serde(default)]
     pub token_style: TaskbarTokenStyle,
     /// 股票状态条样式（缺省兼容旧配置为价格行情）
     #[serde(default)]
     pub stock_style: TaskbarStockStyle,
+    /// 文字大小档位（Token 与股票共用，缺省默认大号）
+    #[serde(default)]
+    pub text_size: TaskbarTextSize,
 }
 
 impl TaskbarConfig {
@@ -301,6 +311,7 @@ impl Default for TaskbarConfig {
             offset_x: 0,
             token_style: TaskbarTokenStyle::default(),
             stock_style: TaskbarStockStyle::default(),
+            text_size: TaskbarTextSize::default(),
         }
     }
 }

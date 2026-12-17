@@ -99,8 +99,8 @@
 | --- | --- |
 | `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离及全端 DEV 标识的唯一来源 |
 | `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h/每周识别）、`QuotaSnapshot`（含策略化主指标与任务栏单/双指标选取、可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
-| `core::taskbar` | 为 Windows 任务栏状态条与设置样式预览提供共享的 Token/股票展示数据：Token 单指标按 5h → 周 → 最高选取、双指标同时保留 5h 与周并在缺一时简化为单层、均无周期回退最高；股票提供现价、保留精度与过期标记的涨跌幅、极简方向文案及已有分时点位，不发起额外请求 |
-| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`（含 `token_style`、`stock_style` 及缺省兼容默认值）/`[update]`/`[market]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
+| `core::taskbar` | 为 Windows 任务栏状态条与设置样式预览提供共享的 Token/股票展示数据与几何规则：Token 单指标按 5h → 周 → 最高选取、双指标同时保留 5h 与周并在缺一时简化为单层、均无周期回退最高，双进度条复用周期标签与各周期用量数据，双环角度及尺寸常量由状态条与设置预览共用；股票提供现价、保留精度与过期标记的涨跌幅、极简方向文案、已有分时点位及浅色任务栏高对比涨跌色映射，不发起额外请求 |
+| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`（含 `token_style`、`stock_style`、`text_size` 及缺省兼容默认值；旧 `rounded_capsule`/`signal_bars` Token 样式反序列化兼容映射为 `rings`，旧股票 `rounded_capsule` 兼容映射为 `compact_single`）/`[update]`/`[market]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
 | `core::logging` | 轻量线程安全文件日志：定位并确保日志目录、按本地日期滚动写入带毫秒时区与级别的单行日志、启动/跨天清理 7 天前旧日志，目录不可用或写盘失败时静默降级 |
 | `core::market` | 管理自选行情配置、交易时钟、报价及分时调度，`feed` 负责搜索和行情源协议适配 |
 | `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值、失败时保留同源旧数据与 `updated_at`，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询、轮询日志记录与配置重载循环 |

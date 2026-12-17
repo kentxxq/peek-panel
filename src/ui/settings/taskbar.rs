@@ -1,9 +1,12 @@
 use super::*;
-use crate::core::config::{ProviderConfig, TaskbarStockStyle, TaskbarTokenStyle};
+use crate::core::config::{
+    ProviderConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
+};
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
 use crate::core::taskbar::{
-    RING_BOTTOM_SPAN, RING_BOTTOM_START, RING_TOP_SPAN, RING_TOP_START, StockDisplay,
-    TokenDisplay, sample_points, stock_display, token_display,
+    RING_BOTTOM_SPAN, RING_BOTTOM_START, RING_BOX, RING_RADIUS, RING_STROKE, RING_TOP_SPAN,
+    RING_TOP_START, StockDisplay, TokenDisplay, sample_points, stock_display, token_display,
+    token_progress_rows,
 };
 
 #[derive(Clone, Copy)]
@@ -19,20 +22,17 @@ const PREVIEW_ICON_ANTIGRAVITY: &[u8] = include_bytes!("../../../assets/provider
 const PREVIEW_ICON_OPENCODE: &[u8] = include_bytes!("../../../assets/providers/opencode-dark.png");
 const PREVIEW_GENERIC_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 7 12 10 4 14 20 17 12 22 12"/></svg>"##;
 
-const TOKEN_STYLES: [TaskbarTokenStyle; 7] = [
+const TOKEN_STYLES: [TaskbarTokenStyle; 5] = [
     TaskbarTokenStyle::CompactSingle,
     TaskbarTokenStyle::TwoLine,
-    TaskbarTokenStyle::RoundedCapsule,
     TaskbarTokenStyle::BigDigits,
-    TaskbarTokenStyle::SignalBars,
     TaskbarTokenStyle::ProgressBars,
     TaskbarTokenStyle::Rings,
 ];
 
-const STOCK_STYLES: [TaskbarStockStyle; 7] = [
+const STOCK_STYLES: [TaskbarStockStyle; 6] = [
     TaskbarStockStyle::CompactSingle,
     TaskbarStockStyle::TwoLine,
-    TaskbarStockStyle::RoundedCapsule,
     TaskbarStockStyle::BigDigits,
     TaskbarStockStyle::PriceQuote,
     TaskbarStockStyle::IntradayChart,
@@ -43,11 +43,9 @@ fn token_style_label(style: TaskbarTokenStyle) -> &'static str {
     match style {
         TaskbarTokenStyle::CompactSingle => "紧凑单行",
         TaskbarTokenStyle::TwoLine => "双行",
-        TaskbarTokenStyle::RoundedCapsule => "圆角胶囊",
         TaskbarTokenStyle::BigDigits => "大数字",
-        TaskbarTokenStyle::SignalBars => "双层信号柱（默认）",
         TaskbarTokenStyle::ProgressBars => "双进度条",
-        TaskbarTokenStyle::Rings => "双环",
+        TaskbarTokenStyle::Rings => "双环（默认）",
     }
 }
 
@@ -55,7 +53,6 @@ fn stock_style_label(style: TaskbarStockStyle) -> &'static str {
     match style {
         TaskbarStockStyle::CompactSingle => "紧凑单行",
         TaskbarStockStyle::TwoLine => "双行",
-        TaskbarStockStyle::RoundedCapsule => "圆角胶囊",
         TaskbarStockStyle::BigDigits => "大数字",
         TaskbarStockStyle::PriceQuote => "价格行情（默认）",
         TaskbarStockStyle::IntradayChart => "分时走势",
@@ -63,8 +60,35 @@ fn stock_style_label(style: TaskbarStockStyle) -> &'static str {
     }
 }
 
-fn preview_rgba(rgb_value: u32, alpha: u8) -> gpui::Rgba {
-    rgba((rgb_value << 8) | alpha as u32)
+#[derive(Clone, Copy)]
+struct PreviewTextMetrics {
+    ordinary: f32,
+    big: f32,
+    icon: f32,
+    line: f32,
+    tight_line: f32,
+    big_line: f32,
+}
+
+fn preview_text_metrics(text_size: TaskbarTextSize) -> PreviewTextMetrics {
+    match text_size {
+        TaskbarTextSize::Large => PreviewTextMetrics {
+            ordinary: 14.0,
+            big: 18.0,
+            icon: 18.0,
+            line: 18.0,
+            tight_line: 17.0,
+            big_line: 22.0,
+        },
+        TaskbarTextSize::Small => PreviewTextMetrics {
+            ordinary: 12.0,
+            big: 16.0,
+            icon: 16.0,
+            line: 16.0,
+            tight_line: 15.0,
+            big_line: 20.0,
+        },
+    }
 }
 
 fn preview_severity(used_percent: f32, is_error: bool) -> u32 {
@@ -81,10 +105,8 @@ fn preview_shell(content: AnyElement) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .h(px(34.0))
-        .px(px(8.0))
-        .rounded(px(8.0))
-        .bg(rgba(0xFFFFFF14))
+        .h(px(40.0))
+        .px(px(4.0))
         .child(content)
         .into_any_element()
 }
@@ -121,34 +143,6 @@ fn preview_token_icon(kind: PreviewIconKind, size: f32) -> AnyElement {
     }
 }
 
-fn preview_signal_layer(percent: f32, color: u32) -> AnyElement {
-    let heights = [3.5_f32, 5.5, 7.5, 10.0];
-    let mut row = div().flex().items_end().gap(px(1.5)).h(px(10.0));
-    for (index, height) in heights.into_iter().enumerate() {
-        let mut bar = div()
-            .relative()
-            .w(px(3.0))
-            .h(px(height))
-            .rounded(px(1.5))
-            .bg(rgba(0xFFFFFF28));
-        let ratio = (percent * heights.len() as f32 / 100.0 - index as f32).clamp(0.0, 1.0);
-        if ratio > 0.0 {
-            bar = bar.child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    .h(px((height * ratio).max(1.0)))
-                    .rounded(px(1.5))
-                    .bg(rgb(color)),
-            );
-        }
-        row = row.child(bar);
-    }
-    row.into_any_element()
-}
-
 fn preview_bar(width: f32, height: f32, percent: f32, color: u32) -> AnyElement {
     let ratio = (percent / 100.0).clamp(0.0, 1.0);
     div()
@@ -165,16 +159,6 @@ fn preview_bar(width: f32, height: f32, percent: f32, color: u32) -> AnyElement 
                 .bg(rgb(color)),
         )
         .into_any_element()
-}
-
-fn preview_token_progress_labels(display: &TokenDisplay) -> Vec<&'static str> {
-    if display.secondary_used.is_some() {
-        vec!["5h", "7d"]
-    } else if display.primary_used.is_some() && !display.primary_label.is_empty() {
-        vec![display.primary_label]
-    } else {
-        Vec::new()
-    }
 }
 
 fn preview_arc_path(
@@ -217,7 +201,7 @@ fn paint_preview_arc(
     let ox = f32::from(bounds.origin.x);
     let oy = f32::from(bounds.origin.y);
     let size = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
-    let k = size / 26.0;
+    let k = size / RING_BOX;
     let cx = ox + f32::from(bounds.size.width) * 0.5;
     let cy = oy + f32::from(bounds.size.height) * 0.5;
     if let Some(path) = preview_arc_path(cx, cy, radius * k, start, sweep, stroke * k) {
@@ -229,7 +213,9 @@ fn preview_token_style(
     style: TaskbarTokenStyle,
     display: &TokenDisplay,
     icon_kind: PreviewIconKind,
+    text_size: TaskbarTextSize,
 ) -> AnyElement {
+    let pm = preview_text_metrics(text_size);
     let primary_rgb = if display.is_error {
         preview_severity(0.0, true)
     } else if let Some(used) = display.primary_used {
@@ -237,31 +223,30 @@ fn preview_token_style(
     } else {
         theme::TEXT_PRIMARY
     };
-    let icon = preview_token_icon(icon_kind, 14.0);
+    let icon = preview_token_icon(icon_kind, pm.icon);
     let inner = match style {
-        TaskbarTokenStyle::CompactSingle | TaskbarTokenStyle::RoundedCapsule => {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .child(icon)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(primary_rgb))
-                        .child(display.single_text.clone()),
-                )
-                .into_any_element()
-        }
+        TaskbarTokenStyle::CompactSingle => div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(icon)
+            .child(
+                div()
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.line))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(primary_rgb))
+                    .child(display.single_text.clone()),
+            )
+            .into_any_element(),
         TaskbarTokenStyle::TwoLine => {
             let first = div()
-                .text_size(px(9.5))
-                .line_height(px(11.0))
+                .text_size(px(pm.ordinary))
+                .line_height(px(pm.tight_line))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(primary_rgb))
                 .child(display.line1_text.clone());
-            let mut col = div().flex().flex_col().items_center().child(first);
+            let mut col = div().flex().flex_col().items_start().child(first);
             if let Some(line2) = display.line2_text.clone() {
                 let line2_rgb = display
                     .secondary_used
@@ -269,8 +254,8 @@ fn preview_token_style(
                     .unwrap_or(theme::TEXT_PRIMARY);
                 col = col.child(
                     div()
-                        .text_size(px(9.5))
-                        .line_height(px(11.0))
+                        .text_size(px(pm.ordinary))
+                        .line_height(px(pm.tight_line))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(line2_rgb))
                         .child(line2),
@@ -291,96 +276,38 @@ fn preview_token_style(
             .child(icon)
             .child(
                 div()
-                    .text_size(px(15.0))
-                    .line_height(px(18.0))
+                    .text_size(px(pm.big))
+                    .line_height(px(pm.big_line))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(primary_rgb))
                     .child(display.single_text.clone()),
             )
             .into_any_element(),
-        TaskbarTokenStyle::SignalBars => {
-            let visual = if let Some(primary) = display.primary_used {
-                let mut col = div().flex().flex_col().justify_center().gap(px(2.5));
-                if let Some(secondary) = display.secondary_used {
-                    col = col
-                        .child(preview_signal_layer(
-                            primary,
-                            preview_severity(primary, false),
-                        ))
-                        .child(preview_signal_layer(
-                            secondary,
-                            preview_severity(secondary, false),
-                        ));
-                } else {
-                    col = col.child(preview_signal_layer(
-                        primary,
-                        preview_severity(primary, false),
-                    ));
-                }
-                col.into_any_element()
-            } else {
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(primary_rgb))
-                    .child(display.single_text.clone())
-                    .into_any_element()
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .child(icon)
-                .child(visual)
-                .into_any_element()
-        }
         TaskbarTokenStyle::ProgressBars => {
-            let visual = if let Some(primary) = display.primary_used {
-                let labels = preview_token_progress_labels(display);
+            let visual = if display.primary_used.is_some() {
+                let rows = token_progress_rows(display);
                 let mut col = div().flex().flex_col().justify_center().gap(px(2.0));
-                if let Some(secondary) = display.secondary_used {
-                    for (index, value) in [primary, secondary].into_iter().enumerate() {
-                        let mut row = div().flex().items_center().gap(px(2.5));
-                        if let Some(label) = labels.get(index).copied() {
-                            row = row.child(
-                                div()
-                                    .text_size(px(8.5))
-                                    .line_height(px(10.0))
-                                    .text_color(rgb(theme::TEXT_SECONDARY))
-                                    .child(label),
-                            );
-                        }
-                        row = row.child(preview_bar(
-                            24.0,
-                            4.0,
-                            value,
-                            preview_severity(value, false),
-                        ));
-                        col = col.child(row);
-                    }
-                } else {
-                    let mut row = div().flex().items_center().gap(px(2.5));
-                    if let Some(label) = labels.first().copied() {
-                        row = row.child(
+                for row in rows {
+                    let bar_color = preview_severity(row.used_percent, false);
+                    let mut row_el = div().flex().items_center().gap(px(2.5));
+                    if !row.period.is_empty() {
+                        row_el = row_el.child(
                             div()
-                                .text_size(px(8.5))
-                                .line_height(px(10.0))
+                                .text_size(px(pm.ordinary))
+                                .line_height(px(pm.tight_line))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(theme::TEXT_SECONDARY))
-                                .child(label),
+                                .child(row.period),
                         );
                     }
-                    row = row.child(preview_bar(
-                        24.0,
-                        4.0,
-                        primary,
-                        preview_severity(primary, false),
-                    ));
-                    col = col.child(row);
+                    row_el = row_el.child(preview_bar(24.0, 4.0, row.used_percent, bar_color));
+                    col = col.child(row_el);
                 }
                 col.into_any_element()
             } else {
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(primary_rgb))
                     .child(display.single_text.clone())
@@ -401,8 +328,8 @@ fn preview_token_style(
                 let secondary_color = secondary.map(|value| preview_severity(value, false));
                 let visual = div()
                     .relative()
-                    .w(px(26.0))
-                    .h(px(26.0))
+                    .w(px(RING_BOX))
+                    .h(px(RING_BOX))
                     .child(
                         gpui::canvas(
                             |_, _, _| (),
@@ -412,8 +339,8 @@ fn preview_token_style(
                                     paint_preview_arc(
                                         window,
                                         bounds,
-                                        10.0,
-                                        2.4,
+                                        RING_RADIUS,
+                                        RING_STROKE,
                                         RING_TOP_START,
                                         RING_TOP_SPAN,
                                         track,
@@ -421,8 +348,8 @@ fn preview_token_style(
                                     paint_preview_arc(
                                         window,
                                         bounds,
-                                        10.0,
-                                        2.4,
+                                        RING_RADIUS,
+                                        RING_STROKE,
                                         RING_TOP_START,
                                         RING_TOP_SPAN * (primary / 100.0).clamp(0.0, 1.0),
                                         rgb(primary_color),
@@ -430,8 +357,8 @@ fn preview_token_style(
                                     paint_preview_arc(
                                         window,
                                         bounds,
-                                        10.0,
-                                        2.4,
+                                        RING_RADIUS,
+                                        RING_STROKE,
                                         RING_BOTTOM_START,
                                         -RING_BOTTOM_SPAN,
                                         track,
@@ -439,8 +366,8 @@ fn preview_token_style(
                                     paint_preview_arc(
                                         window,
                                         bounds,
-                                        10.0,
-                                        2.4,
+                                        RING_RADIUS,
+                                        RING_STROKE,
                                         RING_BOTTOM_START,
                                         -RING_BOTTOM_SPAN
                                             * (secondary / 100.0).clamp(0.0, 1.0),
@@ -448,12 +375,20 @@ fn preview_token_style(
                                     );
                                 } else {
                                     let full = std::f32::consts::TAU;
-                                    paint_preview_arc(window, bounds, 10.0, 2.4, 0.0, full, track);
                                     paint_preview_arc(
                                         window,
                                         bounds,
-                                        10.0,
-                                        2.4,
+                                        RING_RADIUS,
+                                        RING_STROKE,
+                                        0.0,
+                                        full,
+                                        track,
+                                    );
+                                    paint_preview_arc(
+                                        window,
+                                        bounds,
+                                        RING_RADIUS,
+                                        RING_STROKE,
                                         -std::f32::consts::FRAC_PI_2,
                                         full * (primary / 100.0).clamp(0.0, 1.0),
                                         rgb(primary_color),
@@ -467,52 +402,31 @@ fn preview_token_style(
                     .child(
                         div()
                             .absolute()
-                            .top(px(6.5))
-                            .left(px(6.5))
-                            .child(preview_token_icon(icon_kind, 13.0)),
+                            .top(px(8.0))
+                            .left(px(8.0))
+                            .child(preview_token_icon(icon_kind, 16.0)),
                     )
                     .into_any_element();
-                return preview_shell(visual);
+                visual
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(icon)
+                    .child(
+                        div()
+                            .text_size(px(pm.ordinary))
+                            .line_height(px(pm.line))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(primary_rgb))
+                            .child(display.single_text.clone()),
+                    )
+                    .into_any_element()
             }
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .child(icon)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(primary_rgb))
-                        .child(display.single_text.clone()),
-                )
-                .into_any_element()
         }
     };
-    if style == TaskbarTokenStyle::RoundedCapsule {
-        let accent = if display.is_error {
-            preview_severity(0.0, true)
-        } else if let Some(used) = display.primary_used {
-            preview_severity(used, false)
-        } else {
-            theme::TEXT_SECONDARY
-        };
-        preview_shell(
-            div()
-                .flex()
-                .items_center()
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(12.0))
-                .bg(preview_rgba(accent, 42))
-                .border_1()
-                .border_color(preview_rgba(accent, 115))
-                .child(inner)
-                .into_any_element(),
-        )
-    } else {
-        preview_shell(inner)
-    }
+    preview_shell(inner)
 }
 
 fn preview_stock_chart(stock: &StockDisplay) -> AnyElement {
@@ -561,24 +475,31 @@ fn preview_stock_chart(stock: &StockDisplay) -> AnyElement {
         .into_any_element()
 }
 
-fn preview_stock_style(style: TaskbarStockStyle, stock: &StockDisplay) -> AnyElement {
+fn preview_stock_style(
+    style: TaskbarStockStyle,
+    stock: &StockDisplay,
+    text_size: TaskbarTextSize,
+) -> AnyElement {
+    let pm = preview_text_metrics(text_size);
     let stock_color = rgb(stock.color);
     let name_color = rgb(theme::TEXT_PRIMARY);
     let inner = match style {
-        TaskbarStockStyle::CompactSingle | TaskbarStockStyle::RoundedCapsule => div()
+        TaskbarStockStyle::CompactSingle => div()
             .flex()
             .items_center()
             .gap(px(4.0))
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(name_color)
                     .child(stock.name.clone()),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(stock_color)
                     .child(stock.percent_text.clone()),
@@ -590,16 +511,16 @@ fn preview_stock_style(style: TaskbarStockStyle, stock: &StockDisplay) -> AnyEle
             .items_center()
             .child(
                 div()
-                    .text_size(px(10.5))
-                    .line_height(px(12.0))
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.tight_line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(name_color)
                     .child(stock.name.clone()),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .line_height(px(13.0))
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.tight_line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(stock_color)
                     .child(stock.percent_text.clone()),
@@ -607,20 +528,20 @@ fn preview_stock_style(style: TaskbarStockStyle, stock: &StockDisplay) -> AnyEle
             .into_any_element(),
         TaskbarStockStyle::BigDigits => div()
             .flex()
-            .flex_col()
             .items_center()
+            .gap(px(4.0))
             .child(
                 div()
-                    .text_size(px(9.5))
-                    .line_height(px(11.0))
+                    .text_size(px(pm.big))
+                    .line_height(px(pm.big_line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(name_color)
                     .child(stock.name.clone()),
             )
             .child(
                 div()
-                    .text_size(px(15.0))
-                    .line_height(px(17.0))
+                    .text_size(px(pm.big))
+                    .line_height(px(pm.big_line))
                     .font_weight(FontWeight::BOLD)
                     .text_color(stock_color)
                     .child(stock.percent_text.clone()),
@@ -632,8 +553,8 @@ fn preview_stock_style(style: TaskbarStockStyle, stock: &StockDisplay) -> AnyEle
             .items_center()
             .child(
                 div()
-                    .text_size(px(10.5))
-                    .line_height(px(12.0))
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.tight_line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(name_color)
                     .child(stock.name.clone()),
@@ -645,16 +566,16 @@ fn preview_stock_style(style: TaskbarStockStyle, stock: &StockDisplay) -> AnyEle
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .line_height(px(13.0))
+                            .text_size(px(pm.ordinary))
+                            .line_height(px(pm.tight_line))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(name_color)
                             .child(stock.price_text.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .line_height(px(13.0))
+                            .text_size(px(pm.ordinary))
+                            .line_height(px(pm.tight_line))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(stock_color)
                             .child(stock.percent_text.clone()),
@@ -672,16 +593,16 @@ fn preview_stock_style(style: TaskbarStockStyle, stock: &StockDisplay) -> AnyEle
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(10.0))
-                            .line_height(px(12.0))
+                            .text_size(px(pm.ordinary))
+                            .line_height(px(pm.tight_line))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(name_color)
                             .child(stock.name.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .line_height(px(13.0))
+                            .text_size(px(pm.ordinary))
+                            .line_height(px(pm.tight_line))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(stock_color)
                             .child(stock.percent_text.clone()),
@@ -695,37 +616,23 @@ fn preview_stock_style(style: TaskbarStockStyle, stock: &StockDisplay) -> AnyEle
             .gap(px(4.0))
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(name_color)
                     .child(stock.name.clone()),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(pm.ordinary))
+                    .line_height(px(pm.line))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(stock_color)
                     .child(stock.minimal_text.clone()),
             )
             .into_any_element(),
     };
-    if style == TaskbarStockStyle::RoundedCapsule {
-        preview_shell(
-            div()
-                .flex()
-                .items_center()
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(12.0))
-                .bg(preview_rgba(stock.color, 42))
-                .border_1()
-                .border_color(preview_rgba(stock.color, 115))
-                .child(inner)
-                .into_any_element(),
-        )
-    } else {
-        preview_shell(inner)
-    }
+    preview_shell(inner)
 }
 
 fn render_style_card(
@@ -899,6 +806,24 @@ impl SettingsView {
         let offset_x = self.ui_state.taskbar_offset_x();
         let token_style = cfg.taskbar.token_style;
         let stock_style = cfg.taskbar.stock_style;
+        let text_size = cfg.taskbar.text_size;
+
+        let size_options = [
+            (TaskbarTextSize::Large, "大", 0),
+            (TaskbarTextSize::Small, "小", 1),
+        ];
+        let mut size_group = div().flex().items_center().gap(px(4.0));
+        for (size, label, idx) in size_options {
+            size_group = size_group.child(segment_button(
+                ElementId::named_usize("tb-text-size", idx),
+                label.to_string(),
+                text_size == size,
+                cx.listener(move |this, _, _, cx| {
+                    this.ui_state.set_taskbar_text_size(size);
+                    cx.notify();
+                }),
+            ));
+        }
 
         let modes = [
             (TaskbarBoundsMode::Lightweight, "轻量估算", 0),
@@ -1002,6 +927,8 @@ impl SettingsView {
                 ),
             ))
             .child(row_divider())
+            .child(setting_row("文字大小", size_group.into_any_element()))
+            .child(row_divider())
             .child(setting_row("任务栏边界探测", mode_group.into_any_element()))
             .child(row_divider())
             .child(setting_row("任务栏水平偏移", offset_control));
@@ -1015,7 +942,7 @@ impl SettingsView {
                 ElementId::named_usize("tb-token-style", idx),
                 token_style_label(style),
                 token_style == style,
-                preview_token_style(style, &token_preview, token_icon),
+                preview_token_style(style, &token_preview, token_icon, text_size),
                 cx.listener(move |this, _, _, cx| {
                     this.ui_state.set_taskbar_token_style(style);
                     cx.notify();
@@ -1028,7 +955,7 @@ impl SettingsView {
                 ElementId::named_usize("tb-stock-style", idx),
                 stock_style_label(style),
                 stock_style == style,
-                preview_stock_style(style, &stock_preview),
+                preview_stock_style(style, &stock_preview, text_size),
                 cx.listener(move |this, _, _, cx| {
                     this.ui_state.set_taskbar_stock_style(style);
                     cx.notify();

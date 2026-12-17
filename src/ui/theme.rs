@@ -332,10 +332,55 @@ fn classify_display_period(win: &QuotaWindow) -> QuotaDisplayPeriod {
     }
 }
 
-/// 仅在展示层按周期稳定排序：小时 → 周 → 月 → 未知，同周期保留原顺序
+fn is_agy_snapshot(snap: &QuotaSnapshot) -> bool {
+    let id = snap.provider_id.to_ascii_lowercase();
+    let name = snap.display_name.to_ascii_lowercase();
+    id == "agy"
+        || id == "antigravity"
+        || id.contains("antigravity")
+        || name.contains("antigravity")
+        || name.contains("agy")
+}
+
+fn agy_pool_key(win: &QuotaWindow) -> &'static str {
+    let id = win.id.to_ascii_lowercase();
+    let label = win.label.to_ascii_lowercase();
+    if id.contains("gemini") || label.contains("gemini") {
+        "gemini"
+    } else if id.contains("claude")
+        || id.contains("gpt")
+        || id.starts_with("3p")
+        || label.contains("claude")
+        || label.contains("gpt")
+    {
+        "claude_gpt"
+    } else {
+        "other"
+    }
+}
+
+/// 仅在展示层稳定排序：Agy 先按池首次出现顺序分组，池内小时 → 周 → 月 → 未知；
+/// 其他数据源保持全局小时 → 周 → 月 → 未知。同周期保留原顺序，缺周期不补位。
 pub fn ordered_windows_for_display(snap: &QuotaSnapshot) -> Vec<&QuotaWindow> {
     let mut windows: Vec<&QuotaWindow> = snap.windows.iter().collect();
-    windows.sort_by_key(|win| classify_display_period(win));
+    if is_agy_snapshot(snap) {
+        let mut pool_order: Vec<&'static str> = Vec::new();
+        for win in &windows {
+            let pool = agy_pool_key(win);
+            if !pool_order.contains(&pool) {
+                pool_order.push(pool);
+            }
+        }
+        windows.sort_by_key(|win| {
+            let pool_idx = pool_order
+                .iter()
+                .position(|pool| *pool == agy_pool_key(win))
+                .unwrap_or(usize::MAX);
+            (pool_idx, classify_display_period(win))
+        });
+    } else {
+        windows.sort_by_key(|win| classify_display_period(win));
+    }
     windows
 }
 

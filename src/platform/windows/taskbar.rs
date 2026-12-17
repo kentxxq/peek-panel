@@ -58,13 +58,14 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::core::app_identity;
 use crate::core::config::{
-    ProviderConfig, TaskbarBoundsMode, TaskbarStockStyle, TaskbarTokenStyle,
+    ProviderConfig, TaskbarBoundsMode, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
 use crate::core::model::{BoardDisplayState, DockEdge, QuotaSnapshot};
 use crate::core::scheduler::SnapshotStore;
 use crate::core::taskbar::{
-    RING_BOTTOM_SPAN, RING_BOTTOM_START, RING_TOP_SPAN, RING_TOP_START, StockDisplay, TokenDisplay,
-    stock_display, token_display,
+    RING_BOTTOM_SPAN, RING_BOTTOM_START, RING_BOX, RING_ICON, RING_RADIUS, RING_STROKE, RING_TOP_SPAN,
+    RING_TOP_START, StockDisplay, TokenDisplay, stock_color_for_theme, stock_display, token_display,
+    token_progress_rows,
 };
 use crate::platform::UiRuntimeState;
 use crate::platform::windows::autostart::is_taskbar_light_theme;
@@ -73,30 +74,89 @@ use crate::platform::windows::tray::TrayHandle;
 
 const WM_TASKBAR_REDRAW: u32 = WM_APP + 31;
 
-// 逻辑像素布局常量：测量与 Direct2D 绘制共用同一组参数，保证避让宽度与实际绘制一致。
-const CELL_PAD_X: f32 = 4.0;
-const CAPSULE_PAD_X: f32 = 6.0;
-const ICON_SIZE: f32 = 14.0;
+// 100% 逻辑像素布局常量：测量与 Direct2D 绘制共用同一组指标，保证避让宽度与实际绘制一致。
+const STRIP_PAD_Y: f32 = 1.0;
+const STRIP_PAD_X: f32 = 2.0;
+const DEV_BADGE_W: f32 = 20.0;
 const ICON_GAP: f32 = 3.5;
 const TEXT_GAP: f32 = 4.0;
-const SIGNAL_BAR_W: f32 = 3.0;
-const SIGNAL_BAR_GAP: f32 = 1.5;
-const SIGNAL_BARS: usize = 4;
-const SIGNAL_W: f32 =
-    SIGNAL_BAR_W * SIGNAL_BARS as f32 + SIGNAL_BAR_GAP * (SIGNAL_BARS - 1) as f32;
-const SIGNAL_BAR_HEIGHTS: [f32; SIGNAL_BARS] = [3.5, 5.5, 7.5, 10.0];
-const SIGNAL_ROW_H: f32 = 10.0;
-const SIGNAL_ROW_GAP: f32 = 2.5;
 const PROGRESS_W: f32 = 24.0;
 const PROGRESS_LABEL_GAP: f32 = 2.5;
-const RING_BOX: f32 = 26.0;
-const RING_RADIUS: f32 = 10.0;
-const RING_ICON: f32 = 13.0;
 const CHART_W: f32 = 42.0;
-const FONT_SMALL: f32 = 9.5;
-const FONT_NAME: f32 = 10.5;
-const FONT_VALUE: f32 = 11.5;
-const FONT_BIG: f32 = 15.0;
+const LARGE_FONT: f32 = 14.0;
+const LARGE_BIG: f32 = 18.0;
+const LARGE_ICON: f32 = 18.0;
+const LARGE_ITEM_GAP: f32 = 4.0;
+const SMALL_FONT: f32 = 12.0;
+const SMALL_BIG: f32 = 16.0;
+const SMALL_ICON: f32 = 16.0;
+const SMALL_ITEM_GAP: f32 = 8.0;
+
+/// 按 DPI、可用高度与文字大小档位计算的绘制/测宽共享指标（物理像素）
+#[derive(Clone, Copy)]
+struct StripMetrics {
+    dpi: f32,
+    /// 双环与辅助图形随可用高度等比缩放的基准倍率（不随文字大小档位变化）
+    size: f32,
+    font_small: f32,
+    font_name: f32,
+    font_value: f32,
+    font_big: f32,
+    icon: f32,
+    icon_gap: f32,
+    text_gap: f32,
+    progress_w: f32,
+    progress_label_gap: f32,
+    chart_w: f32,
+    ring_box: f32,
+    ring_radius: f32,
+    ring_stroke: f32,
+    ring_icon: f32,
+    /// 相邻普通数据项的实际内容间距（大档 4、小档 8）
+    item_gap: f32,
+}
+
+impl StripMetrics {
+    fn new(dpi: f32, strip_h: i32, text_size: TaskbarTextSize) -> Self {
+        let dpi = dpi.max(0.5);
+        // 环框是最高内容，可用高度不足时等比缩小，保证不溢出任务栏
+        let available_logical = strip_h as f32 / dpi;
+        let fit = (available_logical / RING_BOX).clamp(0.5, 1.0);
+        let size = dpi * fit;
+        let (font, big, icon, item_gap) = match text_size {
+            TaskbarTextSize::Large => (LARGE_FONT, LARGE_BIG, LARGE_ICON, LARGE_ITEM_GAP),
+            TaskbarTextSize::Small => (SMALL_FONT, SMALL_BIG, SMALL_ICON, SMALL_ITEM_GAP),
+        };
+        Self {
+            dpi,
+            size,
+            font_small: font * size,
+            font_name: font * size,
+            font_value: font * size,
+            font_big: big * size,
+            icon: icon * size,
+            icon_gap: ICON_GAP * size,
+            text_gap: TEXT_GAP * size,
+            progress_w: PROGRESS_W * size,
+            progress_label_gap: PROGRESS_LABEL_GAP * size,
+            chart_w: CHART_W * size,
+            ring_box: RING_BOX * size,
+            ring_radius: RING_RADIUS * size,
+            ring_stroke: RING_STROKE * size,
+            ring_icon: RING_ICON * size,
+            item_gap: item_gap * size,
+        }
+    }
+}
+
+/// DEV 徽标槽位（徽标本体宽度 + 与首个数据项一致的间距）
+fn dev_badge_slot(dpi: f32, item_gap: f32) -> f32 {
+    if app_identity::IS_DEV {
+        (DEV_BADGE_W * dpi).round().max(16.0) + item_gap
+    } else {
+        0.0
+    }
+}
 
 struct TaskbarContext {
     ui_state: Arc<UiRuntimeState>,
@@ -185,7 +245,6 @@ struct PaintState {
     last_visible: bool,
     last_items: usize,
     last_light: Option<bool>,
-    last_hovered: bool,
     last_store_ver: u64,
     last_ui_ver: u64,
 }
@@ -310,6 +369,7 @@ unsafe fn run_taskbar_loop(
                 let offset_x = ui_state.taskbar_offset_x();
                 let token_style = cfg.taskbar.token_style;
                 let stock_style = cfg.taskbar.stock_style;
+                let text_size = cfg.taskbar.text_size;
                 let cfg_sig = (
                     max_items,
                     avoid_overlap,
@@ -317,6 +377,7 @@ unsafe fn run_taskbar_loop(
                     offset_x,
                     token_style,
                     stock_style,
+                    text_size,
                 );
                 let config_changed = !last_enabled || last_taskbar_cfg != Some(cfg_sig);
 
@@ -335,7 +396,7 @@ unsafe fn run_taskbar_loop(
                     max_items,
                     token_style,
                     stock_style,
-                    hovered,
+                    text_size,
                     freeze_recovery,
                     config_changed,
                     ver,
@@ -447,7 +508,7 @@ fn layout_and_paint(
     max_items: usize,
     token_style: TaskbarTokenStyle,
     stock_style: TaskbarStockStyle,
-    hovered: bool,
+    text_size: TaskbarTextSize,
     freeze_recovery: bool,
     config_changed: bool,
     store_ver: u64,
@@ -500,6 +561,11 @@ fn layout_and_paint(
         return;
     }
 
+    let pad_y = (STRIP_PAD_Y * scale).round() as i32;
+    let strip_h = (bar_h - pad_y * 2).max(16);
+    let strip_y = (bar_h - strip_h) / 2;
+    let metrics = StripMetrics::new(scale, strip_h, text_size);
+
     let measure_factory = renderer.as_deref().map(|r| r.dwrite_factory.clone());
     let measure_family = renderer
         .as_deref()
@@ -512,23 +578,22 @@ fn layout_and_paint(
                 cell,
                 token_style,
                 stock_style,
-                scale,
+                &metrics,
                 measure_factory.as_ref(),
                 measure_family,
             )
         })
         .collect();
 
-    let pad_x = (6.0 * scale).round() as i32;
+    let pad_x = (STRIP_PAD_X * scale).round() as i32;
+    let item_gap = metrics.item_gap.round() as i32;
     let gap = (8.0 * scale).round() as i32;
-    // DEV 版在状态条最左侧预留紧凑 DEV 徽标宽度（含徽标本体与右侧间距）
+    // DEV 版在状态条最左侧预留紧凑 DEV 徽标宽度（含与首个数据项一致的间距）
     let extra_width = if app_identity::IS_DEV {
-        (28.0 * scale).round() as i32
+        dev_badge_slot(scale, item_gap as f32).round() as i32
     } else {
         0
     };
-    let strip_h = (bar_h - (8.0 * scale).round() as i32).max(24);
-    let strip_y = (bar_h - strip_h) / 2;
 
     // 锚定在 TrayNotifyWnd（系统托盘与时钟）正左侧，留出 8px 呼吸间距
     let tray_left_in_shell = unsafe {
@@ -557,6 +622,7 @@ fn layout_and_paint(
         pad_x,
         extra_width,
         gap,
+        item_gap,
         avoid_overlap,
         bounds_mode,
         offset_x,
@@ -620,7 +686,6 @@ fn layout_and_paint(
         || size_changed
         || items != paint_state.last_items
         || paint_state.last_light != Some(light)
-        || hovered != paint_state.last_hovered
         || store_ver != paint_state.last_store_ver
         || ui_ver != paint_state.last_ui_ver;
 
@@ -632,9 +697,8 @@ fn layout_and_paint(
             hwnd,
             strip_w,
             strip_h,
-            scale,
+            &metrics,
             light,
-            hovered,
             token_style,
             stock_style,
             visible_cells,
@@ -643,7 +707,6 @@ fn layout_and_paint(
         );
         paint_state.last_items = items;
         paint_state.last_light = Some(light);
-        paint_state.last_hovered = hovered;
         paint_state.last_store_ver = store_ver;
         paint_state.last_ui_ver = ui_ver;
     }
@@ -764,11 +827,12 @@ struct D2DStripRenderer {
     render_target: Option<ID2D1DCRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
     icon_bitmaps: Option<CachedIconBitmaps>,
-    cached_scale_q: i32,
+    cached_metrics_key: (i32, i32, i32, i32, i32, i32),
     fmt_small: Option<IDWriteTextFormat>,
     fmt_name: Option<IDWriteTextFormat>,
     fmt_val: Option<IDWriteTextFormat>,
     fmt_big: Option<IDWriteTextFormat>,
+    fmt_big_name: Option<IDWriteTextFormat>,
     fmt_badge: Option<IDWriteTextFormat>,
     generic_icon: Option<ID2D1PathGeometry>,
     font_family: PCWSTR,
@@ -801,11 +865,12 @@ impl D2DStripRenderer {
             render_target: None,
             brush: None,
             icon_bitmaps: None,
-            cached_scale_q: 0,
+            cached_metrics_key: (0, 0, 0, 0, 0, 0),
             fmt_small: None,
             fmt_name: None,
             fmt_val: None,
             fmt_big: None,
+            fmt_big_name: None,
             fmt_badge: None,
             generic_icon: None,
             font_family,
@@ -853,41 +918,52 @@ impl D2DStripRenderer {
         true
     }
 
-    fn ensure_scaled_resources(&mut self, scale: f32) -> bool {
-        let scale_q = (scale * 100.0).round() as i32;
+    fn ensure_scaled_resources(&mut self, metrics: &StripMetrics) -> bool {
+        let key = (
+            (metrics.font_small * 100.0).round() as i32,
+            (metrics.font_name * 100.0).round() as i32,
+            (metrics.font_value * 100.0).round() as i32,
+            (metrics.font_big * 100.0).round() as i32,
+            (metrics.icon * 100.0).round() as i32,
+            (metrics.dpi * 100.0).round() as i32,
+        );
         let badge_ready = !app_identity::IS_DEV || self.fmt_badge.is_some();
-        if self.cached_scale_q == scale_q
+        if self.cached_metrics_key == key
             && self.fmt_small.is_some()
             && self.fmt_name.is_some()
             && self.fmt_val.is_some()
             && self.fmt_big.is_some()
+            && self.fmt_big_name.is_some()
             && self.generic_icon.is_some()
             && badge_ready
         {
             return true;
         }
-        let make = |size: f32, weight: DWRITE_FONT_WEIGHT| {
+        let make = |font_size: f32, weight: DWRITE_FONT_WEIGHT| {
             create_dwrite_format(
                 &self.dwrite_factory,
                 self.font_family,
                 weight,
-                (size * scale).max(1.0),
+                font_size.max(1.0),
             )
         };
-        let Ok(fmt_small) = make(FONT_SMALL, DWRITE_FONT_WEIGHT_MEDIUM) else {
+        let Ok(fmt_small) = make(metrics.font_small, DWRITE_FONT_WEIGHT_MEDIUM) else {
             return false;
         };
-        let Ok(fmt_name) = make(FONT_NAME, DWRITE_FONT_WEIGHT_MEDIUM) else {
+        let Ok(fmt_name) = make(metrics.font_name, DWRITE_FONT_WEIGHT_MEDIUM) else {
             return false;
         };
-        let Ok(fmt_val) = make(FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM) else {
+        let Ok(fmt_val) = make(metrics.font_value, DWRITE_FONT_WEIGHT_MEDIUM) else {
             return false;
         };
-        let Ok(fmt_big) = make(FONT_BIG, DWRITE_FONT_WEIGHT_BOLD) else {
+        let Ok(fmt_big) = make(metrics.font_big, DWRITE_FONT_WEIGHT_BOLD) else {
+            return false;
+        };
+        let Ok(fmt_big_name) = make(metrics.font_big, DWRITE_FONT_WEIGHT_MEDIUM) else {
             return false;
         };
         let fmt_badge = if app_identity::IS_DEV {
-            let badge_size = (9.0 * scale).max(8.0);
+            let badge_size = (9.0 * metrics.dpi).max(8.0);
             match create_dwrite_format(
                 &self.dwrite_factory,
                 self.font_family,
@@ -900,14 +976,15 @@ impl D2DStripRenderer {
         } else {
             None
         };
-        let Ok(generic_icon) = build_generic_geometry(&self.d2d_factory, scale) else {
+        let Ok(generic_icon) = build_generic_geometry(&self.d2d_factory, metrics.icon / 14.0) else {
             return false;
         };
-        self.cached_scale_q = scale_q;
+        self.cached_metrics_key = key;
         self.fmt_small = Some(fmt_small);
         self.fmt_name = Some(fmt_name);
         self.fmt_val = Some(fmt_val);
         self.fmt_big = Some(fmt_big);
+        self.fmt_big_name = Some(fmt_big_name);
         self.fmt_badge = fmt_badge;
         self.generic_icon = Some(generic_icon);
         true
@@ -919,15 +996,14 @@ impl D2DStripRenderer {
         mem_dc: HDC,
         w: i32,
         h: i32,
-        scale: f32,
+        metrics: &StripMetrics,
         light: bool,
-        hovered: bool,
         token_style: TaskbarTokenStyle,
         stock_style: TaskbarStockStyle,
         cells: &[StripCell],
         widths: &[i32],
     ) -> bool {
-        if !self.ensure_scaled_resources(scale) {
+        if !self.ensure_scaled_resources(metrics) {
             return false;
         }
         let dwrite_factory = self.dwrite_factory.clone();
@@ -937,13 +1013,14 @@ impl D2DStripRenderer {
             if !self.ensure_targets() {
                 return false;
             }
-            let (Some(rt), Some(brush), Some(fmt_small), Some(fmt_name), Some(fmt_val), Some(fmt_big)) = (
+            let (Some(rt), Some(brush), Some(fmt_small), Some(fmt_name), Some(fmt_val), Some(fmt_big), Some(fmt_big_name)) = (
                 self.render_target.as_ref(),
                 self.brush.as_ref(),
                 self.fmt_small.as_ref(),
                 self.fmt_name.as_ref(),
                 self.fmt_val.as_ref(),
                 self.fmt_big.as_ref(),
+                self.fmt_big_name.as_ref(),
             ) else {
                 return false;
             };
@@ -957,11 +1034,12 @@ impl D2DStripRenderer {
                     fmt_name,
                     fmt_val,
                     fmt_big,
+                    fmt_big_name,
                     fmt_badge: self.fmt_badge.as_ref(),
                     icon_bitmaps: self.icon_bitmaps.as_ref(),
                     generic_icon: self.generic_icon.as_ref(),
                     round_stroke: round_stroke.as_ref(),
-                    scale,
+                    metrics: *metrics,
                     light,
                     colors: StripColors::for_theme(light),
                 };
@@ -970,7 +1048,6 @@ impl D2DStripRenderer {
                     mem_dc,
                     w,
                     h,
-                    hovered,
                     token_style,
                     stock_style,
                     cells,
@@ -1104,14 +1181,13 @@ fn measure_text_px(
     factory: Option<&IDWriteFactory>,
     family: PCWSTR,
     text: &str,
-    logical_size: f32,
+    font_size: f32,
     weight: DWRITE_FONT_WEIGHT,
-    scale: f32,
 ) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
-    let font_size = (logical_size * scale).max(1.0);
+    let font_size = font_size.max(1.0);
     if let Some(factory) = factory
         && let Ok(format) = create_dwrite_format(factory, family, weight, font_size)
     {
@@ -1133,131 +1209,109 @@ fn measure_text_px(
         * font_size
 }
 
-fn token_progress_labels(display: &TokenDisplay) -> Vec<&'static str> {
-    if display.secondary_used.is_some() {
-        vec!["5h", "7d"]
-    } else if display.primary_used.is_some() && !display.primary_label.is_empty() {
-        vec![display.primary_label]
-    } else {
-        Vec::new()
-    }
-}
-
-fn cell_pad_for_capsule(capsule: bool) -> f32 {
-    if capsule {
-        CAPSULE_PAD_X
-    } else {
-        CELL_PAD_X
-    }
-}
-
 fn measure_cell_width(
     cell: &StripCell,
     token_style: TaskbarTokenStyle,
     stock_style: TaskbarStockStyle,
-    scale: f32,
+    metrics: &StripMetrics,
     factory: Option<&IDWriteFactory>,
     family: PCWSTR,
 ) -> i32 {
+    let m = metrics;
     let measure = |text: &str, size: f32, weight: DWRITE_FONT_WEIGHT| {
-        measure_text_px(factory, family, text, size, weight, scale)
+        measure_text_px(factory, family, text, size, weight)
     };
     let total = match cell {
         StripCell::Token(token) => {
-            let capsule = token_style == TaskbarTokenStyle::RoundedCapsule;
             let display = &token.display;
-            let icon = ICON_SIZE * scale;
-            let icon_part = icon + ICON_GAP * scale;
-            let content = match token_style {
-                TaskbarTokenStyle::CompactSingle | TaskbarTokenStyle::RoundedCapsule => {
-                    icon_part + measure(&display.single_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM)
+            let icon_part = m.icon + m.icon_gap;
+            match token_style {
+                TaskbarTokenStyle::CompactSingle => {
+                    icon_part
+                        + measure(&display.single_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM)
                 }
                 TaskbarTokenStyle::TwoLine => {
                     let width1 =
-                        measure(&display.line1_text, FONT_SMALL, DWRITE_FONT_WEIGHT_MEDIUM);
+                        measure(&display.line1_text, m.font_small, DWRITE_FONT_WEIGHT_MEDIUM);
                     let width2 = display
                         .line2_text
                         .as_deref()
-                        .map_or(0.0, |text| measure(text, FONT_SMALL, DWRITE_FONT_WEIGHT_MEDIUM));
+                        .map_or(0.0, |text| {
+                            measure(text, m.font_small, DWRITE_FONT_WEIGHT_MEDIUM)
+                        });
                     icon_part + width1.max(width2)
                 }
                 TaskbarTokenStyle::BigDigits => {
-                    icon_part + measure(&display.single_text, FONT_BIG, DWRITE_FONT_WEIGHT_BOLD)
-                }
-                TaskbarTokenStyle::SignalBars => {
-                    if display.primary_used.is_some() {
-                        icon_part + SIGNAL_W * scale
-                    } else {
-                        icon_part
-                            + measure(&display.single_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM)
-                    }
+                    icon_part
+                        + measure(&display.single_text, m.font_big, DWRITE_FONT_WEIGHT_BOLD)
                 }
                 TaskbarTokenStyle::ProgressBars => {
                     if display.primary_used.is_some() {
-                        let labels = token_progress_labels(display);
-                        let label_part = if labels.is_empty() {
-                            0.0
+                        let rows = token_progress_rows(display);
+                        let label_w = rows
+                            .iter()
+                            .map(|row| {
+                                if row.period.is_empty() {
+                                    0.0
+                                } else {
+                                    measure(row.period, m.font_small, DWRITE_FONT_WEIGHT_MEDIUM)
+                                }
+                            })
+                            .fold(0.0, f32::max);
+                        let label_part = if label_w > 0.0 {
+                            label_w + m.progress_label_gap
                         } else {
-                            let label_w = labels
-                                .iter()
-                                .map(|label| {
-                                    measure(label, FONT_SMALL, DWRITE_FONT_WEIGHT_MEDIUM)
-                                })
-                                .fold(0.0, f32::max);
-                            label_w + PROGRESS_LABEL_GAP * scale
+                            0.0
                         };
-                        icon_part + label_part + PROGRESS_W * scale
+                        icon_part + label_part + m.progress_w
                     } else {
                         icon_part
-                            + measure(&display.single_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM)
+                            + measure(&display.single_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM)
                     }
                 }
                 TaskbarTokenStyle::Rings => {
                     if display.primary_used.is_some() {
-                        RING_BOX * scale
+                        m.ring_box
                     } else {
                         icon_part
-                            + measure(&display.single_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM)
+                            + measure(&display.single_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM)
                     }
                 }
-            };
-            content + 2.0 * cell_pad_for_capsule(capsule) * scale
+            }
         }
         StripCell::Stock(stock) => {
-            let capsule = stock_style == TaskbarStockStyle::RoundedCapsule;
-            let name_w = measure(&stock.name, FONT_NAME, DWRITE_FONT_WEIGHT_MEDIUM);
-            let pct_w = measure(&stock.percent_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
-            let content = match stock_style {
-                TaskbarStockStyle::CompactSingle
-                | TaskbarStockStyle::RoundedCapsule
-                | TaskbarStockStyle::MinimalChange => {
+            let name_w = measure(&stock.name, m.font_name, DWRITE_FONT_WEIGHT_MEDIUM);
+            let pct_w = measure(&stock.percent_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
+            match stock_style {
+                TaskbarStockStyle::CompactSingle | TaskbarStockStyle::MinimalChange => {
                     let value = if stock_style == TaskbarStockStyle::MinimalChange {
                         &stock.minimal_text
                     } else {
                         &stock.percent_text
                     };
-                    let value_w = measure(value, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
-                    name_w + TEXT_GAP * scale + value_w
+                    let value_w = measure(value, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
+                    name_w + m.text_gap + value_w
                 }
                 TaskbarStockStyle::TwoLine => name_w.max(pct_w),
                 TaskbarStockStyle::BigDigits => {
-                    let small_name = measure(&stock.name, FONT_SMALL, DWRITE_FONT_WEIGHT_MEDIUM);
-                    small_name.max(measure(
+                    let big_name_w =
+                        measure(&stock.name, m.font_big, DWRITE_FONT_WEIGHT_MEDIUM);
+                    let big_pct_w = measure(
                         &stock.percent_text,
-                        FONT_BIG,
+                        m.font_big,
                         DWRITE_FONT_WEIGHT_BOLD,
-                    ))
+                    );
+                    big_name_w + m.text_gap + big_pct_w
                 }
                 TaskbarStockStyle::PriceQuote => {
                     let price_w =
-                        measure(&stock.price_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
-                    name_w.max(price_w + TEXT_GAP * scale + pct_w)
+                        measure(&stock.price_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
+                    name_w.max(price_w + m.text_gap + pct_w)
                 }
                 TaskbarStockStyle::IntradayChart => {
-                    name_w.max(pct_w) + TEXT_GAP * scale + CHART_W * scale
+                    name_w.max(pct_w) + m.text_gap + m.chart_w
                 }
-            };
-            content + 2.0 * cell_pad_for_capsule(capsule) * scale
+            }
         }
     };
     total.ceil().max(1.0) as i32
@@ -1297,11 +1351,12 @@ struct StripDrawCtx<'a> {
     fmt_name: &'a IDWriteTextFormat,
     fmt_val: &'a IDWriteTextFormat,
     fmt_big: &'a IDWriteTextFormat,
+    fmt_big_name: &'a IDWriteTextFormat,
     fmt_badge: Option<&'a IDWriteTextFormat>,
     icon_bitmaps: Option<&'a CachedIconBitmaps>,
     generic_icon: Option<&'a ID2D1PathGeometry>,
     round_stroke: Option<&'a ID2D1StrokeStyle>,
-    scale: f32,
+    metrics: StripMetrics,
     light: bool,
     colors: StripColors,
 }
@@ -1314,12 +1369,15 @@ impl StripDrawCtx<'_> {
             text,
             size,
             weight,
-            self.scale,
         )
     }
 
     fn solid(&self, rgb: (u8, u8, u8)) -> D2D1_COLOR_F {
         rgba_f(rgb.0, rgb.1, rgb.2, 255)
+    }
+
+    fn severity(&self, used_percent: f32, is_error: bool) -> (u8, u8, u8) {
+        severity_rgb(used_percent, is_error, self.light)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1377,7 +1435,7 @@ impl StripDrawCtx<'_> {
         } else if let Some(geometry) = self.generic_icon {
             let cx = (left + size * 0.5).round();
             let cy = center_y.round();
-            let stroke = (1.35 * self.scale).max(1.25);
+            let stroke = (1.35 * self.metrics.icon / 18.0).max(1.25);
             unsafe {
                 self.brush.SetColor(&self.solid(self.colors.generic_rgb));
                 self.rt
@@ -1386,96 +1444,6 @@ impl StripDrawCtx<'_> {
                     .rt
                     .DrawGeometry(geometry, self.brush, stroke, self.round_stroke);
                 self.rt.SetTransform(&Matrix3x2::identity());
-            }
-        }
-    }
-
-    fn draw_chip(&self, left: f32, top: f32, width: f32, height: f32, radius: f32, accent: (u8, u8, u8)) {
-        if width <= 0.0 || height <= 0.0 {
-            return;
-        }
-        let chip = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left,
-                top,
-                right: left + width,
-                bottom: top + height,
-            },
-            radiusX: radius,
-            radiusY: radius,
-        };
-        unsafe {
-            self.brush
-                .SetColor(&rgba_f(accent.0, accent.1, accent.2, 42));
-            self.rt.FillRoundedRectangle(&chip, self.brush);
-            self.brush
-                .SetColor(&rgba_f(accent.0, accent.1, accent.2, 115));
-            let stroke = (1.0 * self.scale).max(1.0);
-            let _ = self
-                .rt
-                .DrawRoundedRectangle(&chip, self.brush, stroke, self.round_stroke);
-        }
-    }
-
-    fn fill_rounded_rect(
-        &self,
-        left: f32,
-        top: f32,
-        width: f32,
-        height: f32,
-        radius: f32,
-        color: D2D1_COLOR_F,
-    ) {
-        if width <= 0.0 || height <= 0.0 {
-            return;
-        }
-        let rect = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left,
-                top,
-                right: left + width,
-                bottom: top + height,
-            },
-            radiusX: radius,
-            radiusY: radius,
-        };
-        unsafe {
-            self.brush.SetColor(&color);
-            self.rt.FillRoundedRectangle(&rect, self.brush);
-        }
-    }
-
-    fn draw_signal_layer(
-        &self,
-        left: f32,
-        bottom: f32,
-        percent: f32,
-        rgb: (u8, u8, u8),
-    ) {
-        let s = self.scale;
-        let track = self.colors.track_rgba;
-        let track_color = rgba_f(track.0, track.1, track.2, track.3);
-        let fill_color = self.solid(rgb);
-        let bar_w = SIGNAL_BAR_W * s;
-        let step = (SIGNAL_BAR_W + SIGNAL_BAR_GAP) * s;
-        for (index, logical_height) in SIGNAL_BAR_HEIGHTS.iter().enumerate() {
-            let bar_h = logical_height * s;
-            let x = left + index as f32 * step;
-            let top = bottom - bar_h;
-            let radius = (bar_w * 0.5).min(bar_h * 0.5);
-            self.fill_rounded_rect(x, top, bar_w, bar_h, radius, track_color);
-            let ratio =
-                (percent * SIGNAL_BARS as f32 / 100.0 - index as f32).clamp(0.0, 1.0);
-            if ratio > 0.0 {
-                let fill_h = (bar_h * ratio).max(1.0 * s).min(bar_h);
-                self.fill_rounded_rect(
-                    x,
-                    bottom - fill_h,
-                    bar_w,
-                    fill_h,
-                    radius.min(fill_h * 0.5),
-                    fill_color,
-                );
             }
         }
     }
@@ -1504,7 +1472,7 @@ impl StripDrawCtx<'_> {
             let ratio = (percent / 100.0).clamp(0.0, 1.0);
             if percent > 0.0 {
                 let fill_w = (width * ratio)
-                    .max(2.0 * self.scale)
+                    .max(2.0 * self.metrics.size)
                     .min(width);
                 let fill = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
@@ -1580,7 +1548,7 @@ impl StripDrawCtx<'_> {
             .map(|(_, price)| (price - stock.previous).abs())
             .fold(stock.previous * 0.001, f64::max)
             .max(1e-9);
-        let amp = (height * 0.5 - 1.5 * self.scale).max(1.0);
+        let amp = (height * 0.5 - 1.5 * self.metrics.size).max(1.0);
         let span = stock.span.max(1.0);
         let map = |(minute, price): (u16, f64)| {
             let ratio = (minute as f32 / span).clamp(0.0, 1.0);
@@ -1594,7 +1562,7 @@ impl StripDrawCtx<'_> {
                 track_rgba.2,
                 track_rgba.3,
             ));
-            let baseline_stroke = (1.0 * self.scale).max(1.0);
+            let baseline_stroke = (1.0 * self.metrics.dpi).max(1.0);
             let _ = self.rt.DrawLine(
                 Vector2::new(left, mid),
                 Vector2::new(left + width, mid),
@@ -1603,10 +1571,10 @@ impl StripDrawCtx<'_> {
                 self.round_stroke,
             );
             self.brush.SetColor(&self.solid(rgb));
-            let stroke = (1.35 * self.scale).max(1.1);
+            let stroke = (1.35 * self.metrics.size).max(1.1);
             if stock.points.len() == 1 {
                 let point = map(stock.points[0]);
-                let radius = (1.5 * self.scale).max(1.0);
+                let radius = (1.5 * self.metrics.size).max(1.0);
                 let dot = D2D1_ELLIPSE {
                     point,
                     radiusX: radius,
@@ -1635,40 +1603,26 @@ impl StripDrawCtx<'_> {
         display: &TokenDisplay,
         style: TaskbarTokenStyle,
         x: f32,
-        width: f32,
+        _width: f32,
         height: f32,
     ) {
-        let s = self.scale;
-        let capsule = style == TaskbarTokenStyle::RoundedCapsule;
-        let pad = cell_pad_for_capsule(capsule) * s;
-        let content_x = x + pad;
+        let m = self.metrics;
+        let content_x = x;
         let primary_num_rgb = if display.is_error {
-            (251, 113, 133)
+            self.severity(0.0, true)
         } else if let Some(used) = display.primary_used {
-            severity_rgb(used, false)
+            self.severity(used, false)
         } else {
             self.colors.val_rgb
         };
-        if capsule {
-            let accent = if display.is_error {
-                (251, 113, 133)
-            } else if let Some(used) = display.primary_used {
-                severity_rgb(used, false)
-            } else {
-                self.colors.generic_rgb
-            };
-            let chip_w = (width - 4.0 * s).max(0.0);
-            let chip_h = (height - 5.0 * s).max(0.0);
-            self.draw_chip(x + 2.0 * s, 2.5 * s, chip_w, chip_h, chip_h * 0.5, accent);
-        }
-        let icon_size = ICON_SIZE * s;
+        let icon_size = m.icon;
         let icon_left = content_x;
-        let after_icon = content_x + icon_size + ICON_GAP * s;
+        let after_icon = content_x + icon_size + m.icon_gap;
         let full_bottom = height;
         match style {
-            TaskbarTokenStyle::CompactSingle | TaskbarTokenStyle::RoundedCapsule => {
+            TaskbarTokenStyle::CompactSingle => {
                 self.draw_icon(icon, icon_left, height * 0.5, icon_size);
-                let text_w = self.measure(&display.single_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
+                let text_w = self.measure(&display.single_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
                 self.draw_text(
                     self.fmt_val,
                     &display.single_text,
@@ -1681,11 +1635,12 @@ impl StripDrawCtx<'_> {
             }
             TaskbarTokenStyle::TwoLine => {
                 self.draw_icon(icon, icon_left, height * 0.5, icon_size);
-                let line1_w = self.measure(&display.line1_text, FONT_SMALL, DWRITE_FONT_WEIGHT_MEDIUM);
+                let line1_w =
+                    self.measure(&display.line1_text, m.font_small, DWRITE_FONT_WEIGHT_MEDIUM);
                 if let Some(line2) = display.line2_text.as_deref() {
                     let line2_rgb = display
                         .secondary_used
-                        .map(|used| severity_rgb(used, false))
+                        .map(|used| self.severity(used, false))
                         .unwrap_or(self.colors.val_rgb);
                     self.draw_text(
                         self.fmt_small,
@@ -1696,7 +1651,8 @@ impl StripDrawCtx<'_> {
                         height * 0.5,
                         self.solid(primary_num_rgb),
                     );
-                    let line2_w = self.measure(line2, FONT_SMALL, DWRITE_FONT_WEIGHT_MEDIUM);
+                    let line2_w =
+                        self.measure(line2, m.font_small, DWRITE_FONT_WEIGHT_MEDIUM);
                     self.draw_text(
                         self.fmt_small,
                         line2,
@@ -1720,7 +1676,8 @@ impl StripDrawCtx<'_> {
             }
             TaskbarTokenStyle::BigDigits => {
                 self.draw_icon(icon, icon_left, height * 0.5, icon_size);
-                let text_w = self.measure(&display.single_text, FONT_BIG, DWRITE_FONT_WEIGHT_BOLD);
+                let text_w =
+                    self.measure(&display.single_text, m.font_big, DWRITE_FONT_WEIGHT_BOLD);
                 self.draw_text(
                     self.fmt_big,
                     &display.single_text,
@@ -1731,117 +1688,70 @@ impl StripDrawCtx<'_> {
                     self.solid(primary_num_rgb),
                 );
             }
-            TaskbarTokenStyle::SignalBars => {
-                self.draw_icon(icon, icon_left, height * 0.5, icon_size);
-                if let Some(primary) = display.primary_used {
-                    let row_h = SIGNAL_ROW_H * s;
-                    let row_gap = SIGNAL_ROW_GAP * s;
-                    let group_h = if display.secondary_used.is_some() {
-                        row_h * 2.0 + row_gap
-                    } else {
-                        row_h
-                    };
-                    let group_top = ((height - group_h) * 0.5).max(0.0);
-                    if let Some(secondary) = display.secondary_used {
-                        self.draw_signal_layer(
-                            after_icon,
-                            group_top + row_h,
-                            primary,
-                            severity_rgb(primary, false),
-                        );
-                        self.draw_signal_layer(
-                            after_icon,
-                            group_top + row_h + row_gap + row_h,
-                            secondary,
-                            severity_rgb(secondary, false),
-                        );
-                    } else {
-                        self.draw_signal_layer(
-                            after_icon,
-                            group_top + row_h,
-                            primary,
-                            severity_rgb(primary, false),
-                        );
-                    }
-                } else {
-                    let text_w = self.measure(&display.single_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
-                    self.draw_text(
-                        self.fmt_val,
-                        &display.single_text,
-                        after_icon,
-                        0.0,
-                        text_w,
-                        full_bottom,
-                        self.solid(primary_num_rgb),
-                    );
-                }
-            }
             TaskbarTokenStyle::ProgressBars => {
                 self.draw_icon(icon, icon_left, height * 0.5, icon_size);
-                if let Some(primary) = display.primary_used {
-                    let labels = token_progress_labels(display);
-                    let label_w = labels
+                if display.primary_used.is_some() {
+                    let rows = token_progress_rows(display);
+                    let label_w = rows
                         .iter()
-                        .map(|label| self.measure(label, FONT_SMALL, DWRITE_FONT_WEIGHT_MEDIUM))
-                        .fold(0.0, f32::max);
-                    let bars_x = if labels.is_empty() {
-                        after_icon
-                    } else {
-                        after_icon + label_w + PROGRESS_LABEL_GAP * s
-                    };
-                    let bar_w = PROGRESS_W * s;
-                    let bar_h = 4.0 * s;
-                    if let Some(secondary) = display.secondary_used {
-                        for (row_index, value) in [primary, secondary].into_iter().enumerate() {
-                            let row_top = row_index as f32 * height * 0.5;
-                            let row_bottom = row_top + height * 0.5;
-                            if let Some(label) = labels.get(row_index).copied() {
-                                let label_color = self.solid(self.colors.generic_rgb);
-                                self.draw_text(
-                                    self.fmt_small,
-                                    label,
-                                    after_icon,
-                                    row_top,
-                                    label_w,
-                                    row_bottom,
-                                    label_color,
-                                );
+                        .map(|row| {
+                            if row.period.is_empty() {
+                                0.0
+                            } else {
+                                self.measure(row.period, m.font_small, DWRITE_FONT_WEIGHT_MEDIUM)
                             }
-                            let bar_top = row_top + (height * 0.5 - bar_h) * 0.5;
-                            self.draw_bar(
-                                bars_x,
-                                bar_top,
-                                bar_w,
-                                bar_h,
-                                value,
-                                severity_rgb(value, false),
-                            );
-                        }
+                        })
+                        .fold(0.0, f32::max);
+                    let bars_x = if label_w > 0.0 {
+                        after_icon + label_w + m.progress_label_gap
                     } else {
-                        if let Some(label) = labels.first().copied() {
-                            let label_color = self.solid(self.colors.generic_rgb);
+                        after_icon
+                    };
+                    let bar_w = m.progress_w;
+                    let bar_h = (4.0 * m.size).max(2.0);
+                    let row_count = rows.len();
+                    for (row_index, row) in rows.iter().enumerate() {
+                        let row_top = if row_count == 1 {
+                            0.0
+                        } else {
+                            row_index as f32 * height * 0.5
+                        };
+                        let row_h = if row_count == 1 {
+                            full_bottom
+                        } else {
+                            height * 0.5
+                        };
+                        let row_bottom = row_top + row_h;
+                        if !row.period.is_empty() {
+                            let period_w = self.measure(
+                                row.period,
+                                m.font_small,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                            );
+                            let period_color = self.solid(self.colors.generic_rgb);
                             self.draw_text(
                                 self.fmt_small,
-                                label,
+                                row.period,
                                 after_icon,
-                                0.0,
-                                label_w,
-                                full_bottom,
-                                label_color,
+                                row_top,
+                                period_w,
+                                row_bottom,
+                                period_color,
                             );
                         }
-                        let bar_top = height * 0.5 - bar_h * 0.5;
+                        let bar_top = row_top + (row_h - bar_h) * 0.5;
                         self.draw_bar(
                             bars_x,
                             bar_top,
                             bar_w,
                             bar_h,
-                            primary,
-                            severity_rgb(primary, false),
+                            row.used_percent,
+                            self.severity(row.used_percent, false),
                         );
                     }
                 } else {
-                    let text_w = self.measure(&display.single_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
+                    let text_w =
+                        self.measure(&display.single_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
                     self.draw_text(
                         self.fmt_val,
                         &display.single_text,
@@ -1855,10 +1765,10 @@ impl StripDrawCtx<'_> {
             }
             TaskbarTokenStyle::Rings => {
                 if let Some(primary) = display.primary_used {
-                    let cx = content_x + RING_BOX * s * 0.5;
+                    let cx = content_x + m.ring_box * 0.5;
                     let cy = height * 0.5;
-                    let radius = RING_RADIUS * s;
-                    let stroke = 2.4 * s;
+                    let radius = m.ring_radius;
+                    let stroke = m.ring_stroke;
                     let track = self.track_arc_color();
                     if let Some(secondary) = display.secondary_used {
                         self.draw_arc(
@@ -1877,7 +1787,7 @@ impl StripDrawCtx<'_> {
                             stroke,
                             RING_TOP_START,
                             RING_TOP_SPAN * (primary / 100.0).clamp(0.0, 1.0),
-                            self.solid(severity_rgb(primary, false)),
+                            self.solid(self.severity(primary, false)),
                         );
                         self.draw_arc(
                             cx,
@@ -1895,7 +1805,7 @@ impl StripDrawCtx<'_> {
                             stroke,
                             RING_BOTTOM_START,
                             -RING_BOTTOM_SPAN * (secondary / 100.0).clamp(0.0, 1.0),
-                            self.solid(severity_rgb(secondary, false)),
+                            self.solid(self.severity(secondary, false)),
                         );
                     } else {
                         let full = std::f32::consts::TAU;
@@ -1907,19 +1817,15 @@ impl StripDrawCtx<'_> {
                             stroke,
                             -std::f32::consts::FRAC_PI_2,
                             full * (primary / 100.0).clamp(0.0, 1.0),
-                            self.solid(severity_rgb(primary, false)),
+                            self.solid(self.severity(primary, false)),
                         );
                     }
-                    let icon_size = RING_ICON * s;
-                    self.draw_icon(
-                        icon,
-                        cx - icon_size * 0.5,
-                        cy,
-                        icon_size,
-                    );
+                    let icon_size = m.ring_icon;
+                    self.draw_icon(icon, cx - icon_size * 0.5, cy, icon_size);
                 } else {
                     self.draw_icon(icon, icon_left, height * 0.5, icon_size);
-                    let text_w = self.measure(&display.single_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
+                    let text_w =
+                        self.measure(&display.single_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
                     self.draw_text(
                         self.fmt_val,
                         &display.single_text,
@@ -1942,35 +1848,23 @@ impl StripDrawCtx<'_> {
         width: f32,
         height: f32,
     ) {
-        let s = self.scale;
-        let capsule = style == TaskbarStockStyle::RoundedCapsule;
-        let pad = cell_pad_for_capsule(capsule) * s;
-        let content_x = x + pad;
-        let content_w = (width - pad * 2.0).max(0.0);
+        let m = self.metrics;
+        let dpi = m.dpi;
+        let content_x = x;
+        let content_w = width.max(0.0);
         let val_color = self.solid(self.colors.val_rgb);
+        let theme_color = stock_color_for_theme(stock.color, self.light);
         let stock_rgb = (
-            (stock.color >> 16) as u8,
-            (stock.color >> 8) as u8,
-            stock.color as u8,
+            (theme_color >> 16) as u8,
+            (theme_color >> 8) as u8,
+            theme_color as u8,
         );
         let stock_color = self.solid(stock_rgb);
-        if capsule {
-            let chip_w = (width - 4.0 * s).max(0.0);
-            let chip_h = (height - 5.0 * s).max(0.0);
-            self.draw_chip(
-                x + 2.0 * s,
-                2.5 * s,
-                chip_w,
-                chip_h,
-                chip_h * 0.5,
-                stock_rgb,
-            );
-        }
-        let name_w = self.measure(&stock.name, FONT_NAME, DWRITE_FONT_WEIGHT_MEDIUM);
-        let pct_w = self.measure(&stock.percent_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
-        let gap = TEXT_GAP * s;
+        let name_w = self.measure(&stock.name, m.font_name, DWRITE_FONT_WEIGHT_MEDIUM);
+        let pct_w = self.measure(&stock.percent_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
+        let gap = m.text_gap;
         match style {
-            TaskbarStockStyle::CompactSingle | TaskbarStockStyle::RoundedCapsule => {
+            TaskbarStockStyle::CompactSingle => {
                 self.draw_text(
                     self.fmt_name,
                     &stock.name,
@@ -2011,28 +1905,32 @@ impl StripDrawCtx<'_> {
                 );
             }
             TaskbarStockStyle::BigDigits => {
+                let big_name_w =
+                    self.measure(&stock.name, m.font_big, DWRITE_FONT_WEIGHT_MEDIUM);
+                let big_pct_w =
+                    self.measure(&stock.percent_text, m.font_big, DWRITE_FONT_WEIGHT_BOLD);
                 self.draw_text(
-                    self.fmt_small,
+                    self.fmt_big_name,
                     &stock.name,
                     content_x,
                     0.0,
-                    content_w,
-                    height * 0.5,
+                    big_name_w,
+                    height,
                     val_color,
                 );
                 self.draw_text(
                     self.fmt_big,
                     &stock.percent_text,
-                    content_x,
-                    height * 0.5,
-                    content_w,
+                    content_x + big_name_w + gap,
+                    0.0,
+                    big_pct_w,
                     height,
                     stock_color,
                 );
             }
             TaskbarStockStyle::PriceQuote => {
                 let price_w =
-                    self.measure(&stock.price_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
+                    self.measure(&stock.price_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
                 self.draw_text(
                     self.fmt_name,
                     &stock.name,
@@ -2084,20 +1982,20 @@ impl StripDrawCtx<'_> {
                     stock_color,
                 );
                 let chart_left = content_x + left_w + gap;
-                let chart_top = 4.0 * s;
-                let chart_h = (height - 8.0 * s).max(4.0 * s);
+                let chart_top = 4.0 * dpi;
+                let chart_h = (height - 8.0 * dpi).max(4.0 * dpi);
                 self.draw_sparkline(
                     stock,
                     chart_left,
                     chart_top,
-                    CHART_W * s,
+                    m.chart_w,
                     chart_h,
                     stock_rgb,
                 );
             }
             TaskbarStockStyle::MinimalChange => {
                 let min_w =
-                    self.measure(&stock.minimal_text, FONT_VALUE, DWRITE_FONT_WEIGHT_MEDIUM);
+                    self.measure(&stock.minimal_text, m.font_value, DWRITE_FONT_WEIGHT_MEDIUM);
                 self.draw_text(
                     self.fmt_name,
                     &stock.name,
@@ -2127,7 +2025,6 @@ fn draw_strip_d2d(
     mem_dc: HDC,
     w: i32,
     h: i32,
-    hovered: bool,
     token_style: TaskbarTokenStyle,
     stock_style: TaskbarStockStyle,
     cells: &[StripCell],
@@ -2143,45 +2040,22 @@ fn draw_strip_d2d(
         ctx.rt.BindDC(mem_dc, &dc_rect)?;
         ctx.rt.BeginDraw();
         ctx.rt.SetTransform(&Matrix3x2::identity());
-        let transparent = D2D1_COLOR_F {
+        // 去除整条常态/悬停灰底；保留 1/255 不可见命中层，使透明区仍能接收悬停与点击交互
+        let invisible_hit_layer = D2D1_COLOR_F {
             r: 0.0,
             g: 0.0,
             b: 0.0,
-            a: 0.0,
+            a: 1.0 / 255.0,
         };
-        ctx.rt.Clear(Some(&transparent));
+        ctx.rt.Clear(Some(&invisible_hit_layer));
 
-        // 1. 矢量圆角胶囊背景（Hover 时略微加深提高反馈）
-        let (bg_r, bg_g, bg_b, bg_a) = match (ctx.light, hovered) {
-            (false, true) => (255, 255, 255, 36),
-            (false, false) => (255, 255, 255, 16),
-            (true, true) => (0, 0, 0, 28),
-            (true, false) => (0, 0, 0, 12),
-        };
-        let scale = ctx.scale;
+        let scale = ctx.metrics.dpi;
         let radius = (6.0 * scale).round();
-        let capsule = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: 0.0,
-                top: 0.0,
-                right: w as f32,
-                bottom: h as f32,
-            },
-            radiusX: radius,
-            radiusY: radius,
-        };
-        let bg_color = rgba_f(bg_r, bg_g, bg_b, bg_a);
-        ctx.brush.SetColor(&bg_color);
-        ctx.rt.FillRoundedRectangle(&capsule, ctx.brush);
+        let pad_x = (STRIP_PAD_X * scale).round();
+        let item_gap = ctx.metrics.item_gap.round();
+        let dev_badge_slot = dev_badge_slot(scale, item_gap);
 
-        let pad_x = (6.0 * scale).round();
-        let dev_badge_slot = if app_identity::IS_DEV {
-            (28.0 * scale).round()
-        } else {
-            0.0
-        };
-
-        // DEV 版：琥珀色圆角描边 + 胶囊最左侧橙底深字 DEV 徽标
+        // DEV 版：琥珀色圆角描边 + 状态条最左侧橙底深字 DEV 徽标
         if app_identity::IS_DEV {
             let stroke_w = (1.25 * scale).max(1.0);
             let inset = stroke_w * 0.5;
@@ -2201,7 +2075,7 @@ fn draw_strip_d2d(
                 .DrawRoundedRectangle(&inset_capsule, ctx.brush, stroke_w, ctx.round_stroke);
 
             let badge_left = pad_x;
-            let badge_w = (20.0 * scale).round().max(16.0);
+            let badge_w = (DEV_BADGE_W * scale).round().max(16.0);
             let badge_h = (13.0 * scale).round().max(10.0);
             let badge_top = ((h as f32 - badge_h) * 0.5).round();
             let badge_radius = (3.0 * scale).round();
@@ -2238,7 +2112,7 @@ fn draw_strip_d2d(
             }
         }
 
-        // 2. 按项独立测宽依次绘制，绘制宽度与避让规划共用同一组 item widths
+        // 2. 按项独立测宽依次绘制，绘制宽度与避让规划共用同一组 item widths 与单元间距
         let mut cell_x = pad_x + dev_badge_slot;
         for (index, cell) in cells.iter().enumerate() {
             let cell_w = widths.get(index).copied().unwrap_or(0) as f32;
@@ -2250,7 +2124,7 @@ fn draw_strip_d2d(
                     ctx.draw_stock_cell(stock, stock_style, cell_x, cell_w, h as f32)
                 }
             }
-            cell_x += cell_w;
+            cell_x += cell_w + item_gap;
         }
 
         ctx.rt.EndDraw(None, None)
@@ -2266,15 +2140,14 @@ fn rgba_f(r: u8, g: u8, b: u8, a: u8) -> D2D1_COLOR_F {
     }
 }
 
-/// 通过 Direct2D + DirectWrite 将矢量胶囊、进度条与清晰文字绘制到 32bpp 预乘 DIB，再用 UpdateLayeredWindow 提交
+/// 通过 Direct2D + DirectWrite 将透明状态条中的矢量进度、双环与清晰文字绘制到 32bpp 预乘 DIB，再用 UpdateLayeredWindow 提交
 #[allow(clippy::too_many_arguments)]
 fn paint_layered_strip(
     hwnd: HWND,
     w: i32,
     h: i32,
-    scale: f32,
+    metrics: &StripMetrics,
     light: bool,
-    hovered: bool,
     token_style: TaskbarTokenStyle,
     stock_style: TaskbarStockStyle,
     cells: &[StripCell],
@@ -2300,9 +2173,8 @@ fn paint_layered_strip(
                 mem_dc,
                 w,
                 h,
-                scale,
+                metrics,
                 light,
-                hovered,
                 token_style,
                 stock_style,
                 cells,
@@ -2363,8 +2235,16 @@ unsafe fn create_top_down_dib(w: i32, h: i32) -> Option<HBITMAP> {
     Some(bmp)
 }
 
-fn severity_rgb(used_percent: f32, is_error: bool) -> (u8, u8, u8) {
-    if is_error || used_percent >= 85.0 {
+fn severity_rgb(used_percent: f32, is_error: bool, light: bool) -> (u8, u8, u8) {
+    if light {
+        if is_error || used_percent >= 85.0 {
+            (0xDC, 0x26, 0x26)
+        } else if used_percent >= 60.0 {
+            (0xB4, 0x53, 0x09)
+        } else {
+            (0x00, 0x8A, 0x45)
+        }
+    } else if is_error || used_percent >= 85.0 {
         (251, 113, 133)
     } else if used_percent >= 60.0 {
         (251, 191, 36)

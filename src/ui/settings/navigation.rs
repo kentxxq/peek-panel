@@ -124,13 +124,8 @@ impl SettingsView {
             if section == SettingsSection::About {
                 nav = nav.child(div().flex_1());
             }
-            if matches!(section, SettingsSection::General | SettingsSection::Providers) {
-                if section == SettingsSection::Providers {
-                    nav = nav.child(row_divider());
-                }
-                let label = if section == SettingsSection::General { "应用设置" } else { "数据源" };
-                nav = nav.child(div().p(px(8.0)).text_size(px(11.0))
-                    .text_color(rgb(theme::TEXT_SECONDARY)).child(label));
+            if section == SettingsSection::Providers {
+                nav = nav.child(div().h(px(8.0)));
             }
             let active = self.active_section == section;
             let mut content = div()
