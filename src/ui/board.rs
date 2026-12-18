@@ -480,7 +480,7 @@ impl Render for BoardView {
                                         .text_size(px(12.0))
                                         .text_color(rgb(palette.text.text_primary))
                                         .whitespace_nowrap()
-                                        .child("Peek Panel"),
+                                        .child(app_identity::app_name()),
                                 )
                                 .when(app_identity::IS_DEV, |el| {
                                     el.child(theme::dev_badge(&palette.text))

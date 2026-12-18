@@ -1,4 +1,6 @@
 _version: 1
+"app.name": "Peek Panel"
+"app.name_dev": "Peek Panel DEV"
 "app.settings_window_title": "%{app} Settings"
 "app.tray_quit": "Quit"
 "app.tray_quit_dev": "Quit Peek Panel DEV"

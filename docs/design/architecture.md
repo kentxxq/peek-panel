@@ -1,4 +1,4 @@
-# Peek Panel 整体架构设计
+# 桌贴（Peek Panel）整体架构设计
 
 ## 目标
 
@@ -144,7 +144,7 @@ Token、行情、小说与自定义源共用后台 Tokio 运行时和快照版�
 ## 关键架构决策
 
 0. **开发版（DEV）与正式版通过统一身份常量构建期隔离**
-   - `core::app_identity` 是应用名称、目录标识（`APP_SLUG`）、系统通知应用标识（`APP_USER_MODEL_ID`）与窗口/托盘文案的唯一事实来源，以 `cfg!(debug_assertions)` 区分 Debug 构建（`IS_DEV == true`，`Peek Panel DEV` / `peek-panel-dev`）与 Release 构建（`Peek Panel` / `peek-panel`）；GPUI 启动早期调用 `set_app_identity` 注册对应身份以隔离 DEV 与正式版系统通知。
+   - `core::app_identity` 是应用显示名、目录标识（`APP_SLUG`）、系统通知应用标识（`APP_USER_MODEL_ID`）与窗口/托盘文案的唯一事实来源：显示名由 `app_name()` 按当前语言与构建类型返回（中文 `桌贴` / `桌贴 DEV`，英文 `Peek Panel` / `Peek Panel DEV`），以 `cfg!(debug_assertions)` 区分 Debug 构建（`IS_DEV == true`，目录标识 `peek-panel-dev`）与 Release 构建（目录标识 `peek-panel`）；GPUI 启动早期调用 `set_app_identity` 注册对应身份以隔离 DEV 与正式版系统通知。
    - 环境隔离边界：`core::config::AppConfig::config_path()` 与 `core::updater::updates_root_dir()` 均按 `APP_SLUG` 分目录，DEV 配置与更新缓存不污染正式版，正式版路径与原有完全一致；Debug 构建保留 `#[cfg(debug_assertions)]` 跳过 `UpdateManager` 后台自动检查；`platform::is_autostart_available()` 在非 Windows 或 Debug 构建返回 `false`，DEV 构建下开机自启查询固定为 `false`、写入为空操作，且托盘菜单项置灰禁用，绝不读写正式版注册表项 `HKCU\...\Run\PeekPanel`。
    - 视觉区分由构建脚本与各端视觉规则共同完成：Windows 构建期生成叠加橙色 `DEV` 像素角标的 `icon-dev.ico` 并嵌入资源 ID `1`，托盘/任务栏窗口使用独立 DEV 类名与标题，macOS 菜单栏带 `DEV` 前缀，GPUI 界面按统一规则渲染 `DEV` 徽标，详见 [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md)。
 

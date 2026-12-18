@@ -1,6 +1,6 @@
-# Peek Panel
+# 桌贴（Peek Panel）
 
-Peek Panel 是一个放在桌面上的小工具，用来看 AI 编程工具还剩多少额度、已经用了多少。它会读取你本机的工具状态（比如 Codex、Antigravity、OpenCode），在桌面悬浮窗、系统托盘、Windows 任务栏里显示进度条和百分比，不用切来切去查网页。
+桌贴（Peek Panel）是一个放在桌面上的小工具，用来看 AI 编程工具还剩多少额度、已经用了多少。应用显示名跟随界面语言：中文显示「桌贴」，英文显示「Peek Panel」（DEV 构建带 `DEV` 后缀），仓库名、可执行文件名与发布包文件名保持 `peek-panel`。它会读取你本机的工具状态（比如 Codex、Antigravity、OpenCode），在桌面悬浮窗、系统托盘、Windows 任务栏里显示进度条和百分比，不用切来切去查网页。
 
 ## 它能做什么
 
@@ -25,7 +25,7 @@ Windows：
 
 macOS：
 
-推荐下载 `peek-panel-vX.Y.Z-macos-arm64.dmg` 拖拽镜像，打开后将 `Peek Panel` 拖入 `Applications` 文件夹即可安装。由于安装包暂未经过 Apple 公证签名，首次打开时请在「应用程序」中右键点击 `Peek Panel` 选择「打开」，或到「系统设置 → 隐私与安全性」中允许打开；也可以下载 `peek-panel-vX.Y.Z-macos-arm64.tar.gz`，解压后运行 `Peek Panel.app`。目前 macOS 只支持基础的桌面悬浮展板和菜单栏摘要/悬停卡片，设置窗口入口、拖拽贴边和开机自启还没有接上，日常使用建议用 Windows。
+推荐下载 `peek-panel-vX.Y.Z-macos-arm64.dmg` 拖拽镜像，打开后将 `桌贴`（英文系统显示为 `Peek Panel`）拖入 `Applications` 文件夹即可安装。由于安装包暂未经过 Apple 公证签名，首次打开时请在「应用程序」中右键点击 `桌贴` 选择「打开」，或到「系统设置 → 隐私与安全性」中允许打开；也可以下载 `peek-panel-vX.Y.Z-macos-arm64.tar.gz`，解压后运行 `Peek Panel.app`。目前 macOS 只支持基础的桌面悬浮展板和菜单栏摘要/悬停卡片，设置窗口入口、拖拽贴边和开机自启还没有接上，日常使用建议用 Windows。
 
 ## 使用说明
 

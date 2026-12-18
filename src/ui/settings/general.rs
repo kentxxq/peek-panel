@@ -38,8 +38,9 @@ impl SettingsView {
                                 2 => AppLanguage::En,
                                 _ => AppLanguage::Auto,
                             };
-                            ui_state.set_app_language(language);
+                            // 先切换语言资源再递增状态版本，确保托盘等后台刷新读取到新文案
                             theme::apply_language(crate::i18n::resolve(language));
+                            ui_state.set_app_language(language);
                             let _ = weak.update(cx, |_view, cx| cx.notify());
                         },
                     )
