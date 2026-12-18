@@ -15,6 +15,7 @@ import {
   compare,
   extractCargoVersion,
   extractChangelogSection,
+  releasePlatforms,
   platformAssetNames,
   buildPlatformMetadata,
   buildLatestManifest,
@@ -28,30 +29,13 @@ const releaseDirectory = process.env.RUNNER_TEMP
   ? join(process.env.RUNNER_TEMP, "peek-panel-release")
   : "debug/tmpfile-AI-release-stage";
 
-const platformFiles = {
-  "windows-x64": {
-    updater: {
-      target: "windows-x86_64",
-      asset: "peek-panel-windows-x64.exe",
-    },
-    installers: ["peek-panel-windows-x64.msi"],
-  },
-  "macos-arm64": {
-    updater: {
-      target: "darwin-aarch64",
-      asset: "peek-panel-macos-arm64.tar.gz",
-    },
-    installers: ["peek-panel-macos-arm64.dmg"],
-  },
-};
-
 function releaseNotesWithoutDownloads(body) {
   return String(body ?? "")
     .replace(/\r?\n\r?\n<!-- peek-panel-downloads:start -->[\s\S]*?<!-- peek-panel-downloads:end -->/g, "")
     .trim();
 }
 
-function releaseDownloadFooter() {
+function releaseDownloadFooter(platformFiles) {
   const downloadLink = (asset) =>
     `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`;
   const windows = platformFiles["windows-x64"];
@@ -93,6 +77,15 @@ function validateVersion() {
   if (cargoVersion !== version) {
     throw new Error("标签版本与 Cargo.toml 中的 package.version 不一致");
   }
+  return version;
+}
+
+function resolveStageVersion() {
+  const releasing = process.env.RELEASE_SIGNED === "true" || process.env.RELEASE_OFFICIAL === "true";
+  if (releasing) return validateVersion();
+  const version = extractCargoVersion(readFileSync("Cargo.toml", "utf8"));
+  if (!version) throw new Error("无法读取 Cargo.toml 中的 package.version");
+  if (!stable.test(`v${version}`)) throw new Error("Cargo.toml 中的 package.version 必须为 X.Y.Z");
   return version;
 }
 
@@ -271,9 +264,10 @@ function stageMacos(updaterPath, installerPath, version) {
 
 function stage() {
   const platform = process.env.RELEASE_PLATFORM;
-  const config = platformFiles[platform];
-  if (!config) throw new Error("不支持的发布平台");
+  if (platform !== "windows-x64" && platform !== "macos-arm64") throw new Error("不支持的发布平台");
   const releasing = process.env.RELEASE_SIGNED === "true" || process.env.RELEASE_OFFICIAL === "true";
+  const version = resolveStageVersion();
+  const config = releasePlatforms(version)[platform];
   mkdirSync(releaseDirectory, { recursive: true });
   rmSync(join(releaseDirectory, `${platform}.json`), { force: true });
   const assetNames = platformAssetNames(config);
@@ -285,8 +279,6 @@ function stage() {
     }
   }
 
-  const version = releasing ? validateVersion() : extractCargoVersion(readFileSync("Cargo.toml", "utf8"));
-  if (!version) throw new Error("无法读取 Cargo.toml 中的 package.version");
   const [updaterPath, ...installerPaths] = assetPaths;
   if (platform === "windows-x64") {
     stageWindows(updaterPath, installerPaths[0], version);
@@ -392,10 +384,19 @@ function markLatest(versionTag, versionSha) {
   }
 }
 
+function printInstallerPath() {
+  const platform = process.argv[3];
+  if (platform !== "windows-x64" && platform !== "macos-arm64") throw new Error("不支持的发布平台");
+  const version = resolveStageVersion();
+  const config = releasePlatforms(version)[platform];
+  console.log(resolve(releaseDirectory, config.installers[0]));
+}
+
 function publish() {
   // 上传前再校验，防止构建期间已有更高版本发布；允许同版本发布任务重试同步 latest。
   validate({ allowSameTag: true });
   const version = validateVersion();
+  const platformFiles = releasePlatforms(version);
   const platforms = {};
   const archiveEntries = [];
   for (const [platform, config] of Object.entries(platformFiles)) {
@@ -492,7 +493,7 @@ function publish() {
   // 已公开版本只校验，不覆盖；允许单独重试 latest 同步。
   if (!existing || existing.draft) {
     const notesFile = join(releaseDirectory, "release-notes.md");
-    writeFileSync(notesFile, `${notes}\n\n${releaseDownloadFooter()}`);
+    writeFileSync(notesFile, `${notes}\n\n${releaseDownloadFooter(platformFiles)}`);
     run("gh", ["release", "edit", tag, "--notes-file", notesFile]);
     run("gh", ["release", "upload", tag, ...completeAssets, "--clobber"]);
   }
@@ -503,7 +504,7 @@ function publish() {
 }
 
 try {
-  const action = { validate: () => validate(), stage, publish }[process.argv[2]];
+  const action = { validate: () => validate(), stage, publish, "installer-path": printInstallerPath }[process.argv[2]];
   if (!action) throw new Error("未知发布操作");
   action();
 } catch (error) {

@@ -40,6 +40,33 @@ export function extractChangelogSection(markdown, tag) {
   return lines.slice(start, end).join("\n").trim();
 }
 
+export function releaseAssetNames(version, platform) {
+  if (typeof version !== "string" || !stable.test(`v${version}`)) {
+    throw new Error(`无效的稳定版本号：${version}`);
+  }
+  const base = `peek-panel-v${version}-${platform}`;
+  if (platform === "windows-x64") {
+    return { updater: `${base}.exe`, installers: [`${base}.msi`] };
+  }
+  if (platform === "macos-arm64") {
+    return { updater: `${base}.tar.gz`, installers: [`${base}.dmg`] };
+  }
+  throw new Error("不支持的发布平台");
+}
+
+export function releasePlatforms(version) {
+  const targets = {
+    "windows-x64": "windows-x86_64",
+    "macos-arm64": "darwin-aarch64",
+  };
+  return Object.fromEntries(
+    Object.entries(targets).map(([platform, target]) => {
+      const { updater, installers } = releaseAssetNames(version, platform);
+      return [platform, { updater: { target, asset: updater }, installers }];
+    }),
+  );
+}
+
 export function platformAssetNames(platformConfig) {
   if (!platformConfig?.updater?.asset || !Array.isArray(platformConfig.installers)) {
     throw new Error("平台发布产物配置无效");

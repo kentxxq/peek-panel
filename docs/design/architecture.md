@@ -151,7 +151,7 @@ flowchart LR
 
 6. **发布流水线零 Node 依赖且先草稿校验后公开**
    - `.github/workflows/release.yml` 仅监听 `push v*` 标签与 `workflow_dispatch`，结构为 `validate（校验正式发布）→ build（单轮双平台编译检查、测试、Release 构建与打包）→ release（发布版本及更新清单）`；`scripts/release.mjs` 与 `scripts/release-utils.mjs` 仅使用 Node.js 原生模块，不引入 `package.json`/`node_modules`。
-   - 应用内更新包与用户安装包并存：Windows 通过 WiX Toolset v5 生成每用户 `.msi` 安装包与便携单文件 `.exe`，macOS 经 `sips`/`iconutil`、ad-hoc `codesign` 与 `dmgbuild` 生成拖拽式 `.dmg` 镜像与 `.tar.gz`；`latest.json` 的 `platforms` 始终仅指向 `.exe` / `.tar.gz` 更新包以保持旧版本兼容。
+   - 应用内更新包与用户安装包并存：Windows 通过 WiX Toolset v5 生成每用户 `.msi` 安装包与便携单文件 `.exe`，macOS 经 `sips`/`iconutil`、ad-hoc `codesign` 与 `dmgbuild` 生成拖拽式 `.dmg` 镜像与 `.tar.gz`；四个产物统一按版本命名为 `peek-panel-vX.Y.Z-windows-x64.exe/.msi` 与 `peek-panel-vX.Y.Z-macos-arm64.dmg/.tar.gz`，`latest.json` 的 `platforms` 仅指向对应版本的 `.exe` / `.tar.gz` 更新包，`latest.json` 与 `SHA256SUMS.txt` 保持固定文件名以兼容旧版本更新。
    - 发布任务先创建 Draft Release 上传双平台更新包与安装包共 4 个产物、`latest.json` 与 `SHA256SUMS.txt`，通过 GitHub API 逐件核验附件数量、字节数与 digest 后才公开并同步 `latest (vX.Y.Z)` 与 `latest` 标签，详细规则见 [providers-and-scheduling.md](providers-and-scheduling.md)。
 
 7. **界面语言与应用主题由配置统一驱动并即时生效**
