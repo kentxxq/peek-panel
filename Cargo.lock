@@ -5074,7 +5074,7 @@ dependencies = [
 
 [[package]]
 name = "peek-panel"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "chrono",
