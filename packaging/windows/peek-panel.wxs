@@ -5,7 +5,7 @@
   xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
 >
   <Package
-    Name="Peek Panel"
+    Name="桌贴"
     Manufacturer="kentxxq"
     Version="$(var.ProductVersion)"
     UpgradeCode="19DCA3D5-CB66-4256-B092-2D1C86AB1F39"
@@ -14,7 +14,7 @@
     Codepage="utf-8"
   >
     <MajorUpgrade
-      DowngradeErrorMessage="已安装更高版本的 Peek Panel，无法降级安装。"
+      DowngradeErrorMessage="已安装更高版本的桌贴，无法降级安装。"
       AllowSameVersionUpgrades="yes"
     />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -47,11 +47,11 @@
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="Peek Panel" />
+        <Directory Id="INSTALLFOLDER" Name="桌贴" />
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ProgramMenuPeekPanelFolder" Name="Peek Panel" />
+      <Directory Id="ProgramMenuPeekPanelFolder" Name="桌贴" />
     </StandardDirectory>
 
     <DirectoryRef Id="INSTALLFOLDER">
@@ -74,7 +74,7 @@
       <Component Id="DesktopShortcutComponent" Guid="C2A5EF38-8B36-47F4-9DF2-367382A26A69" Condition="INSTALL_DESKTOP_SHORTCUT = 1">
         <Shortcut
           Id="DesktopShortcut"
-          Name="Peek Panel"
+          Name="桌贴"
           Target="[INSTALLFOLDER]peek-panel.exe"
           WorkingDirectory="INSTALLFOLDER"
           Icon="AppIcon.ico"
@@ -94,7 +94,7 @@
       <Component Id="StartMenuShortcutComponent" Guid="9376BB39-4CD9-417E-80F5-940D44D81CC2" Condition="INSTALL_STARTMENU_SHORTCUT = 1">
         <Shortcut
           Id="StartMenuShortcut"
-          Name="Peek Panel"
+          Name="桌贴"
           Target="[INSTALLFOLDER]peek-panel.exe"
           WorkingDirectory="INSTALLFOLDER"
           Icon="AppIcon.ico"
@@ -111,7 +111,7 @@
       </Component>
     </DirectoryRef>
 
-    <Feature Id="MainFeature" Title="Peek Panel" Level="1">
+    <Feature Id="MainFeature" Title="桌贴" Level="1">
       <ComponentRef Id="MainExecutable" />
       <ComponentRef Id="DesktopShortcutComponent" />
       <ComponentRef Id="StartMenuShortcutComponent" />

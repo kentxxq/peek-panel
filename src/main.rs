@@ -37,19 +37,19 @@ use crate::ui::settings::SettingsView;
 use crate::ui::tray_card::TrayCardView;
 
 fn main() {
+    let config = AppConfig::load_or_create();
+    let resolved_language = i18n::resolve(config.language);
+    i18n::set_active(resolved_language);
+
     logging::init();
     logging::info(format!(
         "startup app={} version={} os={} arch={} log_file={}",
-        crate::core::app_identity::APP_NAME,
+        crate::core::app_identity::app_name(),
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
         logging::current_log_path().display()
     ));
-
-    let config = AppConfig::load_or_create();
-    let resolved_language = i18n::resolve(config.language);
-    i18n::set_active(resolved_language);
     let initial_light = match config.theme {
         crate::core::config::AppTheme::Auto => platform::is_system_light_theme(),
         crate::core::config::AppTheme::Light => true,
@@ -92,10 +92,8 @@ fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
-        cx.set_app_identity(
-            crate::core::app_identity::APP_USER_MODEL_ID,
-            crate::core::app_identity::APP_NAME,
-        );
+        let app_name = crate::core::app_identity::app_name();
+        cx.set_app_identity(crate::core::app_identity::APP_USER_MODEL_ID, &app_name);
         gpui_kit::init(cx);
         gpui_kit::component::set_locale(resolved_language.locale_code());
         Theme::change(
@@ -308,7 +306,7 @@ fn spawn_update_notification_watcher(
             };
             let title = crate::tr!(
                 "tray.notify_title",
-                app = crate::core::app_identity::APP_NAME
+                app = crate::core::app_identity::app_name()
             )
             .into_owned();
             let body = crate::tr!("tray.notify_body", version = notif.version.clone()).into_owned();
