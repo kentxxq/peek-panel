@@ -49,7 +49,7 @@ pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
         unsafe {
             let mut hkey = HKEY::default();
             if let Err(err) =
-                RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, Some(0), KEY_WRITE, &mut hkey)
+                RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, Some(0), KEY_WRITE, &mut hkey).ok()
             {
                 return Err(format!("{err}"));
             }
@@ -63,12 +63,15 @@ pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
                             wide.len() * size_of::<u16>(),
                         );
                         RegSetValueExW(hkey, RUN_VALUE, Some(0), REG_SZ, Some(bytes))
+                            .ok()
                             .map_err(|err| format!("{err}"))
                     }
                     Err(err) => Err(format!("{err}")),
                 }
             } else {
-                RegDeleteValueW(hkey, RUN_VALUE).map_err(|err| format!("{err}"))
+                RegDeleteValueW(hkey, RUN_VALUE)
+                    .ok()
+                    .map_err(|err| format!("{err}"))
             };
             let _ = RegCloseKey(hkey);
             result
