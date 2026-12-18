@@ -1104,6 +1104,8 @@ mod tests {
         assert_eq!(next.keys.len(), 2);
     }
 
+    // 任务栏实测适配仅 Windows 生效，非 Windows 按配置 page_chars 分页（见 novel::use_taskbar_fit）
+    #[cfg(target_os = "windows")]
     #[test]
     fn taskbar_fit_drives_page_slice_turn_continuity_and_history() {
         let nanos = std::time::SystemTime::now()
