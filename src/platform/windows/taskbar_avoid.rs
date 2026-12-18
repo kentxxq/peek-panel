@@ -153,8 +153,8 @@ impl AvoidancePlanner {
         self.needs_z_top = false;
     }
 
-    /// 计算最终的避让布局与稳定性输出
-    pub fn plan(&mut self, q: &LayoutQuery<'_>) -> StripPlacement {
+    /// 刷新障碍物/Z-order/UIA 缓存并按与 plan 相同的规则计算当前右锚点与安全左边界
+    fn refresh_layout_bounds(&mut self, q: &LayoutQuery<'_>) -> (i32, i32) {
         let now = Instant::now();
         let shell_raw = q.shell.0 as isize;
         if shell_raw != self.last_shell_hwnd {
@@ -196,7 +196,8 @@ impl AvoidancePlanner {
 
         let min_pad = (12.0 * q.scale).round() as i32;
         let offset_px = (TaskbarConfig::clamp_offset_x(q.offset_x) as f32 * q.scale).round() as i32;
-        let base_right = (q.tray_left_in_shell - q.gap + offset_px).clamp(min_pad + 1, q.bar_w - q.gap);
+        let base_right =
+            (q.tray_left_in_shell - q.gap + offset_px).clamp(min_pad + 1, q.bar_w - q.gap);
 
         let safe_left = if q.avoid_overlap {
             compute_safe_left_in_shell(
@@ -213,6 +214,24 @@ impl AvoidancePlanner {
         } else {
             min_pad
         };
+        (base_right, safe_left)
+    }
+
+    /// 计算当前 [safe_left, base_right] 内扣除已合并障碍物及 gap 后的最大连续可用安全槽宽
+    pub fn max_available_slot_width(&mut self, q: &LayoutQuery<'_>) -> i32 {
+        let (base_right, safe_left) = self.refresh_layout_bounds(q);
+        let obstacles = if q.avoid_overlap {
+            self.cached_obstacles.as_slice()
+        } else {
+            &[]
+        };
+        compute_max_continuous_slot_width(obstacles, base_right, safe_left, q.gap)
+    }
+
+    /// 计算最终的避让布局与稳定性输出
+    pub fn plan(&mut self, q: &LayoutQuery<'_>) -> StripPlacement {
+        let now = Instant::now();
+        let (base_right, safe_left) = self.refresh_layout_bounds(q);
 
         let raw_target = compute_raw_placement(
             q,
@@ -340,6 +359,35 @@ impl AvoidancePlanner {
     }
 }
 
+/// 计算 [safe_left, base_right] 内扣除障碍物及两侧 gap 后的最大连续可用槽宽
+fn compute_max_continuous_slot_width(
+    obstacles: &[(i32, i32)],
+    base_right: i32,
+    safe_left: i32,
+    gap: i32,
+) -> i32 {
+    if base_right <= safe_left {
+        return 0;
+    }
+    let merged = merge_obstacles(obstacles, base_right);
+    let mut cursor = safe_left;
+    let mut max_w = 0_i32;
+    for (obs_left, obs_right) in merged {
+        let free_right = (obs_left - gap).min(base_right);
+        if free_right > cursor {
+            max_w = max_w.max(free_right - cursor);
+        }
+        cursor = cursor.max(obs_right + gap);
+        if cursor >= base_right {
+            break;
+        }
+    }
+    if base_right > cursor {
+        max_w = max_w.max(base_right - cursor);
+    }
+    max_w.max(0)
+}
+
 fn strip_width_for_count(q: &LayoutQuery<'_>, count: usize) -> Option<i32> {
     if count == 0 {
         return None;
@@ -423,6 +471,45 @@ fn merge_obstacles(obstacles: &[(i32, i32)], base_right: i32) -> Vec<(i32, i32)>
     merged
 }
 
+/// Windows 任务栏按钮在 100% 逻辑像素下的保守宽度估算
+const TASKBAR_BUTTON_CONSERVATIVE_WIDTH: f32 = 42.0;
+/// Lightweight 模式按最多 24 个任务栏应用按钮预留图标群宽度
+const TASKBAR_CONSERVATIVE_MAX_BUTTONS: f32 = 24.0;
+/// 左侧对齐时给起始按钮区预留的小幅边距（逻辑像素）
+const TASKBAR_LEFT_START_MARGIN: f32 = 18.0;
+
+fn lightweight_safe_left_fallback(
+    bar_w: i32,
+    scale: f32,
+    taskbar_al: Option<u32>,
+    rebar_right: Option<i32>,
+    gap: i32,
+    min_pad: i32,
+    tray_left_in_shell: i32,
+) -> i32 {
+    let safe_scale = scale.max(0.5);
+    let icon_group_w =
+        (TASKBAR_BUTTON_CONSERVATIVE_WIDTH * TASKBAR_CONSERVATIVE_MAX_BUTTONS * safe_scale).round()
+            as i32;
+    let rebar_guard = rebar_right.map(|r| r + gap).unwrap_or(min_pad);
+    match taskbar_al {
+        // 居左模式：ReBarWindow32 在 Win11 XAML 任务栏下不覆盖完整应用图标群，
+        // 需额外预留左起始区 + 保守图标组宽度，避免宽幅小说/状态条压住应用图标
+        Some(0) => {
+            let left_guard =
+                (TASKBAR_LEFT_START_MARGIN * safe_scale).round() as i32 + icon_group_w;
+            left_guard.max(rebar_guard).max(min_pad)
+        }
+        // 居中模式（或 Win11 缺省）：从屏幕中线向右预留半个保守图标组宽度与 gap，
+        // 该值受系统托盘左界钳制，确保不与居中图标群重叠
+        _ => {
+            let center_guard = (bar_w / 2 + icon_group_w / 2 + gap)
+                .min(tray_left_in_shell.max(min_pad));
+            center_guard.max(rebar_guard).max(min_pad)
+        }
+    }
+}
+
 /// 双模式计算任务栏应用图标区安全左边界（相对 Shell_TrayWnd 左界）
 #[allow(clippy::too_many_arguments)]
 fn compute_safe_left_in_shell(
@@ -445,21 +532,15 @@ fn compute_safe_left_in_shell(
     // Lightweight 模式（及 UIA 尚未就绪或失败时的安全回退）
     let taskbar_al = read_taskbar_alignment();
     let rebar_right = query_rebar_right_in_shell(shell, shell_rect);
-
-    match taskbar_al {
-        // 居左模式：取 ReBarWindow32 右界与基础左边距最大值
-        Some(0) => rebar_right
-            .map(|r| r + gap)
-            .unwrap_or(min_pad)
-            .max(min_pad),
-        // 居中模式（或 Win11 缺省）：保守保留屏幕中线右侧安全余量，避免越过居中图标群
-        _ => {
-            let center_guard = (bar_w / 2 + (48.0 * scale).round() as i32)
-                .min(tray_left_in_shell.max(min_pad));
-            let rebar_guard = rebar_right.map(|r| r + gap).unwrap_or(min_pad);
-            center_guard.max(rebar_guard).max(min_pad)
-        }
-    }
+    lightweight_safe_left_fallback(
+        bar_w,
+        scale,
+        taskbar_al,
+        rebar_right,
+        gap,
+        min_pad,
+        tray_left_in_shell,
+    )
 }
 
 fn query_rebar_right_in_shell(shell: HWND, shell_rect: RECT) -> Option<i32> {
@@ -1016,5 +1097,48 @@ mod tests {
         assert_eq!(items, 1);
         assert_eq!(w, 120);
         assert_eq!(x, 480 - 120);
+    }
+
+    #[test]
+    fn max_continuous_slot_width_accounts_for_merged_obstacles_and_gap() {
+        // 无遮挡时等于 [safe_left, base_right] 全宽
+        assert_eq!(compute_max_continuous_slot_width(&[], 1000, 200, 8), 800);
+        // 中间障碍物把可用区分成左右两段，取较大连续段（左段 200..592=392，右段 708..1000=292）
+        assert_eq!(
+            compute_max_continuous_slot_width(&[(600, 700)], 1000, 200, 8),
+            392
+        );
+        // 多个邻近障碍物合并后，只计算合并区间之外的最大连续段
+        let merged = compute_max_continuous_slot_width(
+            &[(500, 600), (590, 650)],
+            1000,
+            200,
+            8,
+        );
+        assert_eq!(merged, 1000 - 650 - 8);
+        // base_right 被障碍物跨住时不能把右侧不可用区域计入
+        assert_eq!(
+            compute_max_continuous_slot_width(&[(900, 1100)], 1000, 200, 8),
+            692
+        );
+        assert_eq!(compute_max_continuous_slot_width(&[], 200, 200, 8), 0);
+    }
+
+    #[test]
+    fn lightweight_safe_left_covers_conservative_icon_group_in_both_alignments() {
+        // 居左：2560 屏、24 个图标约 960px，保守左界需越过图标右缘并保留起始边距
+        let left = lightweight_safe_left_fallback(2560, 1.0, Some(0), Some(355), 8, 12, 1759);
+        assert!(left >= 976 + 8, "left={left}");
+        // 兼容旧 ReBar 更大右界的情况
+        let left_rebar =
+            lightweight_safe_left_fallback(2560, 1.0, Some(0), Some(1500), 8, 12, 1759);
+        assert_eq!(left_rebar, 1508);
+        // 居中：1920 屏保守图标群右缘需明显大于旧版 bar_w/2 + 48
+        let centered = lightweight_safe_left_fallback(1920, 1.0, Some(1), Some(355), 8, 12, 1800);
+        assert!(centered > 960 + 48, "centered={centered}");
+        assert!(centered >= 960 + 480 + 8, "centered={centered}");
+        // 居中且托盘过近时钳制到托盘左界，避免越过安全区
+        let clamped = lightweight_safe_left_fallback(2560, 1.0, Some(1), None, 8, 12, 1759);
+        assert_eq!(clamped, 1759);
     }
 }

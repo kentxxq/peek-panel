@@ -1,10 +1,10 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AsyncApp, Context, ElementId, Entity, IntoElement, Render, ScrollHandle,
-    SharedString, Task, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AsyncApp, Context, ElementId, Entity, IntoElement, PathPromptOptions, Render,
+    ScrollHandle, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, Selectable, StyledExt,
@@ -30,8 +30,13 @@ use crate::core::config::{
     AnimationStyle, AppLanguage, AppTheme, DragModifier, ProviderConfig, TASKBAR_OFFSET_X_MAX,
     TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
 };
+use crate::core::custom::CustomTestResult;
 use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
+use crate::core::novel::{
+    AUTO_TURN_SECS_MAX, AUTO_TURN_SECS_MIN, NovelConfig, PAGE_CHARS_MAX, PAGE_CHARS_MIN,
+    TASKBAR_FONT_MIN, TASKBAR_WIDTH_MAX, TASKBAR_WIDTH_MIN, max_font_size_for_lines,
+};
 use crate::core::scheduler::{
     ManualRefreshStart, RefreshRoundOutcome, SnapshotStore,
 };
@@ -45,22 +50,24 @@ const DELAY_SLIDER_MAX_MS: [u64; 3] = [300, 500, 300];
 
 mod about;
 mod components;
+mod custom;
 mod general;
 mod market;
+mod novel;
 mod overlay;
 mod taskbar;
 mod tokens;
 use components::*;
 
-/// Windows 下多一个任务栏页，关于页下标后移一位
+/// Windows 下多一个任务栏页，侧栏 4 个数据源页后关于页下标为 7（非 Windows 为 6）
 #[cfg(target_os = "windows")]
 const fn about_page_ix() -> usize {
-    5
+    7
 }
 
 #[cfg(not(target_os = "windows"))]
 const fn about_page_ix() -> usize {
-    4
+    6
 }
 
 /// 延迟滑动条类型（索引对应 SettingsView::delay_sliders 下标）
@@ -208,6 +215,13 @@ pub struct SettingsView {
     background_slider: Entity<SliderState>,
     delay_sliders: [Entity<SliderState>; 3],
     taskbar_offset_slider: Entity<SliderState>,
+    novel_page_chars_slider: Entity<SliderState>,
+    novel_taskbar_width_slider: Entity<SliderState>,
+    novel_taskbar_font_size_slider: Entity<SliderState>,
+    novel_auto_turn_secs_slider: Entity<SliderState>,
+    novel_import_task: Option<Task<()>>,
+    custom_test_results: Arc<Mutex<HashMap<String, CustomTestResult>>>,
+    custom_test_pending: Arc<Mutex<HashSet<String>>>,
     notes_scroll: ScrollHandle,
     /// 托盘直达「关于与更新」后，下一帧渲染时清空可能残留的侧栏搜索词
     pending_clear_settings_search: bool,
@@ -311,6 +325,35 @@ impl SettingsView {
                 .step(8.0)
                 .default_value(offset_x as f32)
         });
+        let novel_cfg = cfg.novel.clone();
+        let novel_page_chars_slider = cx.new(|_| {
+            SliderState::new()
+                .min(PAGE_CHARS_MIN as f32)
+                .max(PAGE_CHARS_MAX as f32)
+                .step(1.0)
+                .default_value(novel_cfg.clamped_page_chars() as f32)
+        });
+        let novel_taskbar_width_slider = cx.new(|_| {
+            SliderState::new()
+                .min(TASKBAR_WIDTH_MIN as f32)
+                .max(TASKBAR_WIDTH_MAX as f32)
+                .step(10.0)
+                .default_value(novel_cfg.clamped_taskbar_width_px() as f32)
+        });
+        let novel_taskbar_font_size_slider = cx.new(|_| {
+            SliderState::new()
+                .min(TASKBAR_FONT_MIN as f32)
+                .max(max_font_size_for_lines(novel_cfg.clamped_taskbar_lines()) as f32)
+                .step(1.0)
+                .default_value(novel_cfg.clamped_taskbar_font_size() as f32)
+        });
+        let novel_auto_turn_secs_slider = cx.new(|_| {
+            SliderState::new()
+                .min(AUTO_TURN_SECS_MIN as f32)
+                .max(AUTO_TURN_SECS_MAX as f32)
+                .step(1.0)
+                .default_value(novel_cfg.clamped_auto_turn_secs() as f32)
+        });
 
         let opacity_sub = cx.subscribe(&opacity_slider, |this, _, event: &SliderEvent, cx| {
             let pct = slider_event_value(event).round().clamp(20.0, 100.0);
@@ -352,6 +395,36 @@ impl SettingsView {
             this.ui_state.set_taskbar_offset_x(offset);
             cx.notify();
         });
+        let page_chars_sub = cx.subscribe(&novel_page_chars_slider, |this, _, event: &SliderEvent, cx| {
+            let chars = slider_event_value(event)
+                .round()
+                .clamp(PAGE_CHARS_MIN as f32, PAGE_CHARS_MAX as f32) as usize;
+            this.change_novel(cx, |novel| novel.page_chars = chars);
+        });
+        let auto_turn_sub = cx.subscribe(&novel_auto_turn_secs_slider, |this, _, event: &SliderEvent, cx| {
+            let secs = slider_event_value(event)
+                .round()
+                .clamp(AUTO_TURN_SECS_MIN as f32, AUTO_TURN_SECS_MAX as f32) as u64;
+            this.change_novel(cx, |novel| novel.auto_turn_secs = secs);
+        });
+        let taskbar_width_sub = cx.subscribe(&novel_taskbar_width_slider, |this, _, event: &SliderEvent, cx| {
+            let px = slider_event_value(event)
+                .round()
+                .clamp(TASKBAR_WIDTH_MIN as f32, TASKBAR_WIDTH_MAX as f32)
+                as u32;
+            this.change_novel(cx, |novel| novel.taskbar_width_px = px);
+        });
+        let taskbar_font_sub = cx.subscribe(
+            &novel_taskbar_font_size_slider,
+            |this, _, event: &SliderEvent, cx| {
+                let lines = this.store.novel.borrow().clamped_taskbar_lines();
+                let max = max_font_size_for_lines(lines) as f32;
+                let px = slider_event_value(event)
+                    .round()
+                    .clamp(TASKBAR_FONT_MIN as f32, max) as u8;
+                this.change_novel(cx, |novel| novel.taskbar_font_size = px);
+            },
+        );
         let appearance_sub = cx.observe_window_appearance(window, |_this, _window, cx| {
             // 主题与标题栏统一在 render 中按当前解析后的应用主题收敛
             cx.notify();
@@ -465,6 +538,13 @@ impl SettingsView {
             background_slider,
             delay_sliders,
             taskbar_offset_slider,
+            novel_page_chars_slider,
+            novel_taskbar_width_slider,
+            novel_taskbar_font_size_slider,
+            novel_auto_turn_secs_slider,
+            novel_import_task: None,
+            custom_test_results: Arc::new(Mutex::new(HashMap::new())),
+            custom_test_pending: Arc::new(Mutex::new(HashSet::new())),
             notes_scroll: ScrollHandle::new(),
             pending_clear_settings_search: false,
             last_window_title: app_identity::settings_window_title(),
@@ -481,6 +561,10 @@ impl SettingsView {
                 leave_sub,
                 tray_sub,
                 offset_sub,
+                page_chars_sub,
+                auto_turn_sub,
+                taskbar_width_sub,
+                taskbar_font_sub,
                 appearance_sub,
             ],
         }
@@ -625,6 +709,8 @@ impl Render for SettingsView {
         let taskbar_page = self.taskbar_page(window, cx);
         let providers_page = self.providers_page(cx);
         let market_page = self.market_page(window, cx);
+        let novel_page = self.novel_page(window, cx);
+        let custom_page = self.custom_page(window, cx);
         let about_page = self.about_page(cx);
 
         let mut general_section = SettingSection::new(crate::tr!("settings.section.general").into_owned())
@@ -635,7 +721,7 @@ impl Render for SettingsView {
             general_section = general_section.page(taskbar_page);
         }
         let data_section = SettingSection::new(crate::tr!("settings.section.data").into_owned())
-            .pages([providers_page, market_page]);
+            .pages([providers_page, market_page, novel_page, custom_page]);
         let system_section = SettingSection::new(crate::tr!("settings.section.system").into_owned())
             .page(about_page);
 

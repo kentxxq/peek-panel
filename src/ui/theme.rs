@@ -8,6 +8,7 @@ use gpui_kit::component::{
 };
 
 use crate::core::app_identity;
+use crate::core::custom::CustomSnapshot;
 use crate::core::model::{
     PrimaryMetricMode, ProviderStatus, QuotaSnapshot, QuotaWindow, format_reset_countdown,
 };
@@ -161,12 +162,35 @@ pub fn apply_language(language: crate::i18n::ResolvedLanguage) {
     gpui_kit::component::set_locale(language.locale_code());
 }
 
-/// 按全局主指标策略计算所有数据源的峰值已用百分比
+/// 按全局主指标策略计算所有数据源的峰值已用百分比（无有效百分比数据时返回 None）
+pub fn peak_from_snapshots_opt(snapshots: &[QuotaSnapshot], mode: PrimaryMetricMode) -> Option<f32> {
+    let mut peak: Option<f32> = None;
+    for snapshot in snapshots {
+        if let Some(window) = snapshot.select_primary(mode) {
+            peak = Some(peak.map_or(window.used_percent, |cur| cur.max(window.used_percent)));
+        }
+    }
+    peak
+}
+
+/// 按全局主指标策略计算所有数据源的峰值已用百分比（无数据时回退 0）
+#[allow(dead_code)]
 pub fn peak_from_snapshots(snapshots: &[QuotaSnapshot], mode: PrimaryMetricMode) -> f32 {
-    snapshots
-        .iter()
-        .filter_map(|s| s.select_primary(mode).map(|w| w.used_percent))
-        .fold(0.0_f32, f32::max)
+    peak_from_snapshots_opt(snapshots, mode).unwrap_or(0.0)
+}
+
+/// 四源全关闭/无展示项时的居中「暂无内容」占位
+pub fn empty_state(palette: &ThemePalette) -> AnyElement {
+    div()
+        .w_full()
+        .h(px(96.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .text_color(rgb(palette.text.text_secondary))
+        .child(crate::tr!("common.empty").into_owned())
+        .into_any_element()
 }
 
 /// 标题栏设置齿轮图标按钮（统一主展板与托盘悬停卡片样式）
@@ -235,6 +259,7 @@ pub fn dev_badge(palette: &TextPalette) -> AnyElement {
 }
 
 /// 底部最近更新时间戳（存在有效 updated_at > 0 时渲染）
+#[allow(dead_code)]
 pub fn updated_at_footer(
     snapshots: &[QuotaSnapshot],
     palette: &ThemePalette,
@@ -242,14 +267,30 @@ pub fn updated_at_footer(
     updated_at_footer_with_dev(snapshots, palette, false)
 }
 
-/// 底部最近更新时间戳（可选在同一行内展示 DEV 徽标，不增加行数）
+/// 兼容旧入口的底部时间戳（不含自定义源）
+#[allow(dead_code)]
 pub fn updated_at_footer_with_dev(
     snapshots: &[QuotaSnapshot],
     palette: &ThemePalette,
     show_dev_badge: bool,
 ) -> Option<AnyElement> {
+    updated_at_footer_with_custom(snapshots, &[], palette, show_dev_badge)
+}
+
+/// 底部最近更新时间戳（合并 Token 与自定义源更新时间，可选同一行内展示 DEV 徽标）
+pub fn updated_at_footer_with_custom(
+    snapshots: &[QuotaSnapshot],
+    custom_snapshots: &[CustomSnapshot],
+    palette: &ThemePalette,
+    show_dev_badge: bool,
+) -> Option<AnyElement> {
     let palette = &palette.text;
-    let latest_ts = snapshots.iter().map(|s| s.updated_at).max().filter(|&t| t > 0)?;
+    let latest_ts = snapshots
+        .iter()
+        .map(|s| s.updated_at)
+        .chain(custom_snapshots.iter().map(|s| s.updated_at))
+        .max()
+        .filter(|&t| t > 0)?;
     let dt = chrono::DateTime::from_timestamp(latest_ts, 0)?;
     let local_str = dt
         .with_timezone(&chrono::Local)

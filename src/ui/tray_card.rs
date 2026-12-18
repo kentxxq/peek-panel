@@ -4,7 +4,7 @@ use std::sync::Arc;
 use gpui::{AsyncApp, Context, IntoElement, Render, WeakEntity, Window, div, prelude::*, px, rgb, rgba};
 
 use crate::core::app_identity;
-use crate::core::scheduler::SnapshotStore;
+use crate::core::scheduler::{ContentScope, SnapshotStore};
 use crate::platform::{self, UiRuntimeState};
 use crate::ui::theme;
 
@@ -72,7 +72,9 @@ impl TrayCardView {
 impl Render for TrayCardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshots = self.store.list();
-        let layout_sig = platform::snapshots_layout_signature(&snapshots);
+        let info = self.store.content_layout(ContentScope::Panel);
+        let custom_snapshots = self.store.custom_snapshots();
+        let layout_sig = platform::tray_layout_signature_with_content(&snapshots, &info);
         let palette = theme::ThemePalette::for_light_surface(self.ui_state.is_app_light_theme());
         let ui_for_settings = Arc::clone(&self.ui_state);
         let settings_btn = theme::settings_icon_button(
@@ -115,17 +117,28 @@ impl Render for TrayCardView {
                     .child(settings_btn),
             );
 
-        for snap in &snapshots {
-            content = content.child(theme::detailed_provider_card(snap, palette, 1.0));
+        if info.is_empty() {
+            content = content.child(theme::empty_state(palette));
+        } else {
+            for snap in &snapshots {
+                content = content.child(theme::detailed_provider_card(snap, palette, 1.0));
+            }
+
+            content = content.children(super::market::MarketCard::list(
+                &self.store, palette, false, 1.,
+                self.ui_state.is_tray_card_visible() && !self.ui_state.is_quit_requested()
+                    && self.ui_state.animation_style() != crate::core::config::AnimationStyle::None,
+                super::market::ChartPointer::Tray, window, cx));
+            content = content.children(super::novel::panel_items(&self.store, palette, false, 1.0));
+            content = content.children(super::custom::panel_items(&self.store, palette, false, 1.0));
         }
 
-        content = content.children(super::market::MarketCard::list(
-            &self.store, palette, false, 1.,
-            self.ui_state.is_tray_card_visible() && !self.ui_state.is_quit_requested()
-                && self.ui_state.animation_style() != crate::core::config::AnimationStyle::None,
-            super::market::ChartPointer::Tray, window, cx));
-
-        if let Some(footer) = theme::updated_at_footer(&snapshots, palette) {
+        if let Some(footer) = theme::updated_at_footer_with_custom(
+            &snapshots,
+            &custom_snapshots,
+            palette,
+            false,
+        ) {
             content = content.child(footer);
         }
 

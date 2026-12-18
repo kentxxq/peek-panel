@@ -10,7 +10,7 @@ use gpui::{
 use crate::core::app_identity;
 use crate::core::config::AnimationStyle;
 use crate::core::model::{BoardDisplayState, QuotaSnapshot};
-use crate::core::scheduler::SnapshotStore;
+use crate::core::scheduler::{ContentScope, SnapshotStore};
 use crate::platform::{self, LogicalRect, UiRuntimeState};
 use crate::ui::theme;
 
@@ -22,7 +22,7 @@ pub struct BoardView {
     store: Arc<SnapshotStore>,
     ui_state: Arc<UiRuntimeState>,
     cached_snapshots: Vec<QuotaSnapshot>,
-    cached_peak: f32,
+    cached_peak: Option<f32>,
     chart_cursor: Option<(i32, i32)>,
     last_store_ver: u64,
     last_ui_ver: u64,
@@ -84,10 +84,14 @@ impl BoardView {
                             view.last_store_ver = sv;
                             view.cached_snapshots = store_watch.list();
                         }
-                        view.cached_peak = theme::peak_from_snapshots(
-                            &view.cached_snapshots,
-                            ui_watch.primary_metric(),
-                        );
+                        view.cached_peak = if store_watch.tokens_enabled() {
+                            theme::peak_from_snapshots_opt(
+                                &view.cached_snapshots,
+                                ui_watch.primary_metric(),
+                            )
+                        } else {
+                            None
+                        };
                         view.last_ui_ver = uv;
                         changed = true;
                         cx.notify();
@@ -109,7 +113,11 @@ impl BoardView {
         let initial_mode = ui_state.display_state();
         let layout = ui_state.board_layout();
         let cached_snapshots = store.list();
-        let cached_peak = theme::peak_from_snapshots(&cached_snapshots, ui_state.primary_metric());
+        let cached_peak = if store.tokens_enabled() {
+            theme::peak_from_snapshots_opt(&cached_snapshots, ui_state.primary_metric())
+        } else {
+            None
+        };
         let perf_log = std::env::var("PEEK_PANEL_PERF_LOG").is_ok_and(|v| v == "1");
 
         Self {
@@ -158,6 +166,8 @@ impl Render for BoardView {
         let show_header = self.ui_state.show_header();
         let text_only = self.ui_state.is_text_only();
         let peak = self.cached_peak;
+        let content_info = self.store.content_layout(ContentScope::Panel);
+        let custom_snapshots = self.store.custom_snapshots();
 
         let viewport = window.viewport_size();
         let vp_w = f32::from(viewport.width);
@@ -325,7 +335,10 @@ impl Render for BoardView {
         let monochrome_palette = text_only.then(|| base_palette.monochrome());
         let palette = monochrome_palette.as_ref().unwrap_or(base_palette);
 
-        let strip_color = palette.text.usage_color(peak);
+        let strip_color = match peak {
+            Some(value) => palette.text.usage_color(value),
+            None => rgb(palette.text.color_info),
+        };
         let effective_bg_alpha = if drag_unlocked {
             bg_opacity.max(0.25)
         } else {
@@ -520,25 +533,34 @@ impl Render for BoardView {
 
             match content_mode {
                 BoardDisplayState::Expanded => {
-                    for snap in &self.cached_snapshots {
-                        let item = if text_only {
-                            theme::detailed_provider_text_block(snap, palette)
-                        } else {
-                            theme::detailed_provider_card(snap, palette, bg_opacity)
-                        };
-                        content = content.child(item);
+                    if content_info.is_empty() {
+                        content = content.child(theme::empty_state(palette));
+                    } else {
+                        for snap in &self.cached_snapshots {
+                            let item = if text_only {
+                                theme::detailed_provider_text_block(snap, palette)
+                            } else {
+                                theme::detailed_provider_card(snap, palette, bg_opacity)
+                            };
+                            content = content.child(item);
+                        }
+                        content = content.children(super::market::MarketCard::list(
+                            &self.store, palette, text_only, bg_opacity,
+                            mode == BoardDisplayState::Expanded && anim_style != AnimationStyle::None,
+                            super::market::ChartPointer::Board(self.chart_cursor), window, cx));
+                        content = content
+                            .children(super::novel::panel_items(&self.store, palette, text_only, bg_opacity));
+                        content = content
+                            .children(super::custom::panel_items(&self.store, palette, text_only, bg_opacity));
                     }
-                    content = content.children(super::market::MarketCard::list(
-                        &self.store, palette, text_only, bg_opacity,
-                        mode == BoardDisplayState::Expanded && anim_style != AnimationStyle::None,
-                        super::market::ChartPointer::Board(self.chart_cursor), window, cx));
                 }
                 BoardDisplayState::DockedEdge => {}
             }
 
             if content_mode == BoardDisplayState::Expanded
-                && let Some(footer) = theme::updated_at_footer_with_dev(
+                && let Some(footer) = theme::updated_at_footer_with_custom(
                     &self.cached_snapshots,
+                    &custom_snapshots,
                     palette,
                     !show_header && app_identity::IS_DEV,
                 )
@@ -548,8 +570,12 @@ impl Render for BoardView {
 
             // 仅在非动画且非贴边态上报内容自然高度，防止过渡帧/裁剪帧污染高度缓存
             let ui_for_measure = Arc::clone(&self.ui_state);
-            let board_layout_sig =
-                platform::board_layout_signature(&self.cached_snapshots, show_header, text_only);
+            let board_layout_sig = platform::board_layout_signature_with_content(
+                &self.cached_snapshots,
+                &content_info,
+                show_header,
+                text_only,
+            );
             let measure_state = if !animating && mode == BoardDisplayState::Expanded {
                 Some(mode)
             } else {

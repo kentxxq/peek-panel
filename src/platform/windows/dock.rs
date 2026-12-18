@@ -9,6 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::core::config::AppConfig;
 use crate::core::model::{BoardDisplayState, DockEdge, QuotaSnapshot};
+use crate::core::scheduler::ContentLayoutInfo;
 use crate::platform::{self, BoardLayoutMetrics, BoardMeasuredHeights, UiRuntimeState};
 
 /// 固定透明画布窗口的完整几何计算结果（避免动画期间频繁 Resize SwapChain）
@@ -186,6 +187,7 @@ pub fn compute_board_geometry(
     snapshots: Option<&[QuotaSnapshot]>,
     measured: BoardMeasuredHeights,
     anchor_override: Option<(i32, i32)>,
+    content_info: Option<&ContentLayoutInfo>,
 ) -> BoardGeometry {
     let (anchor_x, anchor_y) = anchor_override.unwrap_or((cfg.overlay.x, cfg.overlay.y));
     let work = if anchor_override.is_some() {
@@ -207,7 +209,12 @@ pub fn compute_board_geometry(
     };
     let expanded_h = measured
         .expanded
-        .unwrap_or_else(|| estimate_logical_height(cfg, snapshots))
+        .unwrap_or_else(|| match content_info {
+            Some(info) => {
+                platform::estimate_board_logical_height_with_content(cfg, snapshots, info)
+            }
+            None => estimate_logical_height(cfg, snapshots),
+        })
         .clamp(min_expanded_h, max_logical_h);
     let strip = cfg.dock.peek_strip_px.max(5);
 

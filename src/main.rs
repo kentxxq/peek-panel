@@ -63,7 +63,11 @@ fn main() {
             .build()
             .expect("tokio runtime");
         rt.block_on(async move {
-            let list = providers::build_providers(&config.providers);
+            let list = if config.tokens.enabled {
+                providers::build_providers(&config.providers)
+            } else {
+                Vec::new()
+            };
             let mut results = Vec::with_capacity(list.len());
             for p in list {
                 results.push(p.fetch().await);
@@ -77,9 +81,20 @@ fn main() {
 
     let ui_state = UiRuntimeState::new(config.clone());
     let market_ui = ui_state.clone();
-    let store = start_scheduler(config.clone(), move |market| {
-        let _ = market_ui.update_market(market, false);
-    });
+    let novel_ui = ui_state.clone();
+    let custom_ui = ui_state.clone();
+    let store = start_scheduler(
+        config.clone(),
+        move |market| {
+            let _ = market_ui.update_market(market, false);
+        },
+        move |novel| {
+            let _ = novel_ui.update_novel_config(novel, false);
+        },
+        move |custom| {
+            let _ = custom_ui.update_custom_config(custom, false);
+        },
+    );
     let update_manager = Arc::new(UpdateManager::new());
     {
         let background_manager = Arc::clone(&update_manager);

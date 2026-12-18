@@ -127,6 +127,7 @@ pub fn install_board_window(hwnd: HWND, ui_state: Arc<UiRuntimeState>) {
         None,
         BoardMeasuredHeights::default(),
         None,
+        None,
     );
     ui_state.set_board_layout(geom.layout);
     move_and_resize_no_activate(hwnd, geom.canvas_rect);
@@ -503,6 +504,7 @@ fn finish_drag(hwnd: HWND, panel_offset: Option<dock::PanelOffsetPx>) {
         None,
         state.current_measured_board_heights(),
         Some((visible_rect.left, visible_rect.top)),
+        None,
     );
     state.set_display_and_layout(next_state, geom.layout);
     move_and_resize_no_activate(hwnd, geom.canvas_rect);

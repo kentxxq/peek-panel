@@ -1,8 +1,10 @@
 pub mod app_identity;
 pub mod config;
+pub mod custom;
 pub mod market;
 pub mod logging;
 pub mod model;
+pub mod novel;
 pub mod scheduler;
 pub mod taskbar;
 pub mod updater;

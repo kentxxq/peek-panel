@@ -4,15 +4,17 @@
 
 ## 目标
 
-将异构 AI 编程工具的配额与用量数据统一抽象为标准化额度快照，通过配置驱动的后台并发轮询与容错退避持续更新状态，供桌面展示层与 CLI 诊断模式消费。
+围绕 Token 额度、股票行情、小说阅读、自定义 HTTP 源四个平行顶层数据源，将异构 AI 编程工具的配额与用量、自选行情、本地小说文本与远端 HTTP 提取值统一纳入配置驱动的后台调度与共享快照存储，供桌面展示层、Windows 任务栏、托盘与 CLI 诊断模式一致消费。
 
 ## 边界
 
 ### 负责
 
-- 标准化额度数据模型（`QuotaSnapshot`、`QuotaWindow`、`ProviderStatus`）与重置倒计时格式化。
-- 应用配置 `AppConfig` 的默认值定义、磁盘 TOML 持久化及数据源配置热重载。
-- 各数据源的采集、鉴权读取、响应解析、异常归类及单源降级策略。
+- 标准化额度数据模型（`QuotaSnapshot`、`QuotaWindow`、`ProviderStatus`）与重置倒计时格式化，以及自定义源快照、小说分页视图与四源内容布局统计（`ContentLayoutInfo`）。
+- 应用配置 `AppConfig`（含 `[tokens]` / `[market]` / `[novel]` / `[custom]` 四源顶层配置）的默认值定义、磁盘 TOML 持久化及数据源配置热重载。
+- 各行数据源的采集、鉴权读取、响应解析、异常归类及单源降级策略；Token 总开关关闭时停止 Provider 轮询并清空 Token 快照，但保留子源 `enabled` 记忆。
+- 小说文件解码（UTF-8 BOM / 严格 UTF-8 / UTF-16 LE/BE BOM / GB18030，50MB 上限）、按字符偏移分页与自然断句、多书独立进度 JSON 持久化（2 秒防抖、切换/退出刷盘）、定时自动翻页，以及全局快捷键字符串解析与预设管理。
+- 自定义 HTTP 源请求构造、12 秒超时、2MB 响应体上限、JSONPath/正则提取（捕获组缺失回退组 0）、规则脱敏日志与设置页测试请求执行。
 - 后台并发调度、429 限流指数退避、按轮次结算的手动即时刷新、轮询日志落盘与失败旧值保留策略，以及应用内版本检查、流式下载、完整性校验、安全暂存（macOS 含解包）与后台自动就绪通知入队。
 - 提供零第三方 Node 依赖的发布校验、应用更新包与用户安装包（Windows MSI / macOS DMG）打包及 Draft 核验发布脚本。
 
@@ -48,8 +50,17 @@
 - **持久化位置**：通过 `directories::ProjectDirs("dev", "peek-panel", app_identity::APP_SLUG)` 定位 `config.toml`（正式版 Windows 默认为 `%APPDATA%\peek-panel\peek-panel\config\config.toml`，DEV 构建隔离至 `peek-panel-dev` 目录）；首次启动或文件不可解析时自动生成并写回默认配置。
 - **界面语言与主题偏好**：`AppConfig.language` 支持 `auto` / `zh_cn` / `en`，`AppConfig.theme` 支持 `auto` / `light` / `dark`，缺省与旧配置缺失均为 `auto`。`language = auto` 时系统语言为中文（`zh*`）取简体中文，否则取英文；`theme = auto` 时跟随系统应用深浅主题。设置页修改后立即持久化并递增 `UiRuntimeState` 版本即时刷新主展板、悬停卡片、设置页与托盘/任务栏菜单，无需重启；系统外观变化仅作用于 `auto` 主题，手动主题不被覆盖。任务栏状态条仍独立读取系统任务栏主题，不受应用主题设置影响。用户可见文案统一由 `locales/` 下的 rust-i18n 资源提供并同步 GPUI Kit 组件语言，保留产品名、数据源名、股票名、用户输入及上游原始错误文本，应用生成的错误前缀与状态文案按当前语言输出。
 - **默认内置数据源**：默认启用 `codex`（180s）、`agy`（180s，默认开启 `show_claude_pool` 以展示 `Claude/GPT` 共享池）与 `opencode`（60s，附带日费用/日 Token 参考预算）；全局展示指标策略 `primary_metric` 默认为 `highest`（可切换为 `five_hour`），所有扩展字段均带默认值注解以保证旧版 `config.toml` 无损升级。
-- **轮询周期约束**：通过 `ProviderConfig::poll_interval_secs()` / 设置界面修改时强制下限为 15 秒（注：当前 `build_providers` 直接透传配置原始值，手改 TOML 时需遵循 `>= 15` 约定）。
-- **热重载范围**：后台调度器响应显式重载及每 5 秒一次的配置文件修改时间检查。只在额度配置改变时重建额度任务。行情通过独立配置通道取消旧任务并同步自选列表，磁盘变更也会更新界面中的行情配置。其余界面参数仍由 UI 或托盘操作生效。热重载遇到不完整配置时保留当前状态。
+- **轮询周期约束**：通过 `ProviderConfig::poll_interval_secs()` / 设置界面修改时强制下限为 15 秒（注：当前 `build_providers` 直接透传配置原始值，手改 TOML 时需遵循 `>= 15` 约定）；自定义源 `poll_interval_secs` 默认 60 秒、下限 15 秒。
+- **Token 额度总开关与旧扩展兼容**：`AppConfig.tokens` 为 `TokensConfig { enabled }`，缺省 `enabled = true` 以无损兼容旧 `config.toml`。关闭时立即中止全部 Token Provider 轮询并清空 `SnapshotStore` 中 Token 快照、顺序列表与刷新目标，但保留 `providers` 列表中每个子源的 `enabled` 记忆，重新开启后按原配置恢复。旧 `ProviderConfig::Command` / `ProviderConfig::Http` 配置继续反序列化并参与额度采集。
+- **小说阅读配置与规则**：`[novel]` 缺省 `enabled = false`，包含 `path`、`show_in_panel`（默认 `true`）、`show_in_taskbar`（默认 `true`）、`page_chars`（默认 `24`，范围 `8..=200`）、`auto_turn`（默认 `false`）、`auto_turn_secs`（默认 `10`，范围 `2..=120`）、`prev_hotkey`（默认 `"Alt+-"`）、`next_hotkey`（默认 `"Alt++"`）以及任务栏排版字段 `taskbar_width_mode`（默认 `remaining` 占满剩余安全空间，可设 `custom` 自定义宽度）、`taskbar_width_px`（默认 `260`，范围 `120..=800` 逻辑像素）、`taskbar_lines`（默认 `2`，可选 `1/2/3`）与 `taskbar_font_size`（默认 `12`，下限 `8`，上限按行数 `1/2/3` 分别为 `22/16/11`）；全部字段缺省兼容旧配置。切换行数导致字号超限时自动向下钳制并持久化。导入本地 `.txt`：通过 GPUI 原生 `prompt_for_paths` 选文件，也展示路径并支持打开所在目录；使用 `encoding_rs` 按 UTF-8 BOM / 严格 UTF-8 / UTF-16 LE/BE BOM / GB18030(兼容 GBK/GB2312) 顺序自动识别，文件大小上限 50MB，读取后规范连续空白为单个空格。
+  - 分页以字符偏移量 `char_offset` 为唯一进度锚点并维护翻页偏移历史栈；每页在 `page_chars` 窗口末尾优先于标点/换行处自然断句。修改 `page_chars` 保留字符偏移并重置历史边界，不丢失阅读进度。Windows 任务栏启用时由任务栏真实 DirectWrite 测量回传精确 `fitted_chars`：`SnapshotStore::novel_candidate_slice` 从当前偏移起取候选文本，任务栏绘制前调用 `SnapshotStore::report_novel_taskbar_fit(char_offset, fitted_chars)` 上报；当前偏移存在 `fitted_chars > 0` 时，当前页文本与下一页步长严格使用 `fitted_chars` 并压入回退历史栈，桌面面板与悬停卡片同步展示同一段文本；仅上报值实际变化时递增版本刷新，避免绘制/上报死循环。配置或任务栏空间变化导致适配字数改变时清空/更新缓存并立即刷新；`show_in_taskbar == false` 或非 Windows 沿用 `page_chars`。
+  - **完整显示红线与任务栏排版**：桌面面板与悬停卡片自动换行完整展示当前页全部文字，绝不截断/省略。Windows 任务栏中小说格优先排在首位：宽度模式为 `remaining` 时目标宽取 `AvoidancePlanner::max_available_slot_width` 计算出的真实剩余连续安全槽宽（严格扣除 `safe_left`、合并障碍物、`gap`、`pad_x * 2` 与 `extra_width`，不受旧 `bar_w / 3` 限制），为 `custom` 时取 `taskbar_width_px` 按 DPI 缩放后与剩余槽宽的较小值；绘制字号为 `taskbar_font_size * scale`（仅极端低任务栏高度下按可用高度做安全上限保护）。以 DirectWrite `CreateTextLayout` 二分查找 `fit_novel_text_to_box` 计算恰好放下的最大字符数：单行模式用 `DWRITE_WORD_WRAPPING_NO_WRAP` 满足 `width <= target_w`，多行模式用 `DWRITE_WORD_WRAPPING_WRAP` 满足 `lineCount <= taskbar_lines && height <= strip_h`，至少保留 1 字；文本采用 `DWRITE_TEXT_ALIGNMENT_LEADING` 左对齐与 `DWRITE_PARAGRAPH_ALIGNMENT_CENTER` 垂直居中绘制，不越界压住图标、不裁剪或使用省略号，也不会因超宽触发避让 `Hide`。
+  - **进度持久化**：阅读进度按规范化文件路径保存在与 `config.toml` 同级的 `novel-progress.json`（多本书独立记忆，记录 `char_offset` 与 `history`）；翻页后 2 秒防抖写盘，切换文件、关闭/退出时强制刷盘，避免高频翻页改写 `config.toml`。
+  - **翻页机制**：全局快捷键默认 `Alt+-`（上一页）与 `Alt++`（下一页）；解析层将 `-` 同时映射到主键盘 `VK_OEM_MINUS` 与小键盘 `VK_SUBTRACT`，将 `+` 同时映射到 `VK_OEM_PLUS` 与 `VK_ADD`，并附 `MOD_ALT | MOD_NOREPEAT`；设置页提供 `Alt+- / Alt++`、`Alt+[ / Alt+]`、`Alt+, / Alt+.`、`Ctrl+Alt+Left / Ctrl+Alt+Right` 常用无冲突预设，不提供额外老板键。`auto_turn = true` 时按 `auto_turn_secs` 自动翻页，每次手动热键/设置页按钮翻页或配置变化重置计时器，到达书末自动停止。
+- **自定义 HTTP 源配置与规则**：`[custom]` 缺省 `enabled = false`，包含 `sources: Vec<CustomSourceConfig>`，每条字段包括 `id`、`name`、`enabled`、`taskbar`（Windows 任务栏置顶，默认 `false`；启用后默认仍在桌面面板与悬停卡片展示）、`url`（仅允许 `http://` / `https://` 且需有效主机名）、`method`（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`）、`auth`（`None` / `Bearer { token }` / `ApiKey { header_name, value }`）、`headers`（Key/Value 列表）、`body`（仅 `POST`/`PUT`/`PATCH` 发送；未显式设置 `Content-Type` 且文本以 `{`/`[` 开头时自动补 `application/json`）、`extractor`（`JsonPath { expression }` 使用 `serde_json_path`；`Regex { pattern, group }` 使用 `regex`，默认 `group = 1`，无对应捕获组时自动回退完整匹配组 `0`）、`prefix`、`suffix`、`poll_interval_secs`（默认 60，下限 15）。
+  - 请求超时 12 秒，响应体读取上限 2MB；HTTP 401/403 归类为 `AuthMissing` 鉴权错误，其他非 2xx 或提取失败归类为 `Error`。失败时按源 `id` 保留旧提取值与 `updated_at` 并仅更新失败状态，UI 以黄色警示三角标识（与 Token 保留旧值规则一致）；首次失败无旧值则显示错误状态。
+  - **日志严格脱敏**：日志绝不打印 Bearer Token、请求头值、URL 敏感查询参数（写入前剥离 query/fragment 与用户信息）或原始响应体；错误原因同样经基础脱敏后记录。设置页「测试请求」在后台真实发送一次请求，即时展示状态码、耗时、提取值/具体报错及响应前 300 字符预览（仅 UI 展示，不写日志）。
+- **热重载范围**：后台调度器响应显式重载及每 5 秒一次的配置文件修改时间检查。四源配置分别经独立 watch 通道同步：Token 开关或 Provider 配置改变时重建额度任务（总开关关闭时仅中止任务并清空快照）；行情、小说、自定义源配置变化分别取消旧任务/应用新配置，并回调界面状态同步磁盘配置。其余界面参数仍由 UI 或托盘操作生效。热重载遇到不完整配置时保留当前状态。
 
 ### 股票行情
 
@@ -102,10 +113,12 @@
 | `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、`APP_USER_MODEL_ID`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离、系统通知身份隔离及全端 DEV 标识的唯一来源 |
 | `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h/每周识别）、`QuotaSnapshot`（含策略化主指标与任务栏单/双指标选取、可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
 | `core::taskbar` | 为 Windows 任务栏状态条与设置样式预览提供共享的 Token/股票展示数据与几何规则：Token 单指标按 5h → 周 → 最高选取、双指标同时保留 5h 与周并在缺一时简化为单层、均无周期回退最高，双进度条复用周期标签与各周期用量数据，双环角度及尺寸常量由状态条与设置预览共用；股票提供现价、保留精度与过期标记的涨跌幅、极简方向文案、已有分时点位及浅色任务栏高对比涨跌色映射，不发起额外请求 |
-| `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`（含 `token_style`、`stock_style`、`text_size` 及缺省兼容默认值；旧 `rounded_capsule`/`signal_bars` Token 样式反序列化兼容映射为 `rings`，旧股票 `rounded_capsule` 兼容映射为 `compact_single`）/`[update]`/`[market]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
+| `core::config` | 定义 `AppConfig` 及 `[language]`/`[theme]`/`[tokens]`（`TokensConfig`）/`[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`（含 `token_style`、`stock_style`、`text_size` 及缺省兼容默认值；旧 `rounded_capsule`/`signal_bars` Token 样式反序列化兼容映射为 `rings`，旧股票 `rounded_capsule` 兼容映射为 `compact_single`）/`[update]`/`[market]`/`[novel]`/`[custom]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool` 与旧 `Command`/`Http` 变体）配置结构与 TOML 读写 |
 | `core::logging` | 轻量线程安全文件日志：定位并确保日志目录、按本地日期滚动写入带毫秒时区与级别的单行日志、启动/跨天清理 7 天前旧日志，目录不可用或写盘失败时静默降级 |
 | `core::market` | 管理自选行情配置、交易时钟、报价及分时调度，`feed` 负责搜索和行情源协议适配；手动刷新按可刷新标的轮次收集本轮批次成败、复用进行中轮次并响应配置变化与超时 |
-| `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值、失败时保留同源旧数据与 `updated_at`，初始占位快照 `plan` 为 `None`，以及额度/行情手动刷新轮次状态与一次性结果）并托管独立后台 Tokio 轮询、带轮次标识抓取、轮询日志记录与配置重载循环 |
+| `core::novel` | 定义 `NovelConfig`（含任务栏宽度模式/宽度/行数/字号与行数上限钳制）、文件编码自动识别与 50MB 校验、空白规范化、自然断句分页与历史栈阅读器（Windows 任务栏开启时按上报的 `fitted_chars` 切片与步进、支持候选切片与重复上报去噪）、`novel-progress.json` 多书持久化、2 秒防抖刷盘，以及快捷键字符串解析（主机/小键盘映射）与常用预设列表 |
+| `core::custom` | 定义 `CustomConfig`/`CustomSourceConfig`/`CustomSnapshot`、URL 校验、鉴权与请求头拼装（Bearer/API Key/自动 JSON Content-Type）、JSONPath/正则提取、12 秒超时与 2MB 响应上限、401/403 归类、测试请求结果、日志脱敏与自定义源后台轮询驱动 |
+| `core::scheduler` | 维护 `SnapshotStore`（Token 快照字典/顺序/递增版本号/按主指标策略计算可选全局峰值与失败保留旧值；自定义源快照顺序与失败保留旧值；小说阅读器视图、候选切片 `novel_candidate_slice`、任务栏适配上报 `report_novel_taskbar_fit` 与自动翻页 epoch；四源 `ContentLayoutInfo` 统计；初始占位快照 `plan` 为 `None`，以及额度/行情手动刷新轮次状态与一次性结果）并托管独立后台 Tokio 轮询（Token、行情、自定义源）、小说自动翻页与进度防抖落盘循环、带轮次标识抓取、轮询日志记录与配置重载循环 |
 | `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，提供后台自动下载校验就绪后的按版本去重入队与一次性消费接口（含静默手动入口与带完成回调的设置页入口），并启动 Release 后台每 1 小时自动检查/下载线程 |
 | `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂、通用时间戳解析、错误 `source()` 链展开与 stderr 单行脱敏摘要辅助 |
 | `providers::command` | 统一异步静默命令执行层：暴露 `CommandOutput` / `CommandError` 与 `run_silent_command`，负责超时分类、Windows 路径与 `PATHEXT` 解析、`.cmd`/`.bat` 包装、`CommandLineToArgvW` 参数转义以及 Windows 无头 ConPTY + `HANDLE_LIST` + `KILL_ON_JOB_CLOSE` Job Object（旧系统降级 `CREATE_NO_WINDOW`）的进程树生命周期管理 |
@@ -120,9 +133,14 @@
 
 ```mermaid
 flowchart TD
-    Start["加载 config.toml"] --> Build["build_providers (仅实例化 enabled=true)"]
+    Start["加载 config.toml"] --> Tokens{"tokens.enabled?"}
+    Tokens -- 是 --> Build["build_providers (仅实例化 enabled=true)"]
+    Tokens -- 否 --> Empty["空 Provider 列表 (保留 providers enabled 记忆)"]
     Build --> Reset["SnapshotStore.reset_providers (保留已有同 id 快照)"]
+    Empty --> Reset
     Reset --> Spawn["为每个 Provider 启动独立轮询任务"]
+    Start --> Custom["启动 custom::run: 启用的自定义源独立轮询"]
+    Start --> Novel["启动小说自动翻页/防抖落盘循环"]
 
     Spawn --> Fetch["provider.fetch()"]
     Fetch --> Log["记录单行轮询日志（结果 / 耗时 / 错误原因）"]
@@ -134,10 +152,17 @@ flowchart TD
     BackoffReset --> Wait
     Wait --> Fetch
 
+    Custom --> CustomFetch["12s 超时 / 2MB 上限请求 + 提取"]
+    CustomFetch --> CustomStore["update_custom (失败保留旧值) + 脱敏日志"]
+
     Reset --> Watch["监听 reload_notify 或每 5s 检测 config.toml mtime"]
-    Watch -->|触发重载| Abort["中止全部现有轮询任务"]
+    Watch -->|触发重载| Abort["中止全部现有 Token 轮询任务"]
     Abort --> Start
 ```
+
+### 四源全关闭空态判定流程
+
+`SnapshotStore::content_layout(scope)` 汇总四个顶层数据源在指定入口（`Panel` / `Taskbar`）的可展示项：Token 总开关开启且存在 Token 快照行数、行情启用且存在自选数（任务栏仅计入 `taskbar = true`）、小说启用且对应入口显示开关开启且当前页文本非空、自定义源启用且存在启用的源数。统计结果为空时 `BoardView`、`TrayCardView` 显示「暂无内容」，任务栏状态条生成仅占一格的紧凑「暂无内容」文本并保留悬停/右键交互；该统计同时参与布局结构指纹与高度估算。
 
 ### OpenCode 三级降级采集流程
 

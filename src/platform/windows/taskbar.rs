@@ -27,8 +27,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteFontCollection, IDWriteTextFormat,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+    IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -58,9 +59,11 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::core::app_identity;
 use crate::core::config::{
-    ProviderConfig, TaskbarBoundsMode, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
+    AppConfig, ProviderConfig, TaskbarBoundsMode, TaskbarStockStyle, TaskbarTextSize,
+    TaskbarTokenStyle,
 };
-use crate::core::model::{BoardDisplayState, DockEdge, QuotaSnapshot};
+use crate::core::model::{BoardDisplayState, DockEdge, ProviderStatus, QuotaSnapshot};
+use crate::core::novel::{NOVEL_CANDIDATE_MAX_CHARS, NovelTaskbarWidthMode};
 use crate::core::scheduler::SnapshotStore;
 use crate::core::taskbar::{
     RING_BOTTOM_SPAN, RING_BOTTOM_START, RING_BOX, RING_ICON, RING_RADIUS, RING_STROKE, RING_TOP_SPAN,
@@ -392,7 +395,7 @@ unsafe fn run_taskbar_loop(
                     hwnd,
                     &snaps,
                     &store,
-                    &cfg.providers,
+                    &cfg,
                     max_items,
                     token_style,
                     stock_style,
@@ -504,7 +507,7 @@ fn layout_and_paint(
     hwnd: HWND,
     snapshots: &[QuotaSnapshot],
     store: &SnapshotStore,
-    providers: &[ProviderConfig],
+    cfg: &AppConfig,
     max_items: usize,
     token_style: TaskbarTokenStyle,
     stock_style: TaskbarStockStyle,
@@ -545,22 +548,6 @@ fn layout_and_paint(
     let dpi = unsafe { GetDpiForWindow(shell) };
     let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
 
-    let mut cells = Vec::new();
-    let market = store.market.borrow().clone();
-    if market.enabled {
-        let quotes = store.quotes();
-        for stock in market.watchlist.iter().filter(|s| s.taskbar).take(max_items) {
-            let quote = quotes.get(&stock.symbol).cloned().unwrap_or_default();
-            cells.push(StripCell::Stock(stock_display(stock, &quote, market.color_scheme)));
-        }
-    }
-    let remaining = max_items.saturating_sub(cells.len());
-    cells.extend(build_token_cells(snapshots, providers, remaining));
-    if cells.is_empty() {
-        hide_strip(hwnd, planner, paint_state);
-        return;
-    }
-
     let pad_y = (STRIP_PAD_Y * scale).round() as i32;
     let strip_h = (bar_h - pad_y * 2).max(16);
     let strip_y = (bar_h - strip_h) / 2;
@@ -571,20 +558,6 @@ fn layout_and_paint(
         .as_deref()
         .map(|r| r.font_family)
         .unwrap_or(PCWSTR::null());
-    let widths: Vec<i32> = cells
-        .iter()
-        .map(|cell| {
-            measure_cell_width(
-                cell,
-                token_style,
-                stock_style,
-                &metrics,
-                measure_factory.as_ref(),
-                measure_family,
-            )
-        })
-        .collect();
-
     let pad_x = (STRIP_PAD_X * scale).round() as i32;
     let item_gap = metrics.item_gap.round() as i32;
     let gap = (8.0 * scale).round() as i32;
@@ -607,6 +580,128 @@ fn layout_and_paint(
             })
             .unwrap_or(bar_w - (160.0 * scale).round() as i32)
     };
+
+    let slot_query = LayoutQuery {
+        shell,
+        self_hwnd: hwnd,
+        shell_rect,
+        bar_w,
+        bar_h,
+        scale,
+        tray_left_in_shell,
+        total_cells: 0,
+        cell_w: 0,
+        item_widths: &[],
+        pad_x,
+        extra_width,
+        gap,
+        item_gap,
+        avoid_overlap,
+        bounds_mode,
+        offset_x,
+        freeze_recovery,
+        config_changed,
+    };
+    let max_slot_w = planner.max_available_slot_width(&slot_query);
+    let remaining_slot_w = (max_slot_w - pad_x * 2 - extra_width).max(0);
+
+    // 四源单元格顺序：小说优先首位 -> 自定义置顶 -> 股票置顶 -> Token
+    let mut cells = Vec::new();
+    let novel_view = store.novel_view();
+    if max_items > 0
+        && novel_view.visible_text(true).is_some()
+        && let Some((char_offset, candidate)) =
+            store.novel_candidate_slice(NOVEL_CANDIDATE_MAX_CHARS)
+    {
+        let novel_cfg = store.novel.borrow().clone();
+        let target_w = match novel_cfg.taskbar_width_mode {
+            NovelTaskbarWidthMode::Remaining => remaining_slot_w.max(1),
+            NovelTaskbarWidthMode::Custom => {
+                ((novel_cfg.clamped_taskbar_width_px() as f32 * scale).round() as i32)
+                    .min(remaining_slot_w)
+                    .max(1)
+            }
+        };
+        let lines = novel_cfg.clamped_taskbar_lines();
+        let desired_font_px = novel_cfg.clamped_taskbar_font_size() as f32 * scale;
+        let font_px = clamp_novel_font_to_strip_height(
+            measure_factory.as_ref(),
+            measure_family,
+            desired_font_px,
+            lines,
+            strip_h,
+        );
+        let fit_chars = fit_novel_text_to_box(
+            measure_factory.as_ref(),
+            measure_family,
+            &candidate,
+            target_w,
+            font_px,
+            lines,
+            strip_h,
+        );
+        store.report_novel_taskbar_fit(char_offset, fit_chars);
+        let fitted_text: String = candidate.chars().take(fit_chars).collect();
+        cells.push(StripCell::Novel(NovelCell {
+            text: fitted_text,
+            layout: NovelLayout {
+                width: target_w,
+                font_size: font_px,
+                wrap: lines >= 2,
+            },
+        }));
+    }
+    let custom_cfg = store.custom.borrow().clone();
+    let custom_snaps = store.custom_snapshots();
+    if custom_cfg.enabled {
+        for source in custom_cfg.sources.iter().filter(|s| s.enabled && s.taskbar) {
+            if cells.len() >= max_items {
+                break;
+            }
+            let snapshot = custom_snaps.iter().find(|snap| snap.source_id == source.id);
+            let (text, stale) = match snapshot {
+                Some(snap) => match snap.value.as_deref() {
+                    Some(value) => (source.display_text(value), snap.has_stale_warning()),
+                    None if matches!(snap.status, ProviderStatus::Ok) => ("--".to_string(), false),
+                    None => ("!".to_string(), true),
+                },
+                None => ("--".to_string(), false),
+            };
+            cells.push(StripCell::Custom(CustomCell { text, stale }));
+        }
+    }
+    let market = store.market.borrow().clone();
+    if market.enabled {
+        let quotes = store.quotes();
+        for stock in market.watchlist.iter().filter(|s| s.taskbar) {
+            if cells.len() >= max_items {
+                break;
+            }
+            let quote = quotes.get(&stock.symbol).cloned().unwrap_or_default();
+            cells.push(StripCell::Stock(stock_display(stock, &quote, market.color_scheme)));
+        }
+    }
+    if cells.len() < max_items && store.tokens_enabled() {
+        let remaining = max_items.saturating_sub(cells.len());
+        cells.extend(build_token_cells(snapshots, &cfg.providers, remaining));
+    }
+    if cells.is_empty() {
+        cells.push(StripCell::Empty(crate::tr!("common.empty").into_owned()));
+    }
+
+    let widths: Vec<i32> = cells
+        .iter()
+        .map(|cell| {
+            measure_cell_width(
+                cell,
+                token_style,
+                stock_style,
+                &metrics,
+                measure_factory.as_ref(),
+                measure_family,
+            )
+        })
+        .collect();
 
     let placement = planner.plan(&LayoutQuery {
         shell,
@@ -736,9 +831,33 @@ struct TokenCell {
     display: TokenDisplay,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct NovelLayout {
+    width: i32,
+    font_size: f32,
+    wrap: bool,
+}
+
+struct NovelCell {
+    text: String,
+    layout: NovelLayout,
+}
+
+struct CustomCell {
+    text: String,
+    stale: bool,
+}
+
 enum StripCell {
+    Novel(NovelCell),
+    Custom(CustomCell),
     Token(TokenCell),
     Stock(StockDisplay),
+    Empty(String),
+}
+
+fn warning_triangle_size(metrics: &StripMetrics) -> f32 {
+    (metrics.icon * 0.55).max(6.0 * metrics.dpi)
 }
 
 fn build_token_cells(
@@ -1154,11 +1273,12 @@ fn has_font_family(factory: &IDWriteFactory, family: PCWSTR) -> bool {
     }
 }
 
-fn create_dwrite_format(
+fn create_dwrite_format_ex(
     factory: &IDWriteFactory,
     family: PCWSTR,
     weight: DWRITE_FONT_WEIGHT,
     font_size: f32,
+    wrap: bool,
 ) -> windows::core::Result<IDWriteTextFormat> {
     unsafe {
         let fmt = factory.CreateTextFormat(
@@ -1172,9 +1292,168 @@ fn create_dwrite_format(
         )?;
         fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        fmt.SetWordWrapping(if wrap {
+            DWRITE_WORD_WRAPPING_WRAP
+        } else {
+            DWRITE_WORD_WRAPPING_NO_WRAP
+        })?;
         Ok(fmt)
     }
+}
+
+fn create_dwrite_format(
+    factory: &IDWriteFactory,
+    family: PCWSTR,
+    weight: DWRITE_FONT_WEIGHT,
+    font_size: f32,
+) -> windows::core::Result<IDWriteTextFormat> {
+    create_dwrite_format_ex(factory, family, weight, font_size, false)
+}
+
+/// 小说任务栏专用格式：左对齐 + 垂直居中，按行数决定是否换行
+fn create_novel_dwrite_format(
+    factory: &IDWriteFactory,
+    family: PCWSTR,
+    font_size: f32,
+    wrap: bool,
+) -> windows::core::Result<IDWriteTextFormat> {
+    unsafe {
+        let fmt = factory.CreateTextFormat(
+            family,
+            None,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            font_size.max(1.0),
+            w!(""),
+        )?;
+        fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        fmt.SetWordWrapping(if wrap {
+            DWRITE_WORD_WRAPPING_WRAP
+        } else {
+            DWRITE_WORD_WRAPPING_NO_WRAP
+        })?;
+        Ok(fmt)
+    }
+}
+
+/// 仅在极端低任务栏高度导致所选行数超出 strip_h 时按高度上限等比保护字号
+fn clamp_novel_font_to_strip_height(
+    factory: Option<&IDWriteFactory>,
+    family: PCWSTR,
+    desired_font_px: f32,
+    lines: u8,
+    strip_h: i32,
+) -> f32 {
+    let desired = desired_font_px.max(1.0);
+    let lines = lines.clamp(1, 3) as f32;
+    let line_height = factory
+        .and_then(|factory| {
+            let format = create_novel_dwrite_format(factory, family, desired, false).ok()?;
+            let wide: Vec<u16> = "测Ag".encode_utf16().collect();
+            let layout = unsafe {
+                factory
+                    .CreateTextLayout(&wide, &format, 100_000.0, 100_000.0)
+                    .ok()?
+            };
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
+            Some(metrics.height.max(1.0))
+        })
+        .unwrap_or(desired * 1.34);
+    let total_h = line_height * lines;
+    if total_h > strip_h as f32 {
+        let ratio = (strip_h as f32 / total_h).clamp(0.1, 1.0);
+        (desired * ratio).max(1.0)
+    } else {
+        desired
+    }
+}
+
+fn prefix_fits_box(
+    factory: Option<&IDWriteFactory>,
+    family: PCWSTR,
+    candidate_chars: &[char],
+    count: usize,
+    target_w: f32,
+    font_size: f32,
+    lines: u8,
+    strip_h: f32,
+) -> bool {
+    let prefix: String = candidate_chars.iter().take(count).collect();
+    if let Some(factory) = factory {
+        let wrap = lines >= 2;
+        if let Ok(format) = create_novel_dwrite_format(factory, family, font_size, wrap) {
+            let wide: Vec<u16> = prefix.encode_utf16().collect();
+            let max_width = if lines == 1 { 100_000.0 } else { target_w.max(1.0) };
+            if let Ok(layout) =
+                unsafe { factory.CreateTextLayout(&wide, &format, max_width, 100_000.0) }
+            {
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
+                    return if lines == 1 {
+                        metrics
+                            .widthIncludingTrailingWhitespace
+                            .max(metrics.width)
+                            <= target_w
+                    } else {
+                        metrics.lineCount <= lines as u32 && metrics.height <= strip_h
+                    };
+                }
+            }
+        }
+    }
+    let width: f32 = prefix
+        .chars()
+        .map(|ch| if ch.is_ascii() { font_size * 0.58 } else { font_size })
+        .sum();
+    if lines == 1 {
+        width <= target_w
+    } else {
+        let line_count = (width / target_w.max(1.0)).ceil().max(1.0);
+        line_count <= lines as f32 && line_count * font_size * 1.3 <= strip_h
+    }
+}
+
+/// DirectWrite 二分查找：当前宽度/行数/字号下恰好完整放下的最大字符数（至少 1 字）
+fn fit_novel_text_to_box(
+    factory: Option<&IDWriteFactory>,
+    family: PCWSTR,
+    candidate: &str,
+    target_w: i32,
+    font_size: f32,
+    lines: u8,
+    strip_h: i32,
+) -> usize {
+    let chars: Vec<char> = candidate.chars().collect();
+    if chars.is_empty() {
+        return 0;
+    }
+    let target_w_f = target_w.max(1) as f32;
+    let strip_h_f = strip_h.max(1) as f32;
+    let mut lo = 1_usize;
+    let mut hi = chars.len();
+    let mut best = 1_usize;
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        if prefix_fits_box(
+            factory,
+            family,
+            &chars,
+            mid,
+            target_w_f,
+            font_size,
+            lines,
+            strip_h_f,
+        ) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid.saturating_sub(1);
+        }
+    }
+    best
 }
 
 fn measure_text_px(
@@ -1222,6 +1501,16 @@ fn measure_cell_width(
         measure_text_px(factory, family, text, size, weight)
     };
     let total = match cell {
+        StripCell::Novel(novel) => novel.layout.width.max(1) as f32,
+        StripCell::Empty(text) => measure(text, m.font_name, DWRITE_FONT_WEIGHT_MEDIUM),
+        StripCell::Custom(custom) => {
+            let gap = if custom.stale {
+                warning_triangle_size(m) + m.text_gap * 0.5
+            } else {
+                0.0
+            };
+            measure(&custom.text, m.font_name, DWRITE_FONT_WEIGHT_MEDIUM) + gap
+        }
         StripCell::Token(token) => {
             let display = &token.display;
             let icon_part = m.icon + m.icon_gap;
@@ -1410,6 +1699,80 @@ impl StripDrawCtx<'_> {
                 self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    fn draw_plain_cell(
+        &self,
+        text: &str,
+        x: f32,
+        width: f32,
+        height: f32,
+        color: D2D1_COLOR_F,
+    ) {
+        self.draw_text(self.fmt_name, text, x, 0.0, width, height, color);
+    }
+
+    fn draw_warning_triangle(&self, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F) {
+        let half = size * 0.5;
+        let top = Vector2::new(cx, cy - half);
+        let bottom_left = Vector2::new(cx - half, cy + half * 0.8);
+        let bottom_right = Vector2::new(cx + half, cy + half * 0.8);
+        let stroke = (1.25 * self.metrics.size).max(1.1);
+        unsafe {
+            self.brush.SetColor(&color);
+            let _ = self
+                .rt
+                .DrawLine(top, bottom_right, self.brush, stroke, self.round_stroke);
+            let _ = self
+                .rt
+                .DrawLine(bottom_right, bottom_left, self.brush, stroke, self.round_stroke);
+            let _ = self
+                .rt
+                .DrawLine(bottom_left, top, self.brush, stroke, self.round_stroke);
+        }
+    }
+
+    fn draw_novel_cell(&self, novel: &NovelCell, x: f32, width: f32, height: f32) {
+        let color = self.solid(self.colors.val_rgb);
+        let font_size = novel.layout.font_size.max(1.0);
+        if let Ok(format) = create_novel_dwrite_format(
+            self.dwrite_factory,
+            self.font_family,
+            font_size,
+            novel.layout.wrap,
+        ) {
+            self.draw_text(&format, &novel.text, x, 0.0, width, height, color);
+        } else {
+            self.draw_text(self.fmt_name, &novel.text, x, 0.0, width, height, color);
+        }
+    }
+
+    fn draw_custom_cell(&self, custom: &CustomCell, x: f32, width: f32, height: f32) {
+        let triangle_w = warning_triangle_size(&self.metrics);
+        let gap = self.metrics.text_gap * 0.5;
+        let text_w = (width - if custom.stale { triangle_w + gap } else { 0.0 }).max(1.0);
+        self.draw_text(
+            self.fmt_name,
+            &custom.text,
+            x,
+            0.0,
+            text_w,
+            height,
+            self.solid(self.colors.val_rgb),
+        );
+        if custom.stale {
+            let rgb = if self.light {
+                (0xB4, 0x53, 0x09)
+            } else {
+                (0xFB, 0xBF, 0x24)
+            };
+            self.draw_warning_triangle(
+                x + text_w + gap + triangle_w * 0.5,
+                height * 0.5,
+                triangle_w,
+                self.solid(rgb),
             );
         }
     }
@@ -2117,6 +2480,15 @@ fn draw_strip_d2d(
         for (index, cell) in cells.iter().enumerate() {
             let cell_w = widths.get(index).copied().unwrap_or(0) as f32;
             match cell {
+                StripCell::Novel(novel) => {
+                    ctx.draw_novel_cell(novel, cell_x, cell_w, h as f32)
+                }
+                StripCell::Custom(custom) => {
+                    ctx.draw_custom_cell(custom, cell_x, cell_w, h as f32)
+                }
+                StripCell::Empty(text) => {
+                    ctx.draw_plain_cell(text, cell_x, cell_w, h as f32, ctx.solid(ctx.colors.val_rgb))
+                }
                 StripCell::Token(token) => {
                     ctx.draw_token_cell(token.icon, &token.display, token_style, cell_x, cell_w, h as f32)
                 }
