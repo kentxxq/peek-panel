@@ -2,6 +2,18 @@
 
 ## 变更日志
 
+### v0.9.0 (2026-12-18)
+
+#### 内置 Token 数据源扩展
+
+- 新增 8 个内置 Token 数据源：GLM / Z.ai、Kimi Code、MiniMax、OpenKodo、CommandGo 使用原生 API Key，Claude Code、GitHub Copilot、Gemini CLI 支持 OAuth / PAT 两种凭据模式；加上原有的 Codex、Antigravity、OpenCode，内置源共 11 个。
+- 各数据源额度窗口统一按「小时 → 周 → 月」顺序展示，凭据支持 `$ENV_VAR` 环境变量展开，日志中自动脱敏敏感信息。
+
+#### Token 设置页按需添加
+
+- Token 设置页升级为按需添加模式：支持多账号实例，支持单实例本机源（Codex / Antigravity / OpenCode）防重复添加与动态下拉过滤。
+- 支持掩码凭据输入、国内 / 海外区域与自定义地址配置、单源测试连接，以及 Claude Code 429 冷却保护。
+
 ### v0.8.1 (2026-12-18)
 
 #### macOS Release 单元测试修复
