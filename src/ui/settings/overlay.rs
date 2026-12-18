@@ -70,8 +70,13 @@ impl SettingsView {
             SettingField::switch(
                 move |_| show_header,
                 move |checked, cx| {
-                    show_header_ui.set_show_header(checked);
-                    let _ = show_header_weak.update(cx, |_view, cx| cx.notify());
+                    let result = show_header_ui.set_show_header(checked);
+                    let _ = show_header_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
                 },
             ),
         );
@@ -82,8 +87,13 @@ impl SettingsView {
             SettingField::switch(
                 move |_| text_only,
                 move |checked, cx| {
-                    text_only_ui.set_text_only(checked);
-                    let _ = text_only_weak.update(cx, |_view, cx| cx.notify());
+                    let result = text_only_ui.set_text_only(checked);
+                    let _ = text_only_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
                 },
             ),
         );
@@ -98,8 +108,13 @@ impl SettingsView {
             SettingField::switch(
                 move |_| click_through,
                 move |checked, cx| {
-                    click_through_ui.set_click_through(checked);
-                    let _ = click_through_weak.update(cx, |_view, cx| cx.notify());
+                    let result = click_through_ui.set_click_through(checked);
+                    let _ = click_through_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
                 },
             ),
         );
@@ -156,8 +171,13 @@ impl SettingsView {
             SettingField::switch(
                 move |_| dock_enabled,
                 move |checked, cx| {
-                    dock_ui.set_dock_enabled(checked);
-                    let _ = dock_weak.update(cx, |_view, cx| cx.notify());
+                    let result = dock_ui.set_dock_enabled(checked);
+                    let _ = dock_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
                 },
             ),
         );

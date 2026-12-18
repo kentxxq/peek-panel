@@ -34,7 +34,9 @@ impl SettingsView {
             self.search_results.clear();
             self.search_empty = false;
         }
-        self.ui_state.update_market(cfg.clone(), true);
+        if let Err(error) = self.ui_state.update_market(cfg.clone(), true) {
+            self.toast_config_error(error);
+        }
         self.store.market.send_replace(cfg);
         cx.notify();
     }
@@ -46,7 +48,6 @@ impl SettingsView {
     ) -> SettingPage {
         let cfg = self.store.market.borrow().clone();
         let weak = cx.weak_entity();
-        let store = Arc::clone(&self.store);
 
         if !cfg.enabled && !self.search_input.read(cx).value().is_empty() {
             self.search_input.update(cx, |input, cx| {
@@ -202,17 +203,17 @@ impl SettingsView {
                 ),
             ));
 
-            let refresh_store = Arc::clone(&store);
+            let refresh_weak = weak.clone();
             market_items.push(SettingItem::new(
                 crate::tr!("settings.market.data_group").into_owned(),
                 SettingField::render(move |_, _, _| {
-                    let store = Arc::clone(&refresh_store);
+                    let weak = refresh_weak.clone();
                     Button::new("market-refresh")
                         .small()
                         .outline()
                         .label(crate::tr!("settings.tokens.refresh_now").into_owned())
-                        .on_click(move |_, _, _| {
-                            store.market_refresh.notify_one();
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |view, cx| view.start_market_refresh(cx));
                         })
                         .into_any_element()
                 }),

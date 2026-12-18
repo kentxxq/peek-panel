@@ -32,6 +32,7 @@ use crate::core::scheduler::{SnapshotStore, start_scheduler};
 use crate::core::updater::{self, UpdateManager};
 use crate::platform::UiRuntimeState;
 use crate::ui::board::BoardView;
+use crate::ui::notifications::{self, NotificationHostView};
 use crate::ui::settings::SettingsView;
 use crate::ui::tray_card::TrayCardView;
 
@@ -76,7 +77,9 @@ fn main() {
 
     let ui_state = UiRuntimeState::new(config.clone());
     let market_ui = ui_state.clone();
-    let store = start_scheduler(config.clone(), move |market| market_ui.update_market(market, false));
+    let store = start_scheduler(config.clone(), move |market| {
+        let _ = market_ui.update_market(market, false);
+    });
     let update_manager = Arc::new(UpdateManager::new());
     {
         let background_manager = Arc::clone(&update_manager);
@@ -89,6 +92,10 @@ fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
+        cx.set_app_identity(
+            crate::core::app_identity::APP_USER_MODEL_ID,
+            crate::core::app_identity::APP_NAME,
+        );
         gpui_kit::init(cx);
         gpui_kit::component::set_locale(resolved_language.locale_code());
         Theme::change(
@@ -205,6 +212,41 @@ fn main() {
                 return;
             }
 
+            // 常驻通知宿主：独立隐藏 Root 窗口承载系统通知，不依赖设置窗口且不激活隐藏展板
+            let host_bounds = Bounds::new(
+                Point::new(px(-10000.0), px(-10000.0)),
+                size(px(1.0), px(1.0)),
+            );
+            let host_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(host_bounds)),
+                titlebar: None,
+                focus: false,
+                show: false,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                inactive_frame_interval: None,
+                low_power_frame_interval: None,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            };
+            let host_task = cx.open_window(host_options, move |window, cx| {
+                let view = cx.new(|_| NotificationHostView);
+                cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
+            });
+            match host_task.await {
+                Ok(host_handle) => {
+                    spawn_update_notification_watcher(
+                        host_handle,
+                        Arc::clone(&update_all),
+                        Arc::clone(&ui_all),
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    eprintln!("open notification host window failed: {err:?}");
+                }
+            }
+
             #[cfg(target_os = "windows")]
             {
                 let b = board_hwnd.load(Ordering::Acquire);
@@ -240,6 +282,58 @@ fn main() {
         })
         .detach();
         });
+}
+
+/// 监听后台自动下载校验完成后的更新就绪通知，通过常驻 GPUI Root 投递系统通知
+fn spawn_update_notification_watcher(
+    host: WindowHandle<Root>,
+    update_manager: Arc<UpdateManager>,
+    ui_state: Arc<UiRuntimeState>,
+    cx: &mut AsyncApp,
+) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+
+            if ui_state.is_quit_requested() {
+                break;
+            }
+            if !update_manager.has_pending_ready_notification() {
+                continue;
+            }
+            let Some(notif) = update_manager.take_ready_notification() else {
+                continue;
+            };
+            let title = crate::tr!(
+                "tray.notify_title",
+                app = crate::core::app_identity::APP_NAME
+            )
+            .into_owned();
+            let body = crate::tr!("tray.notify_body", version = notif.version.clone()).into_owned();
+            let click_ui = Arc::clone(&ui_state);
+            let delivered = host.update(cx, |_root, window, cx| {
+                notifications::push_system_update_ready(
+                    window,
+                    cx,
+                    title,
+                    body,
+                    move |_, _, _| {
+                        click_ui.request_open_settings_about();
+                    },
+                );
+            });
+            if delivered.is_err() {
+                break;
+            }
+            logging::info(format!(
+                "已投递更新就绪系统通知 version={} tag={}",
+                notif.version, notif.tag
+            ));
+        }
+    })
+    .detach();
 }
 
 /// 监听设置主窗口唤起请求（已打开则激活置顶，关闭仅关闭窗口不退出程序）

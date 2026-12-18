@@ -169,9 +169,6 @@ fn run_observer_loop(
             let peak = store.peak_used_percent_for(ui_state.primary_metric());
             tray_handle.request_icon_refresh(peak);
         }
-        if update_manager.has_pending_ready_notification() {
-            let _ = tray_handle.request_update_notification();
-        }
 
         // 2. 桌面展板总开关显隐同步
         let overlay_enabled = ui_state.is_overlay_enabled();

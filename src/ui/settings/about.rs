@@ -4,29 +4,54 @@ use gpui_kit::component::alert::{Alert, AlertVariant};
 impl SettingsView {
     fn start_update_check(&mut self, cx: &mut Context<Self>) {
         let repo = self.ui_state.config_snapshot().update.github_repo;
-        updater::spawn_check(Arc::clone(&self.update_manager), repo);
+        let outcomes = Arc::clone(&self.manual_update_outcomes);
+        updater::spawn_check_with_completion(
+            Arc::clone(&self.update_manager),
+            repo,
+            move |status| {
+                outcomes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(ManualUpdateOutcome::Check(status));
+            },
+        );
         cx.notify();
     }
 
     fn start_update_download(&mut self, cx: &mut Context<Self>) {
-        updater::spawn_download(Arc::clone(&self.update_manager));
+        let outcomes = Arc::clone(&self.manual_update_outcomes);
+        updater::spawn_download_with_completion(
+            Arc::clone(&self.update_manager),
+            move |status| {
+                outcomes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(ManualUpdateOutcome::Download(status));
+            },
+        );
         cx.notify();
     }
 
     fn install_staged_update(&mut self, cx: &mut Context<Self>) {
         if let Err(message) = platform::check_self_update_writable() {
             self.update_manager.report_install_failed(&message);
+            self.toast_operation_error(message);
             cx.notify();
             return;
         }
         let Some(staged_path) = self.update_manager.status().staged_path else {
-            self.update_manager.report_install_failed(
-                &crate::tr!("settings.about.missing_staged").into_owned(),
-            );
+            let message = crate::tr!("settings.about.missing_staged").into_owned();
+            self.update_manager.report_install_failed(&message);
+            self.toast_operation_error(message);
             cx.notify();
             return;
         };
-        if self.update_manager.begin_install().is_err() {
+        if let Err(status) = self.update_manager.begin_install() {
+            let message = status
+                .error_message
+                .filter(|message| !message.trim().is_empty())
+                .unwrap_or_else(|| crate::tr!("settings.about.err_incomplete").into_owned());
+            self.toast_operation_error(message);
             cx.notify();
             return;
         }
@@ -35,15 +60,17 @@ impl SettingsView {
                 self.ui_state.request_quit();
             }
             Err(message) => {
-                self.update_manager.report_install_failed(
-                    &crate::tr!("settings.about.helper_failed", message = message).into_owned(),
-                );
+                let message =
+                    crate::tr!("settings.about.helper_failed", message = message).into_owned();
+                self.update_manager.report_install_failed(&message);
+                self.toast_operation_error(message);
             }
         }
         cx.notify();
     }
 
     pub(super) fn about_page(&self, cx: &mut Context<Self>) -> SettingPage {
+        let about_ready = self.update_manager.status().phase == UpdatePhase::Ready;
         let repo = self.ui_state.config_snapshot().update.github_repo;
         let repo_display = if repo.trim().is_empty() {
             crate::tr!("common.unconfigured").into_owned()
@@ -93,10 +120,22 @@ impl SettingsView {
                     .small()
                     .outline()
                     .label(crate::tr!("settings.about.open_logs").into_owned())
-                    .on_click(|_, _, _| {
+                    .on_click(|_, window, cx| {
                         let dir = logging::logs_dir();
                         if let Err(err) = platform::open_directory(&dir) {
                             logging::error(format!("打开日志目录失败: {err}"));
+                            notifications::push_toast(
+                                window,
+                                cx,
+                                ToastMessage::error(
+                                    crate::tr!("notify.operation_failed").into_owned(),
+                                    crate::tr!(
+                                        "notify.settings.open_logs_failed",
+                                        error = err
+                                    )
+                                    .into_owned(),
+                                ),
+                            );
                         }
                     })
                     .into_any_element()
@@ -395,7 +434,14 @@ impl SettingsView {
 
         let update_group = SettingGroup::new().item(update_item);
 
-        let mut page = SettingPage::new(crate::tr!("settings.nav.about").into_owned())
+        let about_title = crate::tr!("settings.nav.about").into_owned();
+        // 侧栏小圆点随 UpdatePhase::Ready 持续显示，查看不清除，离开 Ready 或安装后消失
+        let sidebar_title = if about_ready {
+            format!("{about_title} \u{2022}")
+        } else {
+            about_title
+        };
+        let mut page = SettingPage::new(sidebar_title)
             .icon(Icon::new(IconName::Info).with_size(px(16.0)))
             .resettable(false)
             .groups([info_group, update_group]);

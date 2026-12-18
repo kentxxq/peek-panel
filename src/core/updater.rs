@@ -51,13 +51,10 @@ pub enum UpdateErrorCode {
     Busy,
 }
 
-/// 待投递的“更新已就绪”系统通知载荷（由平台壳层一次性消费）
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+/// 待投递的“更新已就绪”系统通知载荷（由常驻 GPUI 通知宿主一次性消费）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateReadyNotification {
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub version: String,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub tag: String,
 }
 
@@ -375,14 +372,12 @@ impl UpdateManager {
         self.data().status.phase == UpdatePhase::Installing
     }
 
-    /// 是否存在等待平台壳层投递的“更新已就绪”通知
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    /// 是否存在等待常驻 GPUI 通知宿主投递的“更新已就绪”通知
     pub fn has_pending_ready_notification(&self) -> bool {
         self.data().pending_ready_notification.is_some()
     }
 
     /// 取出并清除待投递的“更新已就绪”通知（一次性消费）
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn take_ready_notification(&self) -> Option<UpdateReadyNotification> {
         self.data().pending_ready_notification.take()
     }
@@ -1343,38 +1338,91 @@ fn stage_downloaded_update(
     Err(crate::tr!("updater.platform_auto_unsupported").into_owned())
 }
 
-/// 在后台线程中执行一次手动检查
-pub fn spawn_check(manager: Arc<UpdateManager>, repo: String) {
-    let _ = std::thread::Builder::new()
+/// 在后台线程中执行一次手动检查，完成后回调最终状态（设置页 Toast 用；托盘等调用方仍保持静默）
+pub fn spawn_check_with_completion<F>(manager: Arc<UpdateManager>, repo: String, on_done: F)
+where
+    F: FnOnce(UpdateStatus) + Send + 'static,
+{
+    let callback = Arc::new(Mutex::new(Some(on_done)));
+    let callback_thread = Arc::clone(&callback);
+    let thread_manager = Arc::clone(&manager);
+    let spawned = std::thread::Builder::new()
         .name("peek-panel-update-op".to_string())
         .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            let status = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-            else {
-                return;
+            {
+                Ok(rt) => rt.block_on(async move { thread_manager.check(&repo).await }),
+                Err(_) => thread_manager.fail(
+                    UpdateErrorCode::Network,
+                    crate::tr!("updater.client_init_failed").into_owned(),
+                ),
             };
-            rt.block_on(async move {
-                let _ = manager.check(&repo).await;
-            });
+            let callback = callback_thread
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(callback) = callback {
+                callback(status);
+            }
         });
+    if spawned.is_err() {
+        let status = manager.fail(
+            UpdateErrorCode::Network,
+            crate::tr!("updater.client_init_failed").into_owned(),
+        );
+        let callback = callback.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(callback) = callback {
+            callback(status);
+        }
+    }
 }
 
-/// 在后台线程中执行一次下载与解包
-pub fn spawn_download(manager: Arc<UpdateManager>) {
-    let _ = std::thread::Builder::new()
+/// 在后台线程中执行一次手动检查（静默调用入口）
+pub fn spawn_check(manager: Arc<UpdateManager>, repo: String) {
+    spawn_check_with_completion(manager, repo, |_| {});
+}
+
+/// 在后台线程中执行一次下载与解包，完成后回调最终状态（设置页 Toast 用；托盘等调用方仍保持静默）
+pub fn spawn_download_with_completion<F>(manager: Arc<UpdateManager>, on_done: F)
+where
+    F: FnOnce(UpdateStatus) + Send + 'static,
+{
+    let callback = Arc::new(Mutex::new(Some(on_done)));
+    let callback_thread = Arc::clone(&callback);
+    let thread_manager = Arc::clone(&manager);
+    let spawned = std::thread::Builder::new()
         .name("peek-panel-update-op".to_string())
         .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            let status = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-            else {
-                return;
+            {
+                Ok(rt) => rt.block_on(async move { thread_manager.download_update().await }),
+                Err(_) => thread_manager.fail(
+                    UpdateErrorCode::Network,
+                    crate::tr!("updater.client_init_failed").into_owned(),
+                ),
             };
-            rt.block_on(async move {
-                let _ = manager.download_update().await;
-            });
+            let callback = callback_thread
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(callback) = callback {
+                callback(status);
+            }
         });
+    if spawned.is_err() {
+        let status = manager.fail(
+            UpdateErrorCode::Network,
+            crate::tr!("updater.client_init_failed").into_owned(),
+        );
+        let callback = callback.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(callback) = callback {
+            callback(status);
+        }
+    }
 }
 
 /// 启动发布版后台静默检查线程（Debug 构建不自动联网检查）

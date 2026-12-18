@@ -34,10 +34,11 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 /// 开启或关闭 Windows 登录自启（DEV 构建为空操作，绝不读写 HKCU Run\PeekPanel）
-pub fn set_autostart_enabled(_enabled: bool) {
+pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
     #[cfg(debug_assertions)]
     {
         // DEV 构建不写入注册表
+        Ok(())
     }
     #[cfg(not(debug_assertions))]
     {
@@ -47,24 +48,30 @@ pub fn set_autostart_enabled(_enabled: bool) {
 
         unsafe {
             let mut hkey = HKEY::default();
-            if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, Some(0), KEY_WRITE, &mut hkey).is_err()
+            if let Err(err) =
+                RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, Some(0), KEY_WRITE, &mut hkey)
             {
-                return;
+                return Err(format!("{err}"));
             }
-            if _enabled {
-                if let Ok(exe) = std::env::current_exe() {
-                    let cmd = format!("\"{}\"", exe.display());
-                    let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-                    let bytes = std::slice::from_raw_parts(
-                        wide.as_ptr().cast::<u8>(),
-                        wide.len() * size_of::<u16>(),
-                    );
-                    let _ = RegSetValueExW(hkey, RUN_VALUE, Some(0), REG_SZ, Some(bytes));
+            let result = if _enabled {
+                match std::env::current_exe() {
+                    Ok(exe) => {
+                        let cmd = format!("\"{}\"", exe.display());
+                        let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+                        let bytes = std::slice::from_raw_parts(
+                            wide.as_ptr().cast::<u8>(),
+                            wide.len() * size_of::<u16>(),
+                        );
+                        RegSetValueExW(hkey, RUN_VALUE, Some(0), REG_SZ, Some(bytes))
+                            .map_err(|err| format!("{err}"))
+                    }
+                    Err(err) => Err(format!("{err}")),
                 }
             } else {
-                let _ = RegDeleteValueW(hkey, RUN_VALUE);
-            }
+                RegDeleteValueW(hkey, RUN_VALUE).map_err(|err| format!("{err}"))
+            };
             let _ = RegCloseKey(hkey);
+            result
         }
     }
 }

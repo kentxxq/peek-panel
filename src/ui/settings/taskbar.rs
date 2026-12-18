@@ -783,8 +783,13 @@ impl SettingsView {
             SettingField::switch(
                 move |_| taskbar_on,
                 move |checked, cx| {
-                    taskbar_ui.set_taskbar_enabled(checked);
-                    let _ = taskbar_weak.update(cx, |_view, cx| cx.notify());
+                    let result = taskbar_ui.set_taskbar_enabled(checked);
+                    let _ = taskbar_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
                 },
             ),
         );
@@ -961,8 +966,13 @@ impl SettingsView {
             SettingField::switch(
                 move |_| avoid_overlap,
                 move |checked, cx| {
-                    avoid_ui.set_taskbar_avoid_overlap(checked);
-                    let _ = avoid_weak.update(cx, |_view, cx| cx.notify());
+                    let result = avoid_ui.set_taskbar_avoid_overlap(checked);
+                    let _ = avoid_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
                 },
             ),
         );

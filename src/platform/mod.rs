@@ -576,20 +576,22 @@ impl UiRuntimeState {
         self.overlay_enabled.load(Ordering::Acquire)
     }
 
-    pub fn set_overlay_enabled(&self, enabled: bool) {
+    pub fn set_overlay_enabled(&self, enabled: bool) -> Result<(), String> {
         let changed = self.overlay_enabled.swap(enabled, Ordering::AcqRel) != enabled;
         if !enabled {
             self.set_settings_button_rect(None);
             self.drag_unlocked.store(false, Ordering::Release);
         }
         if !changed {
-            return;
+            return Ok(());
         }
-        if let Ok(mut cfg) = self.config.lock() {
+        let save_result = {
+            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.overlay.enabled = enabled;
-            let _ = cfg.save();
-        }
+            cfg.save().map_err(|err| err.to_string())
+        };
         self.bump();
+        save_result
     }
 
     pub fn is_dock_enabled(&self) -> bool {
@@ -618,14 +620,17 @@ impl UiRuntimeState {
         self.click_through.load(Ordering::Acquire)
     }
 
-    pub fn set_click_through(&self, enabled: bool) {
-        if self.click_through.swap(enabled, Ordering::AcqRel) != enabled {
-            if let Ok(mut cfg) = self.config.lock() {
-                cfg.overlay.click_through = enabled;
-                let _ = cfg.save();
-            }
-            self.bump();
+    pub fn set_click_through(&self, enabled: bool) -> Result<(), String> {
+        if self.click_through.swap(enabled, Ordering::AcqRel) == enabled {
+            return Ok(());
         }
+        let save_result = {
+            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.overlay.click_through = enabled;
+            cfg.save().map_err(|err| err.to_string())
+        };
+        self.bump();
+        save_result
     }
 
     #[allow(dead_code)]
@@ -669,31 +674,37 @@ impl UiRuntimeState {
         self.show_header.load(Ordering::Acquire)
     }
 
-    pub fn set_show_header(&self, show: bool) {
-        if self.show_header.swap(show, Ordering::AcqRel) != show {
-            if !show {
-                self.set_settings_button_rect(None);
-            }
-            if let Ok(mut cfg) = self.config.lock() {
-                cfg.overlay.show_header = show;
-                let _ = cfg.save();
-            }
-            self.bump();
+    pub fn set_show_header(&self, show: bool) -> Result<(), String> {
+        if self.show_header.swap(show, Ordering::AcqRel) == show {
+            return Ok(());
         }
+        if !show {
+            self.set_settings_button_rect(None);
+        }
+        let save_result = {
+            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.overlay.show_header = show;
+            cfg.save().map_err(|err| err.to_string())
+        };
+        self.bump();
+        save_result
     }
 
     pub fn is_text_only(&self) -> bool {
         self.text_only.load(Ordering::Acquire)
     }
 
-    pub fn set_text_only(&self, text_only: bool) {
-        if self.text_only.swap(text_only, Ordering::AcqRel) != text_only {
-            if let Ok(mut cfg) = self.config.lock() {
-                cfg.overlay.text_only = text_only;
-                let _ = cfg.save();
-            }
-            self.bump();
+    pub fn set_text_only(&self, text_only: bool) -> Result<(), String> {
+        if self.text_only.swap(text_only, Ordering::AcqRel) == text_only {
+            return Ok(());
         }
+        let save_result = {
+            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.overlay.text_only = text_only;
+            cfg.save().map_err(|err| err.to_string())
+        };
+        self.bump();
+        save_result
     }
 
     pub fn is_system_light_theme(&self) -> bool {
@@ -769,28 +780,34 @@ impl UiRuntimeState {
         self.taskbar_enabled.load(Ordering::Acquire)
     }
 
-    pub fn set_taskbar_enabled(&self, enabled: bool) {
-        if self.taskbar_enabled.swap(enabled, Ordering::AcqRel) != enabled {
-            if let Ok(mut cfg) = self.config.lock() {
-                cfg.taskbar.enabled = enabled;
-                let _ = cfg.save();
-            }
-            self.bump();
+    pub fn set_taskbar_enabled(&self, enabled: bool) -> Result<(), String> {
+        if self.taskbar_enabled.swap(enabled, Ordering::AcqRel) == enabled {
+            return Ok(());
         }
+        let save_result = {
+            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.taskbar.enabled = enabled;
+            cfg.save().map_err(|err| err.to_string())
+        };
+        self.bump();
+        save_result
     }
 
     pub fn is_taskbar_avoid_overlap(&self) -> bool {
         self.taskbar_avoid_overlap.load(Ordering::Acquire)
     }
 
-    pub fn set_taskbar_avoid_overlap(&self, enabled: bool) {
-        if self.taskbar_avoid_overlap.swap(enabled, Ordering::AcqRel) != enabled {
-            if let Ok(mut cfg) = self.config.lock() {
-                cfg.taskbar.avoid_overlap = enabled;
-                let _ = cfg.save();
-            }
-            self.bump();
+    pub fn set_taskbar_avoid_overlap(&self, enabled: bool) -> Result<(), String> {
+        if self.taskbar_avoid_overlap.swap(enabled, Ordering::AcqRel) == enabled {
+            return Ok(());
         }
+        let save_result = {
+            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.taskbar.avoid_overlap = enabled;
+            cfg.save().map_err(|err| err.to_string())
+        };
+        self.bump();
+        save_result
     }
 
     pub fn taskbar_bounds_mode(&self) -> TaskbarBoundsMode {
@@ -873,7 +890,6 @@ impl UiRuntimeState {
     }
 
     /// 请求打开设置主窗口并直接定位到「关于与更新」
-    #[cfg(target_os = "windows")]
     pub fn request_open_settings_about(&self) {
         self.settings_about_requested.store(true, Ordering::Release);
         self.settings_open_requested.store(true, Ordering::Release);
@@ -969,9 +985,9 @@ impl UiRuntimeState {
         self.bump();
     }
 
-    pub fn set_dock_enabled(&self, enabled: bool) {
+    pub fn set_dock_enabled(&self, enabled: bool) -> Result<(), String> {
         if self.dock_enabled.swap(enabled, Ordering::AcqRel) == enabled {
-            return;
+            return Ok(());
         }
 
         if !enabled {
@@ -982,13 +998,14 @@ impl UiRuntimeState {
             }
             drop(edge_guard);
 
-            if let Ok(mut cfg) = self.config.lock() {
+            let save_result = {
+                let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
                 cfg.dock.enabled = false;
                 if had_edge {
                     cfg.dock.edge = DockEdge::None;
                 }
-                let _ = cfg.save();
-            }
+                cfg.save().map_err(|err| err.to_string())
+            };
 
             if had_edge {
                 let fallback = BoardDisplayState::Expanded;
@@ -1002,24 +1019,28 @@ impl UiRuntimeState {
                 self.sync_layout_target_size(fallback);
             }
             self.bump();
+            save_result
         } else {
-            if let Ok(mut cfg) = self.config.lock() {
+            let save_result = {
+                let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
                 cfg.dock.enabled = true;
-                let _ = cfg.save();
-            }
+                cfg.save().map_err(|err| err.to_string())
+            };
             self.bump();
+            save_result
         }
     }
 
-    pub fn set_tray_enabled(&self, enabled: bool) {
-        if let Ok(mut cfg) = self.config.lock()
-            && cfg.tray.enabled != enabled
-        {
-            cfg.tray.enabled = enabled;
-            let _ = cfg.save();
-            drop(cfg);
-            self.bump();
+    pub fn set_tray_enabled(&self, enabled: bool) -> Result<(), String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.tray.enabled == enabled {
+            return Ok(());
         }
+        cfg.tray.enabled = enabled;
+        let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result
     }
 
     pub fn set_taskbar_max_items(&self, max_items: usize) {
@@ -1034,18 +1055,19 @@ impl UiRuntimeState {
         }
     }
 
-    pub fn set_provider_enabled(&self, provider_id: &str, enabled: bool) -> bool {
-        if let Ok(mut cfg) = self.config.lock()
-            && let Some(p) = cfg.providers.iter_mut().find(|p| p.id() == provider_id)
-            && p.enabled() != enabled
-        {
-            p.set_enabled(enabled);
-            let _ = cfg.save();
-            drop(cfg);
-            self.bump();
-            return true;
+    pub fn set_provider_enabled(&self, provider_id: &str, enabled: bool) -> Result<bool, String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = cfg.providers.iter_mut().find(|p| p.id() == provider_id) else {
+            return Ok(false);
+        };
+        if p.enabled() == enabled {
+            return Ok(false);
         }
-        false
+        p.set_enabled(enabled);
+        let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result.map(|()| true)
     }
 
     pub fn set_provider_poll_interval(&self, provider_id: &str, secs: u64) -> bool {
@@ -1078,25 +1100,39 @@ impl UiRuntimeState {
         }
     }
 
-    pub fn set_agy_show_claude_pool(&self, provider_id: &str, show: bool) -> bool {
-        if let Ok(mut cfg) = self.config.lock()
-            && let Some(p) = cfg.providers.iter_mut().find(|p| p.id() == provider_id)
-            && p.set_agy_show_claude_pool(show)
-        {
-            let _ = cfg.save();
-            drop(cfg);
-            self.bump();
-            return true;
+    pub fn set_agy_show_claude_pool(
+        &self,
+        provider_id: &str,
+        show: bool,
+    ) -> Result<bool, String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = cfg.providers.iter_mut().find(|p| p.id() == provider_id) else {
+            return Ok(false);
+        };
+        if !p.set_agy_show_claude_pool(show) {
+            return Ok(false);
         }
-        false
+        let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result.map(|()| true)
     }
 
-    pub fn update_market(&self, market: crate::core::market::MarketConfig, persist: bool) {
-        if let Ok(mut cfg) = self.config.lock() {
-            cfg.market = market;
-            if persist { let _ = cfg.save(); }
-        }
+    pub fn update_market(
+        &self,
+        market: crate::core::market::MarketConfig,
+        persist: bool,
+    ) -> Result<(), String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.market = market;
+        let save_result = if persist {
+            cfg.save().map_err(|err| err.to_string())
+        } else {
+            Ok(())
+        };
+        drop(cfg);
         self.bump();
+        save_result
     }
 
     pub fn config_snapshot(&self) -> AppConfig {
@@ -1243,14 +1279,15 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 /// 跨平台设置开机自启状态
-pub fn set_autostart_enabled(enabled: bool) {
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        windows::autostart::set_autostart_enabled(enabled);
+        windows::autostart::set_autostart_enabled(enabled)
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = enabled;
+        Ok(())
     }
 }
 
@@ -1480,7 +1517,7 @@ mod tests {
         }));
         state.set_drag_unlocked(true);
 
-        state.set_overlay_enabled(false);
+        let _ = state.set_overlay_enabled(false);
 
         assert!(state.settings_button_rect().is_none());
         assert!(

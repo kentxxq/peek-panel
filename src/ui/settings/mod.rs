@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
@@ -31,9 +32,12 @@ use crate::core::config::{
 };
 use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
-use crate::core::scheduler::SnapshotStore;
-use crate::core::updater::{self, UpdateErrorCode, UpdateManager, UpdatePhase};
+use crate::core::scheduler::{
+    ManualRefreshStart, RefreshRoundOutcome, SnapshotStore,
+};
+use crate::core::updater::{self, UpdateErrorCode, UpdateManager, UpdatePhase, UpdateStatus};
 use crate::platform::{self, UiRuntimeState};
+use crate::ui::notifications::{self, ToastMessage};
 use crate::ui::theme;
 
 const POLL_PRESETS: &[u64] = &[30, 60, 120, 180, 300, 600];
@@ -83,6 +87,109 @@ fn slider_event_value(event: &SliderEvent) -> f32 {
     }
 }
 
+/// 设置页手动更新操作的后台完成结果（由界面轮询消费并转为原生 Toast）
+pub(super) enum ManualUpdateOutcome {
+    Check(UpdateStatus),
+    Download(UpdateStatus),
+}
+
+fn refresh_outcome_to_toast(title: String, outcome: RefreshRoundOutcome) -> ToastMessage {
+    match outcome {
+        RefreshRoundOutcome::AllSucceeded { success } => ToastMessage::success(
+            title,
+            crate::tr!("notify.refresh.all_success", success = success.to_string()).into_owned(),
+        ),
+        RefreshRoundOutcome::Partial { success, failed } => ToastMessage::warning(
+            title,
+            crate::tr!(
+                "notify.refresh.partial",
+                success = success.to_string(),
+                failed = failed.to_string()
+            )
+            .into_owned(),
+        ),
+        RefreshRoundOutcome::AllFailed { failed } => ToastMessage::error(
+            title,
+            crate::tr!("notify.refresh.all_failed", failed = failed.to_string()).into_owned(),
+        ),
+        RefreshRoundOutcome::NoTargets => {
+            ToastMessage::info(title, crate::tr!("notify.refresh.no_items").into_owned())
+        }
+    }
+}
+
+fn update_error_text(status: &UpdateStatus) -> String {
+    status
+        .error_message
+        .clone()
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or_else(|| crate::tr!("settings.about.err_incomplete").into_owned())
+}
+
+fn manual_update_outcome_to_toast(outcome: ManualUpdateOutcome) -> ToastMessage {
+    match outcome {
+        ManualUpdateOutcome::Check(status) => {
+            let title = crate::tr!("notify.update.check_title").into_owned();
+            match status.phase {
+                UpdatePhase::UpToDate => {
+                    ToastMessage::success(title, crate::tr!("notify.update.check_uptodate").into_owned())
+                }
+                UpdatePhase::Available => {
+                    let version = status.latest_version.unwrap_or_default();
+                    ToastMessage::info(
+                        title,
+                        crate::tr!("notify.update.check_available", version = version).into_owned(),
+                    )
+                }
+                UpdatePhase::Ready => {
+                    let version = status.latest_version.unwrap_or_default();
+                    let message = if version.trim().is_empty() {
+                        crate::tr!("notify.update.check_ready_generic").into_owned()
+                    } else {
+                        crate::tr!("notify.update.check_ready", version = version).into_owned()
+                    };
+                    ToastMessage::success(title, message)
+                }
+                UpdatePhase::Error => ToastMessage::error(
+                    crate::tr!("notify.operation_failed").into_owned(),
+                    crate::tr!(
+                        "notify.update.check_failed",
+                        error = update_error_text(&status)
+                    )
+                    .into_owned(),
+                ),
+                _ => ToastMessage::error(
+                    crate::tr!("notify.operation_failed").into_owned(),
+                    crate::tr!("notify.update.check_failed", error = update_error_text(&status))
+                        .into_owned(),
+                ),
+            }
+        }
+        ManualUpdateOutcome::Download(status) => {
+            let title = crate::tr!("notify.update.download_title").into_owned();
+            match status.phase {
+                UpdatePhase::Ready => {
+                    let version = status.latest_version.unwrap_or_default();
+                    let message = if version.trim().is_empty() {
+                        crate::tr!("notify.update.download_ready_generic").into_owned()
+                    } else {
+                        crate::tr!("notify.update.download_ready", version = version).into_owned()
+                    };
+                    ToastMessage::success(title, message)
+                }
+                _ => ToastMessage::error(
+                    crate::tr!("notify.operation_failed").into_owned(),
+                    crate::tr!(
+                        "notify.update.download_failed",
+                        error = update_error_text(&status)
+                    )
+                    .into_owned(),
+                ),
+            }
+        }
+    }
+}
+
 /// 设置主窗口视图
 pub struct SettingsView {
     store: Arc<SnapshotStore>,
@@ -107,6 +214,13 @@ pub struct SettingsView {
     last_window_title: String,
     /// 已同步到原生标题栏的 (浅色主题, 标题栏底色 0xRRGGBB)
     last_applied_titlebar: Option<(bool, u32)>,
+    /// 待投递的设置页原生 Toast 队列（由后台轮询统一在设置窗口投递）
+    pending_toasts: VecDeque<ToastMessage>,
+    /// 等待结果的手动额度/行情刷新轮次（重复点击同一轮不重复入列与提示）
+    pending_quota_refreshes: Vec<u64>,
+    pending_market_refreshes: Vec<u64>,
+    /// 设置页手动检查更新/下载的后台完成结果
+    manual_update_outcomes: Arc<Mutex<Vec<ManualUpdateOutcome>>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -246,6 +360,8 @@ impl SettingsView {
         let store_watch = Arc::clone(&store);
         let ui_watch = Arc::clone(&ui_state);
         let update_watch = Arc::clone(&update_manager);
+        let manual_update_outcomes = Arc::new(Mutex::new(Vec::new()));
+        let outcomes_watch = Arc::clone(&manual_update_outcomes);
 
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
@@ -260,7 +376,7 @@ impl SettingsView {
                 let sv = store_watch.version();
                 let uv = ui_watch.ui_version();
                 let upv = update_watch.revision();
-                let keep = this.update(cx, |view, cx| {
+                let keep = this.update_in(cx, |view, window, cx| {
                     let ui_changed = view.last_ui_ver != uv;
                     if view.last_store_ver != sv
                         || ui_changed
@@ -272,9 +388,58 @@ impl SettingsView {
                         view.autostart_enabled = platform::is_autostart_enabled();
                         cx.notify();
                     }
+
+                    let outcomes: Vec<ManualUpdateOutcome> = {
+                        let mut guard = outcomes_watch
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard.drain(..).collect()
+                    };
+                    for outcome in outcomes {
+                        view.pending_toasts
+                            .push_back(manual_update_outcome_to_toast(outcome));
+                    }
+
+                    let mut remaining_quota = Vec::new();
+                    for round_id in std::mem::take(&mut view.pending_quota_refreshes) {
+                        if let Some(outcome) =
+                            view.store.take_provider_refresh_outcome(round_id)
+                        {
+                            view.pending_toasts.push_back(refresh_outcome_to_toast(
+                                crate::tr!("notify.refresh.quota_title").into_owned(),
+                                outcome,
+                            ));
+                        } else {
+                            remaining_quota.push(round_id);
+                        }
+                    }
+                    view.pending_quota_refreshes = remaining_quota;
+
+                    let mut remaining_market = Vec::new();
+                    for round_id in std::mem::take(&mut view.pending_market_refreshes) {
+                        if let Some(outcome) =
+                            view.store.take_market_refresh_outcome(round_id)
+                        {
+                            view.pending_toasts.push_back(refresh_outcome_to_toast(
+                                crate::tr!("notify.refresh.market_title").into_owned(),
+                                outcome,
+                            ));
+                        } else {
+                            remaining_market.push(round_id);
+                        }
+                    }
+                    view.pending_market_refreshes = remaining_market;
+
+                    let toasts: Vec<ToastMessage> = view.pending_toasts.drain(..).collect();
+                    for toast in toasts {
+                        notifications::push_toast(window, cx, toast);
+                    }
                 });
                 if keep.is_err() {
-                    break;
+                    // 视图已释放时退出；窗口尚未完成首帧时保留轮询，等待窗口就绪
+                    if this.read_with(cx, |_, _| {}).is_err() {
+                        break;
+                    }
                 }
             }
         })
@@ -304,6 +469,10 @@ impl SettingsView {
             pending_clear_settings_search: false,
             last_window_title: app_identity::settings_window_title(),
             last_applied_titlebar: None,
+            pending_toasts: VecDeque::new(),
+            pending_quota_refreshes: Vec::new(),
+            pending_market_refreshes: Vec::new(),
+            manual_update_outcomes,
             _subscriptions: vec![
                 search_sub,
                 opacity_sub,
@@ -329,6 +498,56 @@ impl SettingsView {
             );
         });
         self.pending_clear_settings_search = true;
+        cx.notify();
+    }
+
+    pub(super) fn toast_config_error(&mut self, error: String) {
+        self.pending_toasts.push_back(ToastMessage::error(
+            crate::tr!("notify.operation_failed").into_owned(),
+            crate::tr!("notify.settings.save_failed", error = error).into_owned(),
+        ));
+    }
+
+    pub(super) fn toast_operation_error(&mut self, message: String) {
+        self.pending_toasts.push_back(ToastMessage::error(
+            crate::tr!("notify.operation_failed").into_owned(),
+            message,
+        ));
+    }
+
+    pub(super) fn start_quota_refresh(&mut self, cx: &mut Context<Self>) {
+        match self.store.start_provider_refresh() {
+            ManualRefreshStart::NoTargets => {
+                self.pending_toasts.push_back(ToastMessage::info(
+                    crate::tr!("notify.refresh.quota_title").into_owned(),
+                    crate::tr!("notify.refresh.no_items").into_owned(),
+                ));
+            }
+            ManualRefreshStart::Started(round_id)
+            | ManualRefreshStart::AlreadyInProgress(round_id) => {
+                if !self.pending_quota_refreshes.contains(&round_id) {
+                    self.pending_quota_refreshes.push(round_id);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn start_market_refresh(&mut self, cx: &mut Context<Self>) {
+        match self.store.start_market_refresh() {
+            ManualRefreshStart::NoTargets => {
+                self.pending_toasts.push_back(ToastMessage::info(
+                    crate::tr!("notify.refresh.market_title").into_owned(),
+                    crate::tr!("notify.refresh.no_items").into_owned(),
+                ));
+            }
+            ManualRefreshStart::Started(round_id)
+            | ManualRefreshStart::AlreadyInProgress(round_id) => {
+                if !self.pending_market_refreshes.contains(&round_id) {
+                    self.pending_market_refreshes.push(round_id);
+                }
+            }
+        }
         cx.notify();
     }
 

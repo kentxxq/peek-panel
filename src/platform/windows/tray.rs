@@ -6,18 +6,17 @@ use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    HICON, KillTimer, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SetForegroundWindow,
-    SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenuEx, TranslateMessage,
-    WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON, KillTimer, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSMICON,
+    SM_CYSMICON, SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{HRESULT, PCWSTR, w};
 
@@ -31,7 +30,6 @@ unsafe extern "system" {
 }
 
 use crate::core::app_identity;
-use crate::core::logging;
 use crate::core::model::{BoardDisplayState, DockEdge};
 use crate::core::scheduler::SnapshotStore;
 use crate::core::updater::{UpdateManager, UpdatePhase, UpdateStatus};
@@ -46,7 +44,6 @@ const WM_TRAY_CALLBACK: u32 = WM_APP + 10;
 const WM_TRAY_UPDATE_ICON: u32 = WM_APP + 11;
 const WM_TRAY_OPEN_MENU: u32 = WM_APP + 12;
 const WM_TRAY_QUIT: u32 = WM_APP + 13;
-const WM_TRAY_NOTIFY_UPDATE: u32 = WM_APP + 14;
 
 const CMD_REFRESH: u32 = 1001;
 const CMD_TOGGLE_DOCK: u32 = 1002;
@@ -124,23 +121,6 @@ impl TrayHandle {
                 WPARAM(peak_percent as usize),
                 LPARAM(0),
             );
-        }
-    }
-
-    /// 请求托盘线程投递“更新已就绪”系统通知；宿主窗口尚未就绪时返回 false 以便后续重试
-    pub fn request_update_notification(&self) -> bool {
-        let raw = self.host_hwnd.load(Ordering::Acquire);
-        if raw == 0 {
-            return false;
-        }
-        unsafe {
-            PostMessageW(
-                Some(HWND(raw as *mut c_void)),
-                WM_TRAY_NOTIFY_UPDATE,
-                WPARAM(0),
-                LPARAM(0),
-            )
-            .is_ok()
         }
     }
 
@@ -280,14 +260,6 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TRAY_CALLBACK => {
             let event = (lparam.0 & 0xFFFF) as u32;
             match event {
-                NIN_BALLOONUSERCLICK => {
-                    unsafe {
-                        let _ = AllowSetForegroundWindow(std::process::id());
-                    }
-                    if let Some(ctx) = TRAY_CTX.get() {
-                        ctx.ui_state.request_open_settings_about();
-                    }
-                }
                 WM_MOUSEMOVE => {
                     TRAY_HOVER_SEQ.fetch_add(1, Ordering::AcqRel);
                 }
@@ -350,30 +322,6 @@ unsafe extern "system" fn tray_wnd_proc(
             let nid = build_tip_nid(hwnd, &tip);
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-            }
-            return LRESULT(0);
-        }
-        WM_TRAY_NOTIFY_UPDATE => {
-            if let Some(ctx) = TRAY_CTX.get()
-                && let Some(notif) = ctx.update_manager.take_ready_notification()
-            {
-                let title = crate::tr!(
-                    "tray.notify_title",
-                    app = app_identity::APP_NAME
-                )
-                .into_owned();
-                let info = crate::tr!("tray.notify_body", version = notif.version).into_owned();
-                let big_w = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
-                let big_h = unsafe { GetSystemMetrics(SM_CYICON) }.max(32);
-                let icon = desk::load_embedded_app_icon(big_w, big_h);
-                let nid = build_info_nid(hwnd, &title, &info, icon);
-                unsafe {
-                    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-                }
-                logging::info(format!(
-                    "已发送更新就绪系统通知 version={} tag={}",
-                    notif.version, notif.tag
-                ));
             }
             return LRESULT(0);
         }
@@ -612,24 +560,24 @@ fn show_context_menu(hwnd: HWND) {
             }
             CMD_TOGGLE_DOCK => {
                 let next = !ctx.ui_state.is_dock_enabled();
-                ctx.ui_state.set_dock_enabled(next);
+                let _ = ctx.ui_state.set_dock_enabled(next);
             }
             CMD_TOGGLE_PASS => {
                 let next = !ctx.ui_state.is_click_through();
-                ctx.ui_state.set_click_through(next);
+                let _ = ctx.ui_state.set_click_through(next);
             }
             CMD_TOGGLE_OVERLAY => {
                 let next = !ctx.ui_state.is_overlay_enabled();
-                ctx.ui_state.set_overlay_enabled(next);
+                let _ = ctx.ui_state.set_overlay_enabled(next);
             }
             CMD_TOGGLE_TASKBAR => {
                 let next = !ctx.ui_state.is_taskbar_enabled();
-                ctx.ui_state.set_taskbar_enabled(next);
+                let _ = ctx.ui_state.set_taskbar_enabled(next);
             }
             CMD_TOGGLE_AUTOSTART => {
                 if crate::platform::is_autostart_available() {
                     let next = !autostart::is_autostart_enabled();
-                    autostart::set_autostart_enabled(next);
+                    let _ = autostart::set_autostart_enabled(next);
                 }
             }
             CMD_QUIT => ctx.ui_state.request_quit(),
@@ -678,45 +626,6 @@ fn build_tip_nid(hwnd: HWND, tip: &str) -> NOTIFYICONDATAW {
     nid
 }
 
-/// 将 UTF-16 文本写入固定长度通知字段，保留末尾 NUL 且避免截断代理对
-fn fill_utf16_field(dst: &mut [u16], text: &str) {
-    let max_units = dst.len().saturating_sub(1);
-    for (idx, unit) in text.encode_utf16().enumerate() {
-        if idx >= max_units {
-            break;
-        }
-        let is_high_surrogate = (0xD800..=0xDBFF).contains(&unit);
-        if is_high_surrogate && idx + 2 > max_units {
-            break;
-        }
-        dst[idx] = unit;
-    }
-}
-
-fn build_info_nid(
-    hwnd: HWND,
-    title: &str,
-    info: &str,
-    icon: Option<HICON>,
-) -> NOTIFYICONDATAW {
-    let mut nid = NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: TRAY_UID,
-        uFlags: NIF_INFO,
-        ..Default::default()
-    };
-    fill_utf16_field(&mut nid.szInfoTitle, title);
-    fill_utf16_field(&mut nid.szInfo, info);
-    if let Some(icon) = icon {
-        nid.hBalloonIcon = icon;
-        nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
-    } else {
-        nid.dwInfoFlags = NIIF_INFO;
-    }
-    nid
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,11 +657,6 @@ mod tests {
             staged_path: None,
             can_download: false,
         }
-    }
-
-    fn utf16_field_to_string(field: &[u16]) -> String {
-        let end = field.iter().position(|&unit| unit == 0).unwrap_or(field.len());
-        String::from_utf16(&field[..end]).unwrap()
     }
 
     fn item_labels(entries: &[TrayMenuEntry]) -> Vec<&str> {
@@ -942,35 +846,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_info_nid_sets_payload_and_truncates_utf16_boundaries() {
-        let title = "Peek Panel 更新已就绪";
-        let info = "新版本 v9.9.9 已下载完成，点击前往更新页面安装。";
-        let icon = HICON(std::ptr::null_mut());
-        let nid = build_info_nid(HWND::default(), title, info, Some(icon));
-        assert_eq!(nid.uFlags, NIF_INFO);
-        assert_eq!(nid.dwInfoFlags, NIIF_USER | NIIF_LARGE_ICON);
-        assert_eq!(nid.hBalloonIcon, icon);
-        assert_eq!(utf16_field_to_string(&nid.szInfoTitle), title);
-        assert_eq!(utf16_field_to_string(&nid.szInfo), info);
-
-        let fallback = build_info_nid(HWND::default(), "标题", "正文", None);
-        assert_eq!(fallback.dwInfoFlags, NIIF_INFO);
-        assert_eq!(utf16_field_to_string(&fallback.szInfoTitle), "标题");
-        assert_eq!(utf16_field_to_string(&fallback.szInfo), "正文");
-
-        // 标题字段 64 个 UTF-16 单元（含末尾 NUL），正文 256 个（含末尾 NUL）
-        let long_title = "标".repeat(80);
-        let long_info = "文".repeat(300);
-        let nid = build_info_nid(HWND::default(), &long_title, &long_info, None);
-        assert_eq!(utf16_field_to_string(&nid.szInfoTitle).chars().count(), 63);
-        assert_eq!(utf16_field_to_string(&nid.szInfo).chars().count(), 255);
-        assert_eq!(nid.szInfoTitle[63], 0);
-        assert_eq!(nid.szInfo[255], 0);
-
-        // 代理对边界不被截断为孤立高代理
-        let emoji_title = format!("{}😀", "a".repeat(62));
-        let nid = build_info_nid(HWND::default(), &emoji_title, "", None);
-        assert_eq!(utf16_field_to_string(&nid.szInfoTitle), "a".repeat(62));
-    }
 }

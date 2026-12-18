@@ -13,7 +13,7 @@
 - 标准化额度数据模型（`QuotaSnapshot`、`QuotaWindow`、`ProviderStatus`）与重置倒计时格式化。
 - 应用配置 `AppConfig` 的默认值定义、磁盘 TOML 持久化及数据源配置热重载。
 - 各数据源的采集、鉴权读取、响应解析、异常归类及单源降级策略。
-- 后台并发调度、429 限流指数退避、手动即时刷新、轮询日志落盘与失败旧值保留策略，以及应用内版本检查、流式下载、完整性校验与安全暂存（macOS 含解包）。
+- 后台并发调度、429 限流指数退避、按轮次结算的手动即时刷新、轮询日志落盘与失败旧值保留策略，以及应用内版本检查、流式下载、完整性校验、安全暂存（macOS 含解包）与后台自动就绪通知入队。
 - 提供零第三方 Node 依赖的发布校验、应用更新包与用户安装包（Windows MSI / macOS DMG）打包及 Draft 核验发布脚本。
 
 ### 不负责
@@ -55,6 +55,7 @@
 
 - `[market]` 缺省关闭，关闭时停止报价、搜索及分时请求。自选列表按配置顺序存储市场前缀代码、名称和 Windows 任务栏置顶标记。搜索使用腾讯 Smartbox，输入稳定 300 毫秒后查询，保留支持的沪深 A 股、ETF 和美股，按规范代码去重，完整代码在格式校验后可直接通过报价接口验证。
 - 报价按市场交易时段批量获取，默认间隔 10 秒，可选 5、10、15、30、60 秒。请求超时 5 秒，支持 GBK 响应。指定腾讯或新浪时只从指定源获取报价，分时源独立选择。自动模式先查腾讯，缺项由新浪补齐，连续两轮缺项后优先使用新浪 5 分钟。报价时间按交易所本地日期、常规交易时段与分钟精度归一化后再比较：盘前与午休并入相邻交易时点，同日收盘后统一归一到收盘时点，跨源秒级/分钟级精度差异不造成误判；盘中分钟倒退、跨日旧值及缺少可靠时间仍视为缺项，自动模式继续补查，仍无有效报价则保留最近有效价格并标记过期，首次失败显示双横线。
+- 手动立即刷新行情按轮次跟踪：以当前启用行情配置下的有效且去重自选标的为本轮目标（行情关闭、空列表或全无效时为无可刷新项），强制拉取全部目标报价并等待本轮批次结束后一次性按标的成功/失败结算；进行中的定时批次不并发打断也不计入本轮，待其结束后再执行本轮抓取；进行中的重复触发复用同一轮次；配置变化重载时按新自选列表同步增删目标并重置被中止的在途标的，本轮超时 15 秒将未结束标的计为失败；定时刷新与托盘触发的刷新不产生界面通知。
 - 交易时钟按工作日和交易所时区运行，上海 09:30–11:30、13:00–15:00，纽约 09:30–16:00 随夏令时调整。开盘、休市切换、启动、长时间休眠恢复及手动刷新触发同步。交易日由返回数据确认，分时按最新交易日隔离，不拼接不同日期的数据。未维护节假日日历。
 - 任务栏展示保留涨跌配色方案、两位小数精度、过期 `*` 标记、`--` 无数据与已保留的历史有效行情；极简涨跌以方向箭头配合省略百分号的带符号数值展示，不改变底层行情请求节奏。
 - 开图时启动拉取当日分时，交易中每 60 秒同步，快照只临时更新末端。美股仅使用新浪一分钟 K 线，沪深优先腾讯分钟数据，缺失、单点、日期不符或末端倒退时再查新浪。两者均过滤非交易时段。仅合并最新请求返回的同交易日、末端未倒退的序列，保留本次缺失的历史分钟。禁图时清空序列并停止分时请求。搜索、行情和额度分别受控。
@@ -63,7 +64,7 @@
 
 - 每个已启用数据源在独立异步任务中轮询，互不阻塞；单次请求耗时计入周期内（按 `base_interval * backoff - elapsed` 等待）。
 - 当抓取结果状态为 `ProviderStatus::RateLimited` 时，该数据源退避倍数按 `1 -> 2 -> 4 -> 8` 指数递增；一旦返回非限流状态立即重置为 `1`。
-- 手动触发全量刷新（`trigger_refresh`）会立即唤醒全部数据源跳过当前等待窗口执行一次抓取。
+- 手动立即刷新额度采用轮次机制：以当前全部启用数据源为本轮目标，每个数据源通过带本轮标识的抓取结算成功（`Ok`）或失败（其他状态），全部目标结束后只产出一次结果（全部成功、部分失败的成功/失败数、全部失败或无可刷新项）；正在执行的定时抓取结果不串入本轮，待其完成后立即执行带本轮标识的抓取；同一时间只存在一个活动轮次，重复触发复用同一轮次而不重复抓取或重复提示；配置热重载时移除已停用数据源、将被中止的在途数据源重置为待执行并纳入新启用数据源；本轮 30 秒超时后将未结束数据源按失败结算。后台定时抓取、托盘触发的刷新与配置重载本身保持静默，仅设置页手动刷新消费轮次结果并提示一次。
 - 所有外部 CLI 数据源（`agy`、`opencode` CLI 回退、`CommandProvider`）统一经 `providers::command::run_silent_command` 执行，禁止各自直接创建子进程；该接口返回退出码与 stdout/stderr 字节，超时统一归类为 `CommandError::Timeout`。
 - **Windows 静默执行规则**：GUI 进程无附着控制台，`CREATE_NO_WINDOW` 仅作用于直接子进程，无法约束多层 MCP 孙进程或 `.cmd`/`.bat` 壳脚本，因此统一使用无头 ConPTY（`CreatePseudoConsole`，80×24）承载子进程控制台，并以 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 与仅含 `[stdin_r, stdout_w, stderr_w]` 的 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 限制继承句柄；同时创建带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object，在子进程挂起创建后立即 `AssignProcessToJobObject` 再恢复执行。后台线程持续读取并丢弃 ConPTY 输出、并发收集 stdout/stderr；`CreateProcessW` 不附加 `CREATE_NO_WINDOW` 或 `DETACHED_PROCESS`。等待循环以 50ms 步长在 `spawn_blocking` 中轮询退出、超时截止时间与取消标志（外层异步 Drop 守卫保证调度器热重载 `abort()` 时立即触发清理）；退出、超时或取消后严格按序关闭 Job Object（原子终结整棵进程树）→ 关闭 `HPCON` 与 `pty_in_w` → `join` 三个读取线程。仅当 `CreatePseudoConsole` 本身失败时降级为 `tokio::process::Command` + `CREATE_NO_WINDOW` + `kill_on_drop(true)` + `tokio::time::timeout`。命令解析支持绝对/相对路径及 `PATH` + `PATHEXT` 查找（`.exe` / `.com` / `.cmd` / `.bat`），`.cmd`/`.bat` 经 `COMSPEC`（缺省 `cmd.exe`）`/d /s /c` 包装调用，`.exe` 参数按 `CommandLineToArgvW` 规则精确转义并拒绝含 `\0` 的非法参数。
 - **非 Windows 执行规则**：使用 `tokio::process::Command` 并将 stdin 置空、stdout/stderr 管道读取、`kill_on_drop(true)`，外层配合 `tokio::time::timeout` 保持 macOS 兼容。
@@ -81,7 +82,7 @@
 
 - **清单地址与契约**：客户端读取 `https://github.com/{repo}/releases/latest/download/latest.json`（超时 20 秒，HTTP 404 归类为 `NoReleaseYet`），避免匿名 GitHub REST API 限流。清单包含 `version`、`tag`、`notes`、`pub_date` 与 `platforms`；平台键为 `windows-x86_64`（Windows）或 `darwin-aarch64`（macOS），条目提供 `asset`、`url`、`sha256`、`size`。`platforms` 始终只指向对应版本的应用内更新包（`peek-panel-vX.Y.Z-windows-x64.exe` / `peek-panel-vX.Y.Z-macos-arm64.tar.gz`），与用户安装包（`peek-panel-vX.Y.Z-windows-x64.msi` / `peek-panel-vX.Y.Z-macos-arm64.dmg`）并存；清单与校验文件固定名称为 `latest.json` / `SHA256SUMS.txt`，内部资产名称与下载地址指向当前版本产物，客户端按清单中的 `asset` / `url` 下载，保持旧版本更新兼容。
 - **版本与安全校验**：`version` 必须为合法 SemVer，仅当高于当前编译版本时进入 `Available`，否则 `UpToDate`；缺失当前平台返回 `PlatformUnsupported`；`sha256` 必须为 64 位十六进制；`url` 必须以 `https://github.com/{repo}/releases/download/` 开头，拒绝 HTTP、任意外域或仓库前缀不匹配的地址。HTTP 客户端配置自定义重定向策略，生产入口拒绝任何降级为非 `https` 的跳转。
-- **状态机与互斥**：`UpdateManager` 维护 `Idle / Checking / UpToDate / Available / Downloading / Ready / Installing / Error` 状态及 `UpdateErrorCode`，内部以 `tokio::sync::Mutex<()>` 保证检查、下载、安装严格互斥（并发请求返回 `Busy`）；每次状态变化递增 `revision`，操作失败清理临时文件。就绪通知队列维护 `pending_ready_notification: Option<UpdateReadyNotification { version, tag }>` 与 `last_notified_version`：仅当 `Ready` 版本与上次已通知版本不同才入队并递增 `revision`，由平台壳层通过 `has_pending_ready_notification` / `take_ready_notification` 一次性消费。
+- **状态机与互斥**：`UpdateManager` 维护 `Idle / Checking / UpToDate / Available / Downloading / Ready / Installing / Error` 状态及 `UpdateErrorCode`，内部以 `tokio::sync::Mutex<()>` 保证检查、下载、安装严格互斥（并发请求返回 `Busy`）；每次状态变化递增 `revision`，操作失败清理临时文件。就绪通知队列维护 `pending_ready_notification: Option<UpdateReadyNotification { version, tag }>` 与 `last_notified_version`：仅后台自动检查发现新版本并自动下载校验进入 `Ready`、且该版本与上次已通知版本不同时入队并递增 `revision`，由常驻 GPUI 通知宿主通过 `has_pending_ready_notification` / `take_ready_notification` 一次性消费并投递系统通知；设置页手动检查/下载只更新状态与结果提示，不写入系统通知队列。
 - **缓存保护**：已下载校验并暂存到 `staged_path` 的更新若版本与最新清单一致，后续定时/手动检查不清空或覆盖它；安装失败同样保留已下载包以支持重试，仅当清单出现更新版本时清理旧暂存目录。
 - **流式下载与校验**：缓存目录为 `directories::ProjectDirs::from("", "", app_identity::APP_SLUG)` 的 `cache_dir()/updates/<tag>`（正式版为 `peek-panel`，DEV 构建隔离至 `peek-panel-dev`，定位失败回退临时目录下的同名目录）；分块下载写入 `download.tmp` 并增量计算 SHA256，按 150ms 节流更新 `downloaded_bytes` 与 `revision`；结束后核对 `size`（若提供）与 `sha256`（大小写不敏感严格一致），不匹配立即删除临时文件并报 `HashMismatch`。
 - **安全暂存与解包**：Windows 直接发布单文件 `peek-panel-vX.Y.Z-windows-x64.exe`，下载校验后将该文件暂存为 `peek-panel.exe`（检查非空且不超过大小上限，无 zip 解包）；macOS 从 `peek-panel-vX.Y.Z-macos-arm64.tar.gz` 提取 `Peek Panel.app` 到暂存目录，校验所有条目路径并拒绝 `..`、绝对路径、盘符/流路径、符号链接/硬链接等逃逸条目，且限制解压文件大小并验证目标二进制非空。
@@ -98,14 +99,14 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离及全端 DEV 标识的唯一来源 |
+| `core::app_identity` | 统一应用身份常量：以 `IS_DEV` 区分 Debug/Release 构建，提供 `APP_NAME`、`APP_SLUG`、`APP_USER_MODEL_ID`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离、系统通知身份隔离及全端 DEV 标识的唯一来源 |
 | `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h/每周识别）、`QuotaSnapshot`（含策略化主指标与任务栏单/双指标选取、可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
 | `core::taskbar` | 为 Windows 任务栏状态条与设置样式预览提供共享的 Token/股票展示数据与几何规则：Token 单指标按 5h → 周 → 最高选取、双指标同时保留 5h 与周并在缺一时简化为单层、均无周期回退最高，双进度条复用周期标签与各周期用量数据，双环角度及尺寸常量由状态条与设置预览共用；股票提供现价、保留精度与过期标记的涨跌幅、极简方向文案、已有分时点位及浅色任务栏高对比涨跌色映射，不发起额外请求 |
 | `core::config` | 定义 `AppConfig` 及 `[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`（含 `token_style`、`stock_style`、`text_size` 及缺省兼容默认值；旧 `rounded_capsule`/`signal_bars` Token 样式反序列化兼容映射为 `rings`，旧股票 `rounded_capsule` 兼容映射为 `compact_single`）/`[update]`/`[market]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool`）配置结构与 TOML 读写 |
 | `core::logging` | 轻量线程安全文件日志：定位并确保日志目录、按本地日期滚动写入带毫秒时区与级别的单行日志、启动/跨天清理 7 天前旧日志，目录不可用或写盘失败时静默降级 |
-| `core::market` | 管理自选行情配置、交易时钟、报价及分时调度，`feed` 负责搜索和行情源协议适配 |
-| `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值、失败时保留同源旧数据与 `updated_at`，初始占位快照 `plan` 为 `None`）并托管独立后台 Tokio 轮询、轮询日志记录与配置重载循环 |
-| `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，提供就绪通知去重入队与一次性消费接口，并启动 Release 后台每 1 小时自动检查/下载线程 |
+| `core::market` | 管理自选行情配置、交易时钟、报价及分时调度，`feed` 负责搜索和行情源协议适配；手动刷新按可刷新标的轮次收集本轮批次成败、复用进行中轮次并响应配置变化与超时 |
+| `core::scheduler` | 维护 `SnapshotStore`（快照字典、顺序、递增版本号、按主指标策略计算全局峰值、失败时保留同源旧数据与 `updated_at`，初始占位快照 `plan` 为 `None`，以及额度/行情手动刷新轮次状态与一次性结果）并托管独立后台 Tokio 轮询、带轮次标识抓取、轮询日志记录与配置重载循环 |
+| `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，提供后台自动下载校验就绪后的按版本去重入队与一次性消费接口（含静默手动入口与带完成回调的设置页入口），并启动 Release 后台每 1 小时自动检查/下载线程 |
 | `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂、通用时间戳解析、错误 `source()` 链展开与 stderr 单行脱敏摘要辅助 |
 | `providers::command` | 统一异步静默命令执行层：暴露 `CommandOutput` / `CommandError` 与 `run_silent_command`，负责超时分类、Windows 路径与 `PATHEXT` 解析、`.cmd`/`.bat` 包装、`CommandLineToArgvW` 参数转义以及 Windows 无头 ConPTY + `HANDLE_LIST` + `KILL_ON_JOB_CLOSE` Job Object（旧系统降级 `CREATE_NO_WINDOW`）的进程树生命周期管理 |
 | `providers::codex` | 读取本地 Codex 凭据（默认 `~/.codex/auth.json`）请求 ChatGPT usage 接口，提取并标注 5h/7d/Code Review 窗口，从 `plan_type` 提取套餐标签；若仅配置 `OPENAI_API_KEY` 则回退展示“API Key 模式”提示（`plan` 为 `None`） |
@@ -169,7 +170,7 @@ flowchart TD
 2. **OpenCode 采用“直连 API -> 官方 CLI -> 本地只读 SQLite”三级降级**
    - 优先使用本地数据库中已存在的有效凭据直连官方接口（无子进程开销）；当凭据过期或直连失败时回退官方 CLI 以复用其自身的令牌刷新逻辑；对非 Go 订阅用户或离线场景，进一步降级到只读 SQLite 聚合（使用 `SQLITE_OPEN_READ_ONLY` 与 `busy_timeout` 避免与运行中的 OpenCode 产生写锁冲突），保证免费/按量用户也能获得有参考意义的进度条。
 3. **更新检查采用常驻 `UpdateManager` 与清单直链**
-   - 更新状态需在设置窗口关闭重开后保留下载进度与待安装包，且托盘菜单与 tooltip 需轻量读取发现新版本/已就绪状态，因此使用跨 `core`/`ui`/`platform` 共享的常驻 `Arc<UpdateManager>` 与递增 `revision` 快照；Release 后台检查每 1 小时自动检查并下载暂存新版本，按版本去重入队就绪通知由平台壳层投递系统通知；下载与校验操作在独立线程运行时执行，不阻塞调度器或 GPUI 渲染线程。
+   - 更新状态需在设置窗口关闭重开后保留下载进度与待安装包，且托盘菜单与 tooltip 需轻量读取发现新版本/已就绪状态，因此使用跨 `core`/`ui`/`platform` 共享的常驻 `Arc<UpdateManager>` 与递增 `revision` 快照；Release 后台检查每 1 小时自动检查并下载暂存新版本，仅后台自动下载校验就绪后按版本去重入队通知；通知由常驻隐藏 GPUI Root 宿主以 `gpui_kit::component::Notification::system()` 跨平台投递（启动早期 `set_app_identity` 按 `APP_USER_MODEL_ID` 区分 DEV/正式），点击直达设置窗「关于与更新」；下载与校验操作在独立线程运行时执行，不阻塞调度器或 GPUI 渲染线程。
 4. **保留 `--probe-providers` 无 GUI 诊断入口**
    - 桌面常驻程序在 Windows Release 下无控制台窗口，提供独立 CLI 探针模式可直接验证各数据源的凭据、网络与 JSON 标准化输出，便于排障而不依赖图形界面。
 5. **发布采用 Draft 上传后逐件核验再公开**

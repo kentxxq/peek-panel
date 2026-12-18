@@ -42,6 +42,19 @@ impl Default for MarketConfig {
 
 pub const INTERVALS: [u64; 5] = [5, 10, 15, 30, 60];
 
+/// 当前配置下可立即刷新的行情标的（启用行情、有效代码、按配置顺序去重）
+pub(crate) fn refreshable_symbols(cfg: &MarketConfig) -> Vec<String> {
+    if !cfg.enabled {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    cfg.watchlist
+        .iter()
+        .filter(|stock| stock.valid() && seen.insert(stock.symbol.clone()))
+        .map(|stock| stock.symbol.clone())
+        .collect()
+}
+
 impl Stock {
     pub fn us(&self) -> bool { self.symbol.starts_with("US:") }
 
@@ -177,6 +190,7 @@ pub async fn run(store: Arc<SnapshotStore>, mut config: watch::Receiver<MarketCo
     let client = reqwest::Client::new();
     loop {
         let cfg = config.borrow_and_update().clone();
+        store.reconcile_market_round(&cfg);
         let mut quotes = store.quotes();
         quotes.retain(|id, _| cfg.enabled && cfg.watchlist.iter().any(|s| &s.symbol == id));
         if !cfg.show_chart {
@@ -196,13 +210,16 @@ async fn poll(store: &SnapshotStore, client: &reqwest::Client, cfg: &MarketConfi
     let mut latest_chart = HashMap::new();
     let mut failures = 0;
     let mut backup_until = 0;
-    let mut manual = true;
+    let mut initial_pass = true;
     let mut last = Utc::now().timestamp();
     let interval = if INTERVALS.contains(&cfg.refresh_secs) { cfg.refresh_secs } else { 10 };
     let mut seen = HashSet::new();
     let stocks: Vec<_> = cfg.watchlist.iter().filter(|s| cfg.enabled && s.valid() && seen.insert(&s.symbol)).collect();
     if stocks.is_empty() { return std::future::pending().await }
     loop {
+        let round_id = store.claim_market_round();
+        let manual = initial_pass || round_id.is_some();
+        initial_pass = false;
         let now = Utc::now().timestamp();
         let force = manual || now - last > 60 || now < last;
         if force {
@@ -212,6 +229,7 @@ async fn poll(store: &SnapshotStore, client: &reqwest::Client, cfg: &MarketConfi
         last = now;
         let due = [sessions[0].due(false, force, interval as i64), sessions[1].due(true, force, interval as i64)];
         let selected: Vec<_> = stocks.iter().copied().filter(|s| due[s.us() as usize].is_some()).collect();
+        let mut success_symbols = HashSet::new();
         if !selected.is_empty() {
             let auto = cfg.source == Source::Auto;
             let sina = cfg.source == Source::Sina || (auto && now < backup_until);
@@ -236,6 +254,7 @@ async fn poll(store: &SnapshotStore, client: &reqwest::Client, cfg: &MarketConfi
                 let session = &sessions[stock.us() as usize];
                 let mut sync_chart = due[stock.us() as usize] == Some(true);
                 if let Some((_, mut fresh)) = result.remove(&stock.symbol) {
+                    success_symbols.insert(stock.symbol.clone());
                     let day = fresh.as_of.map(|time| time.date());
                     if day == quote.as_of.map(|time| time.date()) {
                         fresh.points = std::mem::take(&mut quote.points);
@@ -262,9 +281,12 @@ async fn poll(store: &SnapshotStore, client: &reqwest::Client, cfg: &MarketConfi
             }
             store.publish_market(quotes.clone());
         }
-        manual = tokio::select! {
-            _ = store.market_refresh.notified() => true,
-            _ = tokio::time::sleep(Duration::from_secs(1)) => false,
+        if let Some(round_id) = round_id {
+            store.finish_market_round(round_id, &success_symbols);
+        }
+        tokio::select! {
+            _ = store.market_refresh.notified() => {}
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
             job = charts.join_next_with_id(), if !charts.is_empty() => {
                 // 请求可乱序完成。只接收最新请求的同日序列，缺失的历史分钟保留旧值。
                 if let Some(Ok((task, (id, day, Some(points))))) = job
@@ -275,8 +297,7 @@ async fn poll(store: &SnapshotStore, client: &reqwest::Client, cfg: &MarketConfi
                     Arc::make_mut(&mut q.points).extend(points);
                     store.publish_market(quotes.clone());
                 }
-                false
             }
-        };
+        }
     }
 }

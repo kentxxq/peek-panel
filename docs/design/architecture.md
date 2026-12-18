@@ -108,7 +108,7 @@ flowchart LR
 
 额度与行情共用后台 Tokio 运行时和快照版本通知。行情独立存储，桌面展板和悬停卡片复用行情组件，Windows 任务栏读取同一行情快照。额度峰值、边条色标和 CLI 额度诊断只消费额度快照。
 
-应用内更新为独立闭环：`UpdateManager`（`core`）拉取 `latest.json`、流式下载并校验暂存后写入自身状态快照与 `revision`；Release 构建的后台检查周期会自动检查并在发现新版本时下载暂存，将「更新已就绪」通知载荷入队等待平台壳层消费；`SettingsView` 与 Windows 托盘菜单 / tooltip 读取该快照展示状态与菜单文案，观察线程在 `revision` 变化时刷新托盘提示并投递待发通知；用户点击 Windows 更新就绪系统通知或托盘更新菜单项可直达设置窗「关于与更新」页；用户点击「安装并重启」后，`ui` 通过 `platform` 检查可写性并拉起平台替换助手，随后请求优雅退出，由助手完成备份覆盖、回滚与重启。
+应用内更新为独立闭环：`UpdateManager`（`core`）拉取 `latest.json`、流式下载并校验暂存后写入自身状态快照与 `revision`；Release 构建的后台检查周期会自动检查并在发现新版本时下载校验暂存，将「更新已就绪」通知载荷按版本去重入队；`main` 创建常驻隐藏 GPUI Root 通知宿主（不依赖设置窗口），消费该队列并以 `gpui_kit::component::Notification::system()`（Windows/macOS 通用，启动早期 `set_app_identity` 按 DEV/正式身份隔离）投递系统通知，点击通知请求打开设置窗「关于与更新」页而不显示或激活隐藏展板；Windows 托盘不再使用 `NIF_INFO` 气泡通知。`SettingsView` 与 Windows 托盘菜单 / tooltip 读取该快照展示状态与菜单文案，观察线程在 `revision` 变化时刷新托盘提示；用户点击托盘更新菜单项可直达设置窗「关于与更新」页且其触发的检查保持静默；用户点击「安装并重启」后，`ui` 通过 `platform` 检查可写性并拉起平台替换助手，随后请求优雅退出，由助手完成备份覆盖、回滚与重启。设置页内手动检查更新、下载、操作失败与刷新结果使用 gpui-kit 原生 Notification 默认 Toast（跟随主题与语言），托盘右键操作与后台定时刷新均保持静默。
 
 ## 线程与并发模型
 
@@ -116,17 +116,17 @@ flowchart LR
 
 | 执行上下文 | 所在模块 | 职责 | 跨线程同步方式 |
 | --- | --- | --- | --- |
-| GPUI 主线程 | `main.rs`、`ui/*` | 渲染主展板、托盘卡片、设置窗口与高刷动画；监听设置窗打开与退出请求 | 读取 `SnapshotStore` 与 `UiRuntimeState`；`BoardView` 与 `TrayCardView` 由 `UiRuntimeState::ui_notify` 事件唤醒，`SettingsView` 与设置窗监听协程按短周期轮询版本号与请求标志 |
+| GPUI 主线程 | `main.rs`、`ui/*` | 渲染主展板、托盘卡片、设置窗口与高刷动画；监听设置窗打开、退出请求与后台更新就绪系统通知；常驻通知宿主独立于设置窗口投递系统通知 | 读取 `SnapshotStore` 与 `UiRuntimeState`；`BoardView` 与 `TrayCardView` 由 `UiRuntimeState::ui_notify` 事件唤醒，`SettingsView` 与设置窗监听协程按短周期轮询版本号、刷新轮次结果、手动更新回调与请求标志 |
 | 后台调度运行时 | `core::scheduler` | 独立 OS 线程承载多线程 Tokio 运行时，为每个已启用数据源并发调度抓取并监听配置变更 | 写入 `SnapshotStore` 并递增 `version`；通过 `Notify` 接收立即刷新与配置重载信号 |
 | Windows 原生宿主线程组 | `platform::windows` | 拆分为 3 个专用线程：`tray`（Win32 托盘消息循环，处理 `WM_CLOSE` / `WM_QUERYENDSESSION` / `WM_ENDSESSION` 时请求优雅退出）、`taskbar`（任务栏分层子窗口消息与重绘）、`observer`（光标/修饰键探测、状态流转与版本同步） | 读写 `UiRuntimeState` 与 `SnapshotStore`，线程间通过 `PostMessageW` 投递自定义 `WM_APP` 消息 |
 | macOS 原生宿主协程 | `platform::macos` | 运行在 GPUI 主线程异步循环中，确保所有 AppKit API 严格在主线程执行 | 读写 `UiRuntimeState` 与 `SnapshotStore` |
-| 更新管理与后台检查 | `core::updater` | 常驻 `Arc<UpdateManager>` 维护状态机与操作互斥；Release 构建在独立线程中执行后台静默检查（启动 15 秒后首次、随后每 1 小时）并在发现新版本时自动下载校验暂存、按版本去重入队就绪通知，Debug 构建关闭自动检查；手动检查/下载在一次性后台线程执行 | 通过互斥锁保护状态快照、递增 `revision` 与一次性通知载荷，供 `SettingsView` 120ms 轮询、Windows 托盘菜单/tooltip 及观察线程读取；`spawn_check` / `spawn_download` 避免阻塞 GPUI 渲染线程 |
+| 更新管理与后台检查 | `core::updater` | 常驻 `Arc<UpdateManager>` 维护状态机与操作互斥；Release 构建在独立线程中执行后台静默检查（启动 15 秒后首次、随后每 1 小时）并在发现新版本时自动下载校验暂存、按版本去重入队就绪通知，Debug 构建关闭自动检查；手动检查/下载在一次性后台线程执行，设置页入口可回调最终状态投递 Toast，托盘等静默入口不回调 | 通过互斥锁保护状态快照、递增 `revision` 与一次性通知载荷，供 `SettingsView` 120ms 轮询、常驻通知宿主轮询、Windows 托盘菜单/tooltip 及观察线程读取；后台线程执行避免阻塞 GPUI 渲染线程 |
 | 更新替换助手子进程 | `platform::windows::updater` / `platform::macos` | 用户确认安装后拉起独立 PowerShell / `/bin/sh` 助手，等待原进程退出、备份替换（失败回滚）并重启新版 | 路径等参数通过命令行传递而非脚本拼接；主进程调用 `UiRuntimeState::request_quit()` 优雅退出 |
 
 ## 关键架构决策
 
 0. **开发版（DEV）与正式版通过统一身份常量构建期隔离**
-   - `core::app_identity` 是应用名称、目录标识（`APP_SLUG`）与窗口/托盘文案的唯一事实来源，以 `cfg!(debug_assertions)` 区分 Debug 构建（`IS_DEV == true`，`Peek Panel DEV` / `peek-panel-dev`）与 Release 构建（`Peek Panel` / `peek-panel`）。
+   - `core::app_identity` 是应用名称、目录标识（`APP_SLUG`）、系统通知应用标识（`APP_USER_MODEL_ID`）与窗口/托盘文案的唯一事实来源，以 `cfg!(debug_assertions)` 区分 Debug 构建（`IS_DEV == true`，`Peek Panel DEV` / `peek-panel-dev`）与 Release 构建（`Peek Panel` / `peek-panel`）；GPUI 启动早期调用 `set_app_identity` 注册对应身份以隔离 DEV 与正式版系统通知。
    - 环境隔离边界：`core::config::AppConfig::config_path()` 与 `core::updater::updates_root_dir()` 均按 `APP_SLUG` 分目录，DEV 配置与更新缓存不污染正式版，正式版路径与原有完全一致；Debug 构建保留 `#[cfg(debug_assertions)]` 跳过 `UpdateManager` 后台自动检查；`platform::is_autostart_available()` 在非 Windows 或 Debug 构建返回 `false`，DEV 构建下开机自启查询固定为 `false`、写入为空操作，且托盘菜单项置灰禁用，绝不读写正式版注册表项 `HKCU\...\Run\PeekPanel`。
    - 视觉区分由构建脚本与各端视觉规则共同完成：Windows 构建期生成叠加橙色 `DEV` 像素角标的 `icon-dev.ico` 并嵌入资源 ID `1`，托盘/任务栏窗口使用独立 DEV 类名与标题，macOS 菜单栏带 `DEV` 前缀，GPUI 界面按统一规则渲染 `DEV` 徽标，详见 [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md)。
 
@@ -139,7 +139,7 @@ flowchart LR
    - 视图层仅在版本号变化时重绘或刷新缓存，既降低锁竞争，也隔离了后台网络 I/O 波动对渲染帧率的影响。
 
 3. **常驻无焦点浮窗与按需单例设置窗分离**
-   - 主展板与托盘悬停卡片在启动时常驻创建（均不抢焦点、不占任务栏）；设置窗口仅在用户显式触发时按需创建且保持单例，关闭设置窗口不会终止后台监控进程，真正退出由托盘菜单或退出信号触发。主展板与托盘卡片同样通过 Root 承载，但保持透明背景与非激活语义，不引入焦点抢占或点击拦截。
+   - 主展板与托盘悬停卡片在启动时常驻创建（均不抢焦点、不占任务栏）；设置窗口仅在用户显式触发时按需创建且保持单例，关闭设置窗口不会终止后台监控进程，真正退出由托盘菜单或退出信号触发。主展板与托盘卡片同样通过 Root 承载，但保持透明背景与非激活语义，不引入焦点抢占或点击拦截。应用另常驻一个不可见、离屏透明的最小 GPUI Root 通知宿主窗口，仅用于投递更新就绪系统通知，不受设置窗口开关与桌面展板显隐影响。
 
 4. **跨平台能力分层演进**
    - Windows 与 macOS 共用全部 `core`、`providers`、`ui` 代码及 `platform/mod.rs` 状态契约；系统壳层能力按平台特性独立实现（Windows 侧重任务栏状态条与托盘图标，macOS 侧重菜单栏 `NSStatusItem`）。

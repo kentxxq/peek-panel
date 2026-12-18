@@ -96,8 +96,17 @@ impl SettingsView {
             SettingField::switch(
                 move |_| autostart,
                 move |checked, cx| {
-                    platform::set_autostart_enabled(checked);
+                    let result = platform::set_autostart_enabled(checked);
                     let _ = autostart_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_operation_error(
+                                crate::tr!(
+                                    "notify.settings.autostart_failed",
+                                    error = error
+                                )
+                                .into_owned(),
+                            );
+                        }
                         view.autostart_enabled = platform::is_autostart_enabled();
                         cx.notify();
                     });
@@ -114,8 +123,13 @@ impl SettingsView {
             SettingField::switch(
                 move |_| overlay_on,
                 move |checked, cx| {
-                    overlay_ui.set_overlay_enabled(checked);
-                    let _ = overlay_weak.update(cx, |_view, cx| cx.notify());
+                    let result = overlay_ui.set_overlay_enabled(checked);
+                    let _ = overlay_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
                 },
             ),
         );
@@ -128,8 +142,13 @@ impl SettingsView {
             SettingField::switch(
                 move |_| tray_on,
                 move |checked, cx| {
-                    tray_ui.set_tray_enabled(checked);
-                    let _ = tray_weak.update(cx, |_view, cx| cx.notify());
+                    let result = tray_ui.set_tray_enabled(checked);
+                    let _ = tray_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
                 },
             ),
         );

@@ -9,6 +9,13 @@ pub const APP_NAME: &str = if IS_DEV { "Peek Panel DEV" } else { "Peek Panel" };
 /// 应用目录标识（配置目录、更新缓存目录等）
 pub const APP_SLUG: &str = if IS_DEV { "peek-panel-dev" } else { "peek-panel" };
 
+/// 系统通知使用的应用标识（Windows AUMID / 跨平台身份常量，DEV 与正式版隔离）
+pub const APP_USER_MODEL_ID: &str = if IS_DEV {
+    "com.kentxxq.peek-panel-dev"
+} else {
+    "com.kentxxq.peek-panel"
+};
+
 /// 设置窗口标题（中文基准常量，保留供兼容测试与中文分支使用）
 #[allow(dead_code)]
 pub const SETTINGS_WINDOW_TITLE: &str = if IS_DEV {

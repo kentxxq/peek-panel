@@ -55,13 +55,11 @@ impl SettingsView {
             }),
         );
 
-        let refresh_store = Arc::clone(&store);
         let refresh_weak = weak.clone();
         let refresh_label = crate::tr!("settings.tokens.refresh_now").into_owned();
         let refresh_item = SettingItem::new(
             crate::tr!("settings.tokens.data_group").into_owned(),
             SettingField::render(move |_, _, _| {
-                let store = Arc::clone(&refresh_store);
                 let weak = refresh_weak.clone();
                 let label = refresh_label.clone();
                 Button::new("btn-refresh-now")
@@ -69,8 +67,7 @@ impl SettingsView {
                     .outline()
                     .label(label)
                     .on_click(move |_, _, cx| {
-                        store.trigger_refresh();
-                        let _ = weak.update(cx, |_view, cx| cx.notify());
+                        let _ = weak.update(cx, |view, cx| view.start_quota_refresh(cx));
                     })
                     .into_any_element()
             }),
@@ -236,9 +233,18 @@ impl SettingsView {
                 .checked(enabled)
                 .accessibility_label(toggle_label)
                 .on_click(move |checked: &bool, _, cx: &mut App| {
-                    if toggle_ui.set_provider_enabled(&toggle_id, *checked) {
-                        toggle_store.trigger_reload();
-                        let _ = toggle_weak.update(cx, |_view, cx| cx.notify());
+                    match toggle_ui.set_provider_enabled(&toggle_id, *checked) {
+                        Ok(true) => {
+                            toggle_store.trigger_reload();
+                            let _ = toggle_weak.update(cx, |_view, cx| cx.notify());
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            let _ = toggle_weak.update(cx, |view, cx| {
+                                view.toast_config_error(error);
+                                cx.notify();
+                            });
+                        }
                     }
                 });
 
@@ -298,9 +304,18 @@ impl SettingsView {
                     .checked(show)
                     .accessibility_label(pool_label)
                     .on_click(move |checked: &bool, _, cx: &mut App| {
-                        if pool_ui.set_agy_show_claude_pool(&pool_id, *checked) {
-                            pool_store.trigger_reload();
-                            let _ = pool_weak.update(cx, |_view, cx| cx.notify());
+                        match pool_ui.set_agy_show_claude_pool(&pool_id, *checked) {
+                            Ok(true) => {
+                                pool_store.trigger_reload();
+                                let _ = pool_weak.update(cx, |_view, cx| cx.notify());
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                let _ = pool_weak.update(cx, |view, cx| {
+                                    view.toast_config_error(error);
+                                    cx.notify();
+                                });
+                            }
                         }
                     });
                 container = container.child(
