@@ -10,7 +10,7 @@
 
 ### 负责
 
-- 标准化额度数据模型（`QuotaSnapshot`、`QuotaWindow`、`ProviderStatus`）与重置倒计时格式化，以及自定义源快照、小说分页视图与四源内容布局统计（`ContentLayoutInfo`）。
+- 标准化额度数据模型（`QuotaSnapshot`、`QuotaWindow`、`ProviderStatus`）与重置倒计时格式化（含输出窗口统一按小时 → 周 → 月排序），以及自定义源快照、小说分页视图与四源内容布局统计（`ContentLayoutInfo`）。
 - 应用配置 `AppConfig`（含 `[tokens]` / `[market]` / `[novel]` / `[custom]` 四源顶层配置）的默认值定义、磁盘 TOML 持久化及数据源配置热重载。
 - 各行数据源的采集、鉴权读取、响应解析、异常归类及单源降级策略；Token 总开关关闭时停止 Provider 轮询并清空 Token 快照，但保留子源 `enabled` 记忆。
 - 小说文件解码（UTF-8 BOM / 严格 UTF-8 / UTF-16 LE/BE BOM / GB18030，50MB 上限）、按字符偏移分页与自然断句、多书独立进度 JSON 持久化（2 秒防抖、切换/退出刷盘）、定时自动翻页，以及全局快捷键字符串解析与预设管理。
@@ -49,7 +49,13 @@
 
 - **持久化位置**：通过 `directories::ProjectDirs("dev", "peek-panel", app_identity::APP_SLUG)` 定位 `config.toml`（正式版 Windows 默认为 `%APPDATA%\peek-panel\peek-panel\config\config.toml`，DEV 构建隔离至 `peek-panel-dev` 目录）；首次启动或文件不可解析时自动生成并写回默认配置。
 - **界面语言与主题偏好**：`AppConfig.language` 支持 `auto` / `zh_cn` / `en`，`AppConfig.theme` 支持 `auto` / `light` / `dark`，缺省与旧配置缺失均为 `auto`。`language = auto` 时系统语言为中文（`zh*`）取简体中文，否则取英文；`theme = auto` 时跟随系统应用深浅主题。设置页修改后立即持久化并递增 `UiRuntimeState` 版本即时刷新主展板、悬停卡片、设置页与托盘/任务栏菜单，无需重启；系统外观变化仅作用于 `auto` 主题，手动主题不被覆盖。任务栏状态条仍独立读取系统任务栏主题，不受应用主题设置影响。用户可见文案统一由 `locales/` 下的 rust-i18n 资源提供并同步 GPUI Kit 组件语言，保留产品名、数据源名、股票名、用户输入及上游原始错误文本，应用生成的错误前缀与状态文案按当前语言输出。
-- **默认内置数据源**：默认启用 `codex`（180s）、`agy`（180s，默认开启 `show_claude_pool` 以展示 `Claude/GPT` 共享池）与 `opencode`（60s，附带日费用/日 Token 参考预算）；全局展示指标策略 `primary_metric` 默认为 `highest`（可切换为 `five_hour`），所有扩展字段均带默认值注解以保证旧版 `config.toml` 无损升级。
+- **内置数据源目录与按需添加**：内置平台共 11 个（Codex、Antigravity、OpenCode、GLM、Kimi、MiniMax、OpenKodo、Command Go、Claude Code、GitHub Copilot、Gemini CLI）。`AppConfig::default()` 仍只启用原有 3 个源：`codex`（180s）、`agy`（180s，默认开启 `show_claude_pool` 以展示 `Claude/GPT` 共享池）与 `opencode`（60s，附带日费用/日 Token 参考预算），旧版 `config.toml` 无损升级；其余 8 个源由设置页「Token 额度」通过「添加数据源」选择器按需添加，自动生成唯一 `id`、支持同平台多实例与移除。Codex / Antigravity / OpenCode 为读取本机唯一登录态或 CLI 的单实例内置源，不可重复添加：「添加数据源」下拉框动态过滤当前配置中已存在的单实例平台，移除后自动重新出现；添加按钮与底层配置添加接口同样执行防重校验，拒绝任何路径重复添加单实例平台。全局展示指标策略 `primary_metric` 默认为 `highest`（可切换为 `five_hour`）。
+- **内置扩展数据源规则**：
+  - 全部 `QuotaWindow` 输出（含面板、纯文字模式、悬停详情与任务栏）统一按 **小时 → 周 → 月** 排序，其余模型桶保持原有相对顺序；`SnapshotStore::update` 与各 Provider 解析层共同保证该顺序。
+  - 所有 `api_key` / Token 字段支持 `$ENV_VAR` / `${ENV_VAR}` 环境变量占位，解析失败或空值按 `AuthMissing` 处理；错误文本与日志统一脱敏 `Bearer`、`key=value` 以及 `sk-` / `sk-ant-` / `ok_live_` / `user_` / `gho_` / `ghu_` / `ghp_` / `github_pat_` 等常见前缀。
+  - API Key 原生模式（默认轮询 180s）：GLM / Z.ai（`glm`，`region = cn/global` 默认 `https://open.bigmodel.cn` / `https://api.z.ai`，`data.limits[]` 按 `unit=3/6/5` 等映射 5h/周/月并读取 `percentage` 或计数比例）；Kimi Code（`kimi`，默认 `https://api.kimi.com/coding/v1/usages`，兼容 `limits[].window.duration == 300` + `detail`、`usage` 周窗口与 `usages` 比值池，`user.membership.level` 去除 `LEVEL_` 前缀规范化套餐）；MiniMax（`minimax`，`region` 国内 `https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains` / 海外 `https://api.minimax.io/v1/token_plan/remains`，自定义地址含完整路径时直接使用，兼容 `current_interval_*_remaining_percent`、`used_percent`、`remaining`/`used` 与计数形态，旧计数 `current_interval_usage_count` 按实际剩余量语义换算）；OpenKodo（`openkodo`，默认 `https://openkodo.ai/api/plugin/usage`，读取 `window_5h_used_pct`、`window_7d_used_pct`、`plan_used_pct` 及对应重置时间与 `plan`/`tier`）；Command Go（`commandgo`，默认 `https://api.commandcode.ai/alpha/billing/credits`，解析 `windowLimits.fiveHour/weekly` 的 `used`/`cap`/`resetAt` 并兼容 0..1 比例，若 `credits.monthlyCredits` 存在则在窗口 `subtitle` 展示剩余 Credits）。
+  - 双模式凭据（手填优先，留空读取本地只读凭据）：Claude Code（`claude_code`，默认 600s，`GET https://api.anthropic.com/api/oauth/usage`，读取 `~/.claude/.credentials.json` 的 `claudeAiOauth.accessToken` / `access_token`，macOS 文件缺失时只读执行 `security find-generic-password -s "Claude Code-credentials" -w`，绝不写回上游凭据；401/403 归类 `AuthMissing`；429 解析 `Retry-After` 并至少冷却 300 秒，冷却期间跳过 HTTP 请求，若已有上次成功快照则继续返回上次快照避免界面闪红）；GitHub Copilot（`copilot`，默认 300s，`GET https://api.github.com/copilot_internal/user`，留空优先经静默命令层执行 `gh auth token`，不可用时回退读取本地 Copilot `hosts.json` / `apps.json`，解析 `quota_snapshots.premium_interactions` 与 `copilot_plan`）；Gemini CLI（`gemini`，默认 300s，`POST https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota`，留空读取 `~/.gemini/oauth_creds.json`，`expiry_date` 过期且有 `refresh_token` 时在内存中尝试刷新，兼容 `groups[].buckets[]` 与顶层 `buckets[]` 的 Pro / Flash / 5h / 7d 等桶）。
+  - 设置页 Token 卡片支持标题行（名称、平台 Tag、Plan Tag、状态 Tag、轮询间隔、启用开关、展开/收起、移除）与展开配置区（显示名称、掩码 API Key / Token 输入与 `$ENV_VAR` 提示、GLM/MiniMax 区域选择、可选自定义地址、独立异步「测试连接」并即时回显成功/状态/错误）；所有控件带无障碍标签。
 - **轮询周期约束**：通过 `ProviderConfig::poll_interval_secs()` / 设置界面修改时强制下限为 15 秒（注：当前 `build_providers` 直接透传配置原始值，手改 TOML 时需遵循 `>= 15` 约定）；自定义源 `poll_interval_secs` 默认 60 秒、下限 15 秒。
 - **Token 额度总开关与旧扩展兼容**：`AppConfig.tokens` 为 `TokensConfig { enabled }`，缺省 `enabled = true` 以无损兼容旧 `config.toml`。关闭时立即中止全部 Token Provider 轮询并清空 `SnapshotStore` 中 Token 快照、顺序列表与刷新目标，但保留 `providers` 列表中每个子源的 `enabled` 记忆，重新开启后按原配置恢复。旧 `ProviderConfig::Command` / `ProviderConfig::Http` 配置继续反序列化并参与额度采集。
 - **小说阅读配置与规则**：`[novel]` 缺省 `enabled = false`，包含 `path`、`show_in_panel`（默认 `true`）、`show_in_taskbar`（默认 `true`）、`page_chars`（默认 `24`，范围 `8..=200`）、`auto_turn`（默认 `false`）、`auto_turn_secs`（默认 `10`，范围 `2..=120`）、`prev_hotkey`（默认 `"Alt+-"`）、`next_hotkey`（默认 `"Alt++"`）以及任务栏排版字段 `taskbar_width_mode`（默认 `remaining` 占满剩余安全空间，可设 `custom` 自定义宽度）、`taskbar_width_px`（默认 `260`，范围 `120..=800` 逻辑像素）、`taskbar_lines`（默认 `2`，可选 `1/2/3`）与 `taskbar_font_size`（默认 `12`，下限 `8`，上限按行数 `1/2/3` 分别为 `22/16/11`）；全部字段缺省兼容旧配置。切换行数导致字号超限时自动向下钳制并持久化。导入本地 `.txt`：通过 GPUI 原生 `prompt_for_paths` 选文件，也展示路径并支持打开所在目录；使用 `encoding_rs` 按 UTF-8 BOM / 严格 UTF-8 / UTF-16 LE/BE BOM / GB18030(兼容 GBK/GB2312) 顺序自动识别，文件大小上限 50MB，读取后规范连续空白为单个空格。
@@ -120,11 +126,16 @@
 | `core::custom` | 定义 `CustomConfig`/`CustomSourceConfig`/`CustomSnapshot`、URL 校验、鉴权与请求头拼装（Bearer/API Key/自动 JSON Content-Type）、JSONPath/正则提取、12 秒超时与 2MB 响应上限、401/403 归类、测试请求结果、日志脱敏与自定义源后台轮询驱动 |
 | `core::scheduler` | 维护 `SnapshotStore`（Token 快照字典/顺序/递增版本号/按主指标策略计算可选全局峰值与失败保留旧值；自定义源快照顺序与失败保留旧值；小说阅读器视图、候选切片 `novel_candidate_slice`、任务栏适配上报 `report_novel_taskbar_fit` 与自动翻页 epoch；四源 `ContentLayoutInfo` 统计；初始占位快照 `plan` 为 `None`，以及额度/行情手动刷新轮次状态与一次性结果）并托管独立后台 Tokio 轮询（Token、行情、自定义源）、小说自动翻页与进度防抖落盘循环、带轮次标识抓取、轮询日志记录与配置重载循环 |
 | `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，提供后台自动下载校验就绪后的按版本去重入队与一次性消费接口（含静默手动入口与带完成回调的设置页入口），并启动 Release 后台每 1 小时自动检查/下载线程 |
-| `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂、通用时间戳解析、错误 `source()` 链展开与 stderr 单行脱敏摘要辅助 |
+| `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂与单源 `build_provider`（供测试连接忽略 `enabled`）、`resolve_secret_value` 环境变量占位展开、扩展凭据脱敏、`sort_quota_windows` 小时 → 周 → 月排序、通用时间戳解析、错误 `source()` 链展开与 stderr 单行脱敏摘要辅助 |
+| `providers::common` | 提供内置 HTTP 数据源共享能力：统一 12 秒超时客户端、2xx/401/403/429 状态分类、JSON 响应读取与请求错误翻译、常见百分比/计数字段提取与快照收尾排序 |
 | `providers::command` | 统一异步静默命令执行层：暴露 `CommandOutput` / `CommandError` 与 `run_silent_command`，负责超时分类、Windows 路径与 `PATHEXT` 解析、`.cmd`/`.bat` 包装、`CommandLineToArgvW` 参数转义以及 Windows 无头 ConPTY + `HANDLE_LIST` + `KILL_ON_JOB_CLOSE` Job Object（旧系统降级 `CREATE_NO_WINDOW`）的进程树生命周期管理 |
 | `providers::codex` | 读取本地 Codex 凭据（默认 `~/.codex/auth.json`）请求 ChatGPT usage 接口，提取并标注 5h/7d/Code Review 窗口，从 `plan_type` 提取套餐标签；若仅配置 `OPENAI_API_KEY` 则回退展示“API Key 模式”提示（`plan` 为 `None`） |
 | `providers::agy` | 调用本地 `agy usage --json`（可自定义二进制路径），解析分组模型桶及扁平兼容格式，标注周期时长并按 `show_claude_pool` 过滤 `Claude/GPT` 共享池（全被过滤时输出空窗口集且不污染峰值）；按常见路径提取可选套餐标签 |
 | `providers::opencode` | 采用三级降级策略获取 OpenCode 用量（详见下方流程），在 Go 订阅态标注 5h/每周/每月窗口周期并提取或默认 `Go` 套餐标签，在本地 SQLite 降级态按今日/7日预算换算百分比（`plan` 为 `None`） |
+| `providers::glm` / `kimi` / `minimax` / `openkodo` / `commandgo` | 实现 5 个 API Key 原生模式内置数据源，各自负责区域/自定义地址解析、端点请求与平台响应解析，统一输出已用百分比且清理缺失窗口 |
+| `providers::claude_code` | 实现 Claude Code OAuth / 本地凭据双模式采集与内置 429 冷却门控（`Retry-After` 至少 300 秒，冷却期间跳过请求并保留上次成功快照） |
+| `providers::copilot` | 实现 GitHub Copilot PAT / `gh auth token` / 本地 `hosts.json` / `apps.json` 回退凭据解析与 `premium_interactions` 额度采集 |
+| `providers::gemini` | 实现 Gemini CLI OAuth / `~/.gemini/oauth_creds.json` 凭据读取与过期内存刷新，兼容分组与顶层桶并归一化模型/周期窗口 |
 | `providers::generic` | 提供零代码扩展能力：`CommandProvider` 解析外部命令 stdout（支持完整 `QuotaSnapshot` JSON 或简约 JSON，均兼容可选 `plan`）；`HttpProvider` 按自定义请求头拉取 JSON 并按点路径提取 `used_percent` 与可选 `reset_at`（`plan` 为 `None`） |
 
 ## 流程
@@ -200,3 +211,6 @@ flowchart TD
    - 桌面常驻程序在 Windows Release 下无控制台窗口，提供独立 CLI 探针模式可直接验证各数据源的凭据、网络与 JSON 标准化输出，便于排障而不依赖图形界面。
 5. **发布采用 Draft 上传后逐件核验再公开**
    - 正式发布先以 Draft Release 上传产物、校验和与清单，通过 GitHub API 核对全部附件的数量、字节数与 SHA256 digest 后才取消草稿并同步 `latest` 标记，避免不完整或损坏的资产短暂暴露给客户端更新器。
+6. **内置 Token 数据源采用按需添加与手填/本地只读凭据双模式**
+   - 保持默认配置仅启用原有三个源以维持升级零打扰，其余 8 个内置平台通过设置页从固定目录按需添加，允许同平台多实例与删除，凭据保存在本地 `config.toml` 且支持 `$ENV_VAR` 占位避免强制明文；对 Claude Code / Copilot / Gemini / Command Go 支持留空时只读回退本地文件或 CLI 凭据，对上游本地文件与 SQLite 保持严格只读，绝不写回或刷新上游状态。
+   - Claude Code 的 10 分钟轮询周期与 429 冷却门控（优先 `Retry-After`、至少 300 秒）在 Provider 内完成，冷却期间跳过实际 HTTP 并在已有成功快照时继续沿用旧快照，配合调度器失败保留旧值规则避免界面闪红与无意义刷接口。

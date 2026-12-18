@@ -222,6 +222,10 @@ pub struct SettingsView {
     novel_import_task: Option<Task<()>>,
     custom_test_results: Arc<Mutex<HashMap<String, CustomTestResult>>>,
     custom_test_pending: Arc<Mutex<HashSet<String>>>,
+    /// 已展开配置区的 Token 数据源 id 集合
+    expanded_providers: HashSet<String>,
+    provider_test_results: Arc<Mutex<HashMap<String, Result<QuotaSnapshot, String>>>>,
+    provider_test_pending: Arc<Mutex<HashSet<String>>>,
     notes_scroll: ScrollHandle,
     /// 托盘直达「关于与更新」后，下一帧渲染时清空可能残留的侧栏搜索词
     pending_clear_settings_search: bool,
@@ -545,6 +549,9 @@ impl SettingsView {
             novel_import_task: None,
             custom_test_results: Arc::new(Mutex::new(HashMap::new())),
             custom_test_pending: Arc::new(Mutex::new(HashSet::new())),
+            expanded_providers: HashSet::new(),
+            provider_test_results: Arc::new(Mutex::new(HashMap::new())),
+            provider_test_pending: Arc::new(Mutex::new(HashSet::new())),
             notes_scroll: ScrollHandle::new(),
             pending_clear_settings_search: false,
             last_window_title: app_identity::settings_window_title(),

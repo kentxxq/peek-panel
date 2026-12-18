@@ -672,9 +672,16 @@ impl SettingsView {
                 ProviderConfig::Codex { .. } => PreviewIconKind::Codex,
                 ProviderConfig::Agy { .. } => PreviewIconKind::Antigravity,
                 ProviderConfig::OpenCode { .. } => PreviewIconKind::OpenCode,
-                ProviderConfig::Command { .. } | ProviderConfig::Http { .. } => {
-                    PreviewIconKind::Generic
-                }
+                ProviderConfig::Command { .. }
+                | ProviderConfig::Http { .. }
+                | ProviderConfig::Glm { .. }
+                | ProviderConfig::Kimi { .. }
+                | ProviderConfig::Minimax { .. }
+                | ProviderConfig::OpenKodo { .. }
+                | ProviderConfig::CommandGo { .. }
+                | ProviderConfig::ClaudeCode { .. }
+                | ProviderConfig::Copilot { .. }
+                | ProviderConfig::Gemini { .. } => PreviewIconKind::Generic,
             };
         }
         let id = snapshot.provider_id.to_lowercase();

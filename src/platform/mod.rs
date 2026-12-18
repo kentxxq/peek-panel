@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 use crate::core::config::{
-    AnimationStyle, AppConfig, AppLanguage, AppTheme, DragModifier, TaskbarBoundsMode,
-    TaskbarConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
+    AnimationStyle, AppConfig, AppLanguage, AppTheme, DragModifier, ProviderConfig,
+    TaskbarBoundsMode, TaskbarConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
 use crate::core::custom::CustomConfig;
 use crate::core::model::{
@@ -1313,6 +1313,55 @@ impl UiRuntimeState {
             return true;
         }
         false
+    }
+
+    /// 替换同 id 数据源配置并落盘（保持原有顺序）
+    pub fn replace_provider_config(&self, provider: ProviderConfig) -> Result<bool, String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(existing) = cfg
+            .providers
+            .iter_mut()
+            .find(|p| p.id() == provider.id())
+        else {
+            return Ok(false);
+        };
+        if *existing == provider {
+            return Ok(false);
+        }
+        *existing = provider;
+        let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result.map(|()| true)
+    }
+
+    /// 追加一个新的内置数据源实例并落盘（拒绝重复单实例平台与重复 id）
+    pub fn add_provider_config(&self, provider: ProviderConfig) -> Result<(), String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(platform) = provider.builtin_platform() {
+            platform.ensure_addable(&cfg.providers)?;
+        }
+        if cfg.providers.iter().any(|p| p.id() == provider.id()) {
+            return Err(format!("duplicate provider id: {}", provider.id()));
+        }
+        cfg.providers.push(provider);
+        let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result
+    }
+
+    /// 移除指定 id 的数据源并落盘
+    pub fn remove_provider_config(&self, provider_id: &str) -> Result<bool, String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = cfg.providers.iter().position(|p| p.id() == provider_id) else {
+            return Ok(false);
+        };
+        cfg.providers.remove(index);
+        let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result.map(|()| true)
     }
 
     pub fn primary_metric(&self) -> PrimaryMetricMode {

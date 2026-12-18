@@ -348,6 +348,29 @@ impl Default for TokensConfig {
     }
 }
 
+/// GLM / MiniMax 服务区域
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderRegion {
+    #[default]
+    #[serde(alias = "china")]
+    Cn,
+    #[serde(alias = "intl", alias = "overseas")]
+    Global,
+}
+
+fn default_poll_180() -> u64 {
+    180
+}
+
+fn default_poll_300() -> u64 {
+    300
+}
+
+fn default_poll_600() -> u64 {
+    600
+}
+
 /// 单个数据源配置
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -405,6 +428,306 @@ pub enum ProviderConfig {
         /// 可选重置时间戳路径
         reset_at_path: Option<String>,
     },
+    /// GLM / Z.ai 原生 API Key 数据源
+    Glm {
+        id: String,
+        display_name: String,
+        enabled: bool,
+        #[serde(default = "default_poll_180")]
+        poll_interval_secs: u64,
+        #[serde(default)]
+        region: ProviderRegion,
+        #[serde(default)]
+        api_key: String,
+        #[serde(default)]
+        base_url: Option<String>,
+    },
+    /// Kimi Code 原生 API Key 数据源
+    Kimi {
+        id: String,
+        display_name: String,
+        enabled: bool,
+        #[serde(default = "default_poll_180")]
+        poll_interval_secs: u64,
+        #[serde(default)]
+        api_key: String,
+        #[serde(default)]
+        base_url: Option<String>,
+    },
+    /// MiniMax 原生 API Key 数据源
+    Minimax {
+        id: String,
+        display_name: String,
+        enabled: bool,
+        #[serde(default = "default_poll_180")]
+        poll_interval_secs: u64,
+        #[serde(default)]
+        region: ProviderRegion,
+        #[serde(default)]
+        api_key: String,
+        #[serde(default)]
+        base_url: Option<String>,
+    },
+    /// OpenKodo 原生 API Key 数据源
+    #[serde(rename = "openkodo")]
+    OpenKodo {
+        id: String,
+        display_name: String,
+        enabled: bool,
+        #[serde(default = "default_poll_180")]
+        poll_interval_secs: u64,
+        #[serde(default)]
+        api_key: String,
+        #[serde(default)]
+        base_url: Option<String>,
+    },
+    /// Command Go（Command Code）原生 API Key 数据源
+    #[serde(rename = "commandgo")]
+    CommandGo {
+        id: String,
+        display_name: String,
+        enabled: bool,
+        #[serde(default = "default_poll_180")]
+        poll_interval_secs: u64,
+        #[serde(default)]
+        api_key: Option<String>,
+        #[serde(default)]
+        base_url: Option<String>,
+    },
+    /// Claude Code OAuth / 本地凭据数据源
+    ClaudeCode {
+        id: String,
+        display_name: String,
+        enabled: bool,
+        #[serde(default = "default_poll_600")]
+        poll_interval_secs: u64,
+        #[serde(default)]
+        api_key: Option<String>,
+    },
+    /// GitHub Copilot PAT / 本地 gh 凭据数据源
+    Copilot {
+        id: String,
+        display_name: String,
+        enabled: bool,
+        #[serde(default = "default_poll_300")]
+        poll_interval_secs: u64,
+        #[serde(default)]
+        api_key: Option<String>,
+    },
+    /// Gemini CLI OAuth / 本地凭据数据源
+    Gemini {
+        id: String,
+        display_name: String,
+        enabled: bool,
+        #[serde(default = "default_poll_300")]
+        poll_interval_secs: u64,
+        #[serde(default)]
+        api_key: Option<String>,
+    },
+}
+
+/// 内置可添加平台目录（11 个内置 Token 数据源）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinPlatform {
+    Codex,
+    Agy,
+    OpenCode,
+    Glm,
+    Kimi,
+    Minimax,
+    OpenKodo,
+    CommandGo,
+    ClaudeCode,
+    Copilot,
+    Gemini,
+}
+
+impl BuiltinPlatform {
+    pub const ALL: [Self; 11] = [
+        Self::Codex,
+        Self::Agy,
+        Self::OpenCode,
+        Self::Glm,
+        Self::Kimi,
+        Self::Minimax,
+        Self::OpenKodo,
+        Self::CommandGo,
+        Self::ClaudeCode,
+        Self::Copilot,
+        Self::Gemini,
+    ];
+
+    /// 自动生成唯一 id 时使用的前缀
+    pub fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+            Self::OpenCode => "opencode",
+            Self::Glm => "glm",
+            Self::Kimi => "kimi",
+            Self::Minimax => "minimax",
+            Self::OpenKodo => "openkodo",
+            Self::CommandGo => "commandgo",
+            Self::ClaudeCode => "claude_code",
+            Self::Copilot => "copilot",
+            Self::Gemini => "gemini",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Agy => "Antigravity",
+            Self::OpenCode => "OpenCode",
+            Self::Glm => "GLM",
+            Self::Kimi => "Kimi",
+            Self::Minimax => "MiniMax",
+            Self::OpenKodo => "OpenKodo",
+            Self::CommandGo => "Command Code",
+            Self::ClaudeCode => "Claude Code",
+            Self::Copilot => "GitHub Copilot",
+            Self::Gemini => "Gemini CLI",
+        }
+    }
+
+    /// 是否允许重复添加同平台实例：读取本机唯一登录态/CLI 的原生源为单实例，其余支持独立凭据配置的平台可多实例
+    pub fn supports_multiple(&self) -> bool {
+        !matches!(self, Self::Codex | Self::Agy | Self::OpenCode)
+    }
+
+    /// 当前配置下是否可添加该平台
+    pub fn can_add_to(&self, providers: &[ProviderConfig]) -> bool {
+        self.supports_multiple()
+            || !providers
+                .iter()
+                .any(|provider| provider.builtin_platform() == Some(*self))
+    }
+
+    /// 校验是否允许添加该平台，单实例平台已存在时返回错误
+    pub fn ensure_addable(&self, providers: &[ProviderConfig]) -> Result<(), String> {
+        if self.can_add_to(providers) {
+            Ok(())
+        } else {
+            Err(format!(
+                "single-instance provider already exists: {}",
+                self.display_name()
+            ))
+        }
+    }
+
+    /// 计算当前配置下「添加数据源」下拉框可选的平台列表
+    pub fn available_for(providers: &[ProviderConfig]) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|platform| platform.can_add_to(providers))
+            .collect()
+    }
+
+    pub fn default_poll_interval_secs(self) -> u64 {
+        match self {
+            Self::Codex => 180,
+            Self::Agy => 180,
+            Self::OpenCode => 60,
+            Self::Glm | Self::Kimi | Self::Minimax | Self::OpenKodo | Self::CommandGo => 180,
+            Self::ClaudeCode => 600,
+            Self::Copilot | Self::Gemini => 300,
+        }
+    }
+
+    pub fn create_config(self, id: String) -> ProviderConfig {
+        let display_name = self.display_name().to_string();
+        let enabled = true;
+        let poll_interval_secs = self.default_poll_interval_secs();
+        match self {
+            Self::Codex => ProviderConfig::Codex {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                auth_path: None,
+            },
+            Self::Agy => ProviderConfig::Agy {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                binary: None,
+                show_claude_pool: true,
+            },
+            Self::OpenCode => ProviderConfig::OpenCode {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                db_path: None,
+                daily_budget_usd: Some(20.0),
+                daily_token_budget: Some(5_000_000),
+            },
+            Self::Glm => ProviderConfig::Glm {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                region: ProviderRegion::Cn,
+                api_key: String::new(),
+                base_url: None,
+            },
+            Self::Kimi => ProviderConfig::Kimi {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                api_key: String::new(),
+                base_url: None,
+            },
+            Self::Minimax => ProviderConfig::Minimax {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                region: ProviderRegion::Cn,
+                api_key: String::new(),
+                base_url: None,
+            },
+            Self::OpenKodo => ProviderConfig::OpenKodo {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                api_key: String::new(),
+                base_url: None,
+            },
+            Self::CommandGo => ProviderConfig::CommandGo {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                api_key: None,
+                base_url: None,
+            },
+            Self::ClaudeCode => ProviderConfig::ClaudeCode {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                api_key: None,
+            },
+            Self::Copilot => ProviderConfig::Copilot {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                api_key: None,
+            },
+            Self::Gemini => ProviderConfig::Gemini {
+                id,
+                display_name,
+                enabled,
+                poll_interval_secs,
+                api_key: None,
+            },
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -415,7 +738,15 @@ impl ProviderConfig {
             | Self::Agy { id, .. }
             | Self::OpenCode { id, .. }
             | Self::Command { id, .. }
-            | Self::Http { id, .. } => id,
+            | Self::Http { id, .. }
+            | Self::Glm { id, .. }
+            | Self::Kimi { id, .. }
+            | Self::Minimax { id, .. }
+            | Self::OpenKodo { id, .. }
+            | Self::CommandGo { id, .. }
+            | Self::ClaudeCode { id, .. }
+            | Self::Copilot { id, .. }
+            | Self::Gemini { id, .. } => id,
         }
     }
 
@@ -425,8 +756,57 @@ impl ProviderConfig {
             | Self::Agy { display_name, .. }
             | Self::OpenCode { display_name, .. }
             | Self::Command { display_name, .. }
-            | Self::Http { display_name, .. } => display_name,
+            | Self::Http { display_name, .. }
+            | Self::Glm { display_name, .. }
+            | Self::Kimi { display_name, .. }
+            | Self::Minimax { display_name, .. }
+            | Self::OpenKodo { display_name, .. }
+            | Self::CommandGo { display_name, .. }
+            | Self::ClaudeCode { display_name, .. }
+            | Self::Copilot { display_name, .. }
+            | Self::Gemini { display_name, .. } => display_name,
         }
+    }
+
+    /// 映射内置数据源配置到其平台目录项（自定义 Command/Http 返回 None）
+    pub fn builtin_platform(&self) -> Option<BuiltinPlatform> {
+        match self {
+            Self::Codex { .. } => Some(BuiltinPlatform::Codex),
+            Self::Agy { .. } => Some(BuiltinPlatform::Agy),
+            Self::OpenCode { .. } => Some(BuiltinPlatform::OpenCode),
+            Self::Glm { .. } => Some(BuiltinPlatform::Glm),
+            Self::Kimi { .. } => Some(BuiltinPlatform::Kimi),
+            Self::Minimax { .. } => Some(BuiltinPlatform::Minimax),
+            Self::OpenKodo { .. } => Some(BuiltinPlatform::OpenKodo),
+            Self::CommandGo { .. } => Some(BuiltinPlatform::CommandGo),
+            Self::ClaudeCode { .. } => Some(BuiltinPlatform::ClaudeCode),
+            Self::Copilot { .. } => Some(BuiltinPlatform::Copilot),
+            Self::Gemini { .. } => Some(BuiltinPlatform::Gemini),
+            Self::Command { .. } | Self::Http { .. } => None,
+        }
+    }
+
+    pub fn set_display_name(&mut self, name: String) -> bool {
+        let slot = match self {
+            Self::Codex { display_name, .. }
+            | Self::Agy { display_name, .. }
+            | Self::OpenCode { display_name, .. }
+            | Self::Command { display_name, .. }
+            | Self::Http { display_name, .. }
+            | Self::Glm { display_name, .. }
+            | Self::Kimi { display_name, .. }
+            | Self::Minimax { display_name, .. }
+            | Self::OpenKodo { display_name, .. }
+            | Self::CommandGo { display_name, .. }
+            | Self::ClaudeCode { display_name, .. }
+            | Self::Copilot { display_name, .. }
+            | Self::Gemini { display_name, .. } => display_name,
+        };
+        if *slot == name {
+            return false;
+        }
+        *slot = name;
+        true
     }
 
     pub fn kind_label(&self) -> &'static str {
@@ -436,6 +816,14 @@ impl ProviderConfig {
             Self::OpenCode { .. } => "OpenCode",
             Self::Command { .. } => "CLI",
             Self::Http { .. } => "HTTP",
+            Self::Glm { .. } => "GLM",
+            Self::Kimi { .. } => "Kimi",
+            Self::Minimax { .. } => "MiniMax",
+            Self::OpenKodo { .. } => "OpenKodo",
+            Self::CommandGo { .. } => "Command Code",
+            Self::ClaudeCode { .. } => "Claude Code",
+            Self::Copilot { .. } => "GitHub Copilot",
+            Self::Gemini { .. } => "Gemini CLI",
         }
     }
 
@@ -445,7 +833,15 @@ impl ProviderConfig {
             | Self::Agy { enabled, .. }
             | Self::OpenCode { enabled, .. }
             | Self::Command { enabled, .. }
-            | Self::Http { enabled, .. } => *enabled,
+            | Self::Http { enabled, .. }
+            | Self::Glm { enabled, .. }
+            | Self::Kimi { enabled, .. }
+            | Self::Minimax { enabled, .. }
+            | Self::OpenKodo { enabled, .. }
+            | Self::CommandGo { enabled, .. }
+            | Self::ClaudeCode { enabled, .. }
+            | Self::Copilot { enabled, .. }
+            | Self::Gemini { enabled, .. } => *enabled,
         }
     }
 
@@ -455,7 +851,15 @@ impl ProviderConfig {
             | Self::Agy { enabled, .. }
             | Self::OpenCode { enabled, .. }
             | Self::Command { enabled, .. }
-            | Self::Http { enabled, .. } => *enabled = value,
+            | Self::Http { enabled, .. }
+            | Self::Glm { enabled, .. }
+            | Self::Kimi { enabled, .. }
+            | Self::Minimax { enabled, .. }
+            | Self::OpenKodo { enabled, .. }
+            | Self::CommandGo { enabled, .. }
+            | Self::ClaudeCode { enabled, .. }
+            | Self::Copilot { enabled, .. }
+            | Self::Gemini { enabled, .. } => *enabled = value,
         }
     }
 
@@ -474,6 +878,30 @@ impl ProviderConfig {
                 poll_interval_secs, ..
             }
             | Self::Http {
+                poll_interval_secs, ..
+            }
+            | Self::Glm {
+                poll_interval_secs, ..
+            }
+            | Self::Kimi {
+                poll_interval_secs, ..
+            }
+            | Self::Minimax {
+                poll_interval_secs, ..
+            }
+            | Self::OpenKodo {
+                poll_interval_secs, ..
+            }
+            | Self::CommandGo {
+                poll_interval_secs, ..
+            }
+            | Self::ClaudeCode {
+                poll_interval_secs, ..
+            }
+            | Self::Copilot {
+                poll_interval_secs, ..
+            }
+            | Self::Gemini {
                 poll_interval_secs, ..
             } => (*poll_interval_secs).max(15),
         }
@@ -496,6 +924,30 @@ impl ProviderConfig {
             }
             | Self::Http {
                 poll_interval_secs, ..
+            }
+            | Self::Glm {
+                poll_interval_secs, ..
+            }
+            | Self::Kimi {
+                poll_interval_secs, ..
+            }
+            | Self::Minimax {
+                poll_interval_secs, ..
+            }
+            | Self::OpenKodo {
+                poll_interval_secs, ..
+            }
+            | Self::CommandGo {
+                poll_interval_secs, ..
+            }
+            | Self::ClaudeCode {
+                poll_interval_secs, ..
+            }
+            | Self::Copilot {
+                poll_interval_secs, ..
+            }
+            | Self::Gemini {
+                poll_interval_secs, ..
             } => *poll_interval_secs = clamped,
         }
     }
@@ -510,6 +962,154 @@ impl ProviderConfig {
             return true;
         }
         false
+    }
+
+    pub fn has_api_key_field(&self) -> bool {
+        matches!(
+            self,
+            Self::Glm { .. }
+                | Self::Kimi { .. }
+                | Self::Minimax { .. }
+                | Self::OpenKodo { .. }
+                | Self::CommandGo { .. }
+                | Self::ClaudeCode { .. }
+                | Self::Copilot { .. }
+                | Self::Gemini { .. }
+        )
+    }
+
+    pub fn api_key(&self) -> Option<&str> {
+        match self {
+            Self::Glm { api_key, .. }
+            | Self::Kimi { api_key, .. }
+            | Self::Minimax { api_key, .. }
+            | Self::OpenKodo { api_key, .. } => Some(api_key.as_str()),
+            Self::CommandGo { api_key, .. }
+            | Self::ClaudeCode { api_key, .. }
+            | Self::Copilot { api_key, .. }
+            | Self::Gemini { api_key, .. } => api_key.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn set_api_key(&mut self, value: String) -> bool {
+        match self {
+            Self::Glm { api_key, .. }
+            | Self::Kimi { api_key, .. }
+            | Self::Minimax { api_key, .. }
+            | Self::OpenKodo { api_key, .. } => {
+                if *api_key == value {
+                    return false;
+                }
+                *api_key = value;
+                true
+            }
+            Self::CommandGo { api_key, .. }
+            | Self::ClaudeCode { api_key, .. }
+            | Self::Copilot { api_key, .. }
+            | Self::Gemini { api_key, .. } => {
+                let next = if value.trim().is_empty() {
+                    None
+                } else {
+                    Some(value)
+                };
+                if *api_key == next {
+                    return false;
+                }
+                *api_key = next;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn supports_region(&self) -> bool {
+        matches!(self, Self::Glm { .. } | Self::Minimax { .. })
+    }
+
+    pub fn region(&self) -> Option<ProviderRegion> {
+        match self {
+            Self::Glm { region, .. } | Self::Minimax { region, .. } => Some(*region),
+            _ => None,
+        }
+    }
+
+    pub fn set_region(&mut self, value: ProviderRegion) -> bool {
+        match self {
+            Self::Glm { region, .. } | Self::Minimax { region, .. } => {
+                if *region == value {
+                    return false;
+                }
+                *region = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn supports_base_url(&self) -> bool {
+        matches!(
+            self,
+            Self::Glm { .. }
+                | Self::Kimi { .. }
+                | Self::Minimax { .. }
+                | Self::OpenKodo { .. }
+                | Self::CommandGo { .. }
+        )
+    }
+
+    pub fn base_url(&self) -> Option<&str> {
+        match self {
+            Self::Glm { base_url, .. }
+            | Self::Kimi { base_url, .. }
+            | Self::Minimax { base_url, .. }
+            | Self::OpenKodo { base_url, .. }
+            | Self::CommandGo { base_url, .. } => base_url.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn set_base_url(&mut self, value: Option<String>) -> bool {
+        let normalized = value.and_then(|v| {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(v)
+            }
+        });
+        match self {
+            Self::Glm { base_url, .. }
+            | Self::Kimi { base_url, .. }
+            | Self::Minimax { base_url, .. }
+            | Self::OpenKodo { base_url, .. }
+            | Self::CommandGo { base_url, .. } => {
+                if *base_url == normalized {
+                    return false;
+                }
+                *base_url = normalized;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 当前数据源可选的自定义地址默认值（用于输入框占位提示）
+    pub fn default_base_url(&self) -> Option<&'static str> {
+        match self {
+            Self::Glm { region, .. } => Some(match region {
+                ProviderRegion::Cn => "https://open.bigmodel.cn",
+                ProviderRegion::Global => "https://api.z.ai",
+            }),
+            Self::Kimi { .. } => Some("https://api.kimi.com"),
+            Self::Minimax { region, .. } => Some(match region {
+                ProviderRegion::Cn => "https://api.minimaxi.com",
+                ProviderRegion::Global => "https://api.minimax.io",
+            }),
+            Self::OpenKodo { .. } => Some("https://openkodo.ai"),
+            Self::CommandGo { .. } => Some("https://api.commandcode.ai"),
+            _ => None,
+        }
     }
 }
 
@@ -775,5 +1375,228 @@ sources = [
             super::super::custom::CustomExtractor::Regex { group, .. } => assert_eq!(*group, 1),
             _ => panic!("expected regex extractor"),
         }
+    }
+
+    #[test]
+    fn default_config_keeps_only_three_builtin_providers() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.providers.len(), 3);
+        assert!(matches!(cfg.providers[0], ProviderConfig::Codex { .. }));
+        assert!(matches!(cfg.providers[1], ProviderConfig::Agy { .. }));
+        assert!(matches!(cfg.providers[2], ProviderConfig::OpenCode { .. }));
+    }
+
+    #[test]
+    fn new_provider_variants_roundtrip_with_defaults() {
+        let raw = r#"
+[[providers]]
+kind = "glm"
+id = "glm"
+display_name = "GLM"
+enabled = true
+api_key = "$GLM_KEY"
+
+[[providers]]
+kind = "kimi"
+id = "kimi"
+display_name = "Kimi"
+enabled = true
+api_key = "fake_key"
+
+[[providers]]
+kind = "minimax"
+id = "minimax"
+display_name = "MiniMax"
+enabled = false
+region = "global"
+api_key = "fake_key"
+
+[[providers]]
+kind = "openkodo"
+id = "openkodo"
+display_name = "OpenKodo"
+enabled = true
+api_key = "ok_live_fake_key"
+
+[[providers]]
+kind = "commandgo"
+id = "commandgo"
+display_name = "Command Code"
+enabled = true
+
+[[providers]]
+kind = "claude_code"
+id = "claude_code"
+display_name = "Claude Code"
+enabled = true
+
+[[providers]]
+kind = "copilot"
+id = "copilot"
+display_name = "GitHub Copilot"
+enabled = true
+
+[[providers]]
+kind = "gemini"
+id = "gemini"
+display_name = "Gemini CLI"
+enabled = true
+"#;
+        #[derive(serde::Deserialize)]
+        struct ProvidersDoc {
+            providers: Vec<ProviderConfig>,
+        }
+        let cfg: ProvidersDoc = toml::from_str(raw).unwrap();
+        let cfg = AppConfig {
+            providers: cfg.providers,
+            ..AppConfig::default()
+        };
+        assert_eq!(cfg.providers.len(), 8);
+        assert_eq!(cfg.providers[0].poll_interval_secs(), 180);
+        assert_eq!(cfg.providers[0].region(), Some(ProviderRegion::Cn));
+        assert_eq!(cfg.providers[2].region(), Some(ProviderRegion::Global));
+        assert_eq!(cfg.providers[5].poll_interval_secs(), 600);
+        assert_eq!(cfg.providers[6].poll_interval_secs(), 300);
+        assert_eq!(cfg.providers[7].poll_interval_secs(), 300);
+        assert_eq!(cfg.providers[0].kind_label(), "GLM");
+        assert_eq!(cfg.providers[5].kind_label(), "Claude Code");
+        assert!(cfg.providers[0].supports_region());
+        assert!(cfg.providers[0].supports_base_url());
+        assert!(!cfg.providers[5].supports_base_url());
+        assert!(!cfg.providers[5].enabled() || cfg.providers[5].api_key().is_none());
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.providers, cfg.providers);
+    }
+
+    #[test]
+    fn builtin_platform_catalog_builds_all_eleven_unique_ids() {
+        assert_eq!(BuiltinPlatform::ALL.len(), 11);
+        let mut cfg = AppConfig::default();
+        for platform in BuiltinPlatform::ALL {
+            let prefix = platform.id_prefix();
+            let mut index = 1;
+            let id = loop {
+                let candidate = if index == 1 {
+                    prefix.to_string()
+                } else {
+                    format!("{prefix}-{index}")
+                };
+                if !cfg.providers.iter().any(|p| p.id() == candidate) {
+                    break candidate;
+                }
+                index += 1;
+            };
+            cfg.providers.push(platform.create_config(id));
+        }
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&raw).unwrap();
+        assert_eq!(parsed.providers.len(), 14);
+        let mut ids: Vec<_> = parsed.providers.iter().map(|p| p.id().to_string()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 14);
+    }
+
+    #[test]
+    fn builtin_platform_supports_multiple_only_for_configurable_credentials() {
+        assert!(!BuiltinPlatform::Codex.supports_multiple());
+        assert!(!BuiltinPlatform::Agy.supports_multiple());
+        assert!(!BuiltinPlatform::OpenCode.supports_multiple());
+        for platform in [
+            BuiltinPlatform::Glm,
+            BuiltinPlatform::Kimi,
+            BuiltinPlatform::Minimax,
+            BuiltinPlatform::OpenKodo,
+            BuiltinPlatform::CommandGo,
+            BuiltinPlatform::ClaudeCode,
+            BuiltinPlatform::Copilot,
+            BuiltinPlatform::Gemini,
+        ] {
+            assert!(platform.supports_multiple(), "{platform:?} should support multiple");
+        }
+    }
+
+    #[test]
+    fn provider_config_maps_builtin_platform_for_all_variants() {
+        assert_eq!(
+            ProviderConfig::Codex {
+                id: "codex".to_string(),
+                display_name: "Codex".to_string(),
+                enabled: true,
+                poll_interval_secs: 180,
+                auth_path: None,
+            }
+            .builtin_platform(),
+            Some(BuiltinPlatform::Codex)
+        );
+        assert_eq!(
+            BuiltinPlatform::Glm.create_config("glm".to_string()).builtin_platform(),
+            Some(BuiltinPlatform::Glm)
+        );
+        let command = ProviderConfig::Command {
+            id: "cli".to_string(),
+            display_name: "CLI".to_string(),
+            enabled: true,
+            poll_interval_secs: 60,
+            program: "echo".to_string(),
+            args: Vec::new(),
+        };
+        assert_eq!(command.builtin_platform(), None);
+        let http = ProviderConfig::Http {
+            id: "http".to_string(),
+            display_name: "HTTP".to_string(),
+            enabled: true,
+            poll_interval_secs: 60,
+            url: "https://example.com".to_string(),
+            headers: HashMap::new(),
+            used_percent_path: "used".to_string(),
+            reset_at_path: None,
+        };
+        assert_eq!(http.builtin_platform(), None);
+    }
+
+    #[test]
+    fn available_builtin_platforms_filter_single_instance_dynamically() {
+        let mut providers = AppConfig::default().providers;
+        let available = BuiltinPlatform::available_for(&providers);
+        assert_eq!(available.len(), 8);
+        assert!(!available.contains(&BuiltinPlatform::Codex));
+        assert!(!available.contains(&BuiltinPlatform::Agy));
+        assert!(!available.contains(&BuiltinPlatform::OpenCode));
+        assert!(available.contains(&BuiltinPlatform::Glm));
+        assert!(available.contains(&BuiltinPlatform::ClaudeCode));
+
+        providers.retain(|p| !matches!(p, ProviderConfig::OpenCode { .. }));
+        let available = BuiltinPlatform::available_for(&providers);
+        assert_eq!(available.len(), 9);
+        assert!(available.contains(&BuiltinPlatform::OpenCode));
+
+        providers.push(BuiltinPlatform::Glm.create_config("glm".to_string()));
+        providers.push(BuiltinPlatform::Glm.create_config("glm-2".to_string()));
+        let available = BuiltinPlatform::available_for(&providers);
+        assert!(available.contains(&BuiltinPlatform::Glm));
+    }
+
+    #[test]
+    fn single_instance_platform_add_guard_rejects_duplicates() {
+        let providers = AppConfig::default().providers;
+        for platform in [
+            BuiltinPlatform::Codex,
+            BuiltinPlatform::Agy,
+            BuiltinPlatform::OpenCode,
+        ] {
+            assert!(!platform.can_add_to(&providers));
+            assert!(platform.ensure_addable(&providers).is_err());
+        }
+        assert!(BuiltinPlatform::Glm.can_add_to(&providers));
+        assert!(BuiltinPlatform::Glm.ensure_addable(&providers).is_ok());
+
+        let without_codex: Vec<_> = providers
+            .into_iter()
+            .filter(|p| !matches!(p, ProviderConfig::Codex { .. }))
+            .collect();
+        assert!(BuiltinPlatform::Codex.can_add_to(&without_codex));
+        assert!(BuiltinPlatform::Codex.ensure_addable(&without_codex).is_ok());
     }
 }

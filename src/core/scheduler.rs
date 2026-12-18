@@ -256,6 +256,7 @@ impl SnapshotStore {
     }
 
     pub fn update(&self, mut snapshot: QuotaSnapshot) {
+        crate::providers::sort_quota_windows(&mut snapshot.windows);
         if let Ok(mut guard) = self.snapshots.write() {
             // 失败且本次无数据时保留同源上一份可展示数据与更新时间，仅更新失败状态
             if !matches!(snapshot.status, ProviderStatus::Ok)

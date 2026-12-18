@@ -11,7 +11,7 @@
 ### 负责
 
 - 围绕四个平行顶层数据源统一采集与呈现：
-  - **Token 额度**：内置数据源（Codex、Antigravity、OpenCode）与旧版兼容扩展（CLI 命令、HTTP JSON），受 `[tokens].enabled` 总开关控制；
+  - **Token 额度**：11 个内置平台（Codex、Antigravity、OpenCode、GLM、Kimi、MiniMax、OpenKodo、Command Go、Claude Code、GitHub Copilot、Gemini CLI；默认仅启用原有前 3 个，其余由设置页按需添加）与旧版兼容扩展（CLI 命令、HTTP JSON），受 `[tokens].enabled` 总开关控制；
   - **股票行情**：自选沪深/美股报价与分时序列（`[market]`）；
   - **小说阅读**：本地 `.txt` 导入、编码识别、自然断句分页、独立进度持久化与定时/热键翻页（`[novel]`）；
   - **自定义 HTTP 源**：多条可配置 HTTP 源、JSONPath/正则提取、前缀后缀展示、任务栏置顶与测试请求（`[custom]`，完整配置键为 `[custom].sources`）。
@@ -63,7 +63,7 @@ flowchart TB
 
     subgraph Providers["providers (数据源适配层)"]
         Trait["QuotaProvider & 工厂"]
-        Builtins["Codex / Agy / OpenCode"]
+        Builtins["11 个内置平台（默认启用 Codex / Agy / OpenCode）"]
         Generic["Command / Http 通用扩展"]
     end
 

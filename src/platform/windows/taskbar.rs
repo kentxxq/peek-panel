@@ -884,9 +884,16 @@ fn resolve_icon_kind(id: &str, name: &str, providers: &[ProviderConfig]) -> Prov
             ProviderConfig::Codex { .. } => ProviderIconKind::Codex,
             ProviderConfig::Agy { .. } => ProviderIconKind::Antigravity,
             ProviderConfig::OpenCode { .. } => ProviderIconKind::OpenCode,
-            ProviderConfig::Command { .. } | ProviderConfig::Http { .. } => {
-                ProviderIconKind::Generic
-            }
+            ProviderConfig::Command { .. }
+            | ProviderConfig::Http { .. }
+            | ProviderConfig::Glm { .. }
+            | ProviderConfig::Kimi { .. }
+            | ProviderConfig::Minimax { .. }
+            | ProviderConfig::OpenKodo { .. }
+            | ProviderConfig::CommandGo { .. }
+            | ProviderConfig::ClaudeCode { .. }
+            | ProviderConfig::Copilot { .. }
+            | ProviderConfig::Gemini { .. } => ProviderIconKind::Generic,
         };
     }
 
