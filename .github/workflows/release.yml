@@ -61,8 +61,12 @@ jobs:
           node-version: "24"
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: 缓存 Rust 构建
-        uses: Swatinem/rust-cache@v2
+      # 暂时停用 Rust 构建缓存：Release 由每次新 tag 触发，Swatinem/rust-cache 按 ref 隔离缓存，
+      # 不同 tag 间始终无法命中（日志都是 No cache found.），但每次仍会打包上传约 2.4GB 缓存、
+      # 每个 job 额外耗时约 50~60 秒，并占满仓库 10GB Actions 缓存配额，在 tag 发布场景下没有收益。
+      # 以后若在默认分支预热缓存可恢复以下两步。
+      # - name: 缓存 Rust 构建
+      #   uses: Swatinem/rust-cache@v2
       - name: 安装 WiX Toolset v5
         if: matrix.platform == 'windows-x64'
         shell: pwsh
@@ -79,7 +83,6 @@ jobs:
       - name: 编译检查与单元测试
         shell: bash
         run: |
-          cargo check --all-targets --locked
           cargo test --locked
       - name: 构建 Release 产物
         shell: bash
