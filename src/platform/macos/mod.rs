@@ -24,7 +24,7 @@ use crate::core::config::DragModifier;
 use crate::core::model::{
     BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
 };
-use crate::core::scheduler::SnapshotStore;
+use crate::core::scheduler::{ContentScope, ContentLayoutInfo, SnapshotStore};
 use crate::platform::{self, BoardLayoutMetrics, BoardMeasuredHeights, UiRuntimeState};
 
 /// 检测 macOS 系统外观是否为浅色主题（AppleInterfaceStyle 非 "Dark" 视为浅色）
@@ -154,6 +154,7 @@ pub fn start_macos_host(
                 .await;
 
             if state_arc.is_quit_requested() {
+                store_arc.flush_novel_progress();
                 break;
             }
 
@@ -171,7 +172,8 @@ pub fn start_macos_host(
             let ver = store_arc.version();
             let ui_ver = state_arc.ui_version();
             let cursor = NSEvent::mouseLocation();
-            let layout_sig = platform::snapshots_layout_signature(&snaps);
+            let content_info = store_arc.content_layout(ContentScope::Panel);
+            let layout_sig = platform::tray_layout_signature_with_content(&snaps, &content_info);
 
             let board = unsafe { &*(board_ptr as *const NSWindow) };
             let card = unsafe { &*(card_ptr as *const NSWindow) };
@@ -215,8 +217,9 @@ pub fn start_macos_host(
                          (b_frame.origin.y + b_frame.size.height - cursor.y).round() as i32)
                     }));
                 }
-                let board_layout_sig = platform::board_layout_signature(
+                let board_layout_sig = platform::board_layout_signature_with_content(
                     &snaps,
+                    &content_info,
                     cfg.overlay.show_header,
                     cfg.overlay.text_only,
                 );
@@ -255,6 +258,7 @@ pub fn start_macos_host(
                     &snaps,
                     measured,
                     &state_arc,
+                    Some(&content_info),
                 );
                 if just_enabled {
                     board.orderFrontRegardless();
@@ -322,6 +326,7 @@ pub fn start_macos_host(
                             &snaps,
                             layout_sig,
                             &state_arc,
+                            &content_info,
                         );
                         card.orderFrontRegardless();
                         state_arc.set_tray_card_visible(true);
@@ -352,6 +357,7 @@ pub fn start_macos_host(
                         &snaps,
                         layout_sig,
                         &state_arc,
+                        &content_info,
                     );
                 }
             }
@@ -413,6 +419,7 @@ fn status_item_screen_rect(status_item_raw: usize) -> Option<NSRect> {
     Some(win.frame())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_macos_board_frame(
     win: &NSWindow,
     cfg: &crate::core::config::AppConfig,
@@ -421,6 +428,7 @@ fn apply_macos_board_frame(
     snaps: &[QuotaSnapshot],
     measured: BoardMeasuredHeights,
     ui_state: &UiRuntimeState,
+    content_info: Option<&ContentLayoutInfo>,
 ) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -439,8 +447,11 @@ fn apply_macos_board_frame(
     };
     let expanded_h = measured
         .expanded
-        .unwrap_or_else(|| {
-            platform::estimate_board_logical_height(cfg, Some(snaps))
+        .unwrap_or_else(|| match content_info {
+            Some(info) => {
+                platform::estimate_board_logical_height_with_content(cfg, Some(snaps), info)
+            }
+            None => platform::estimate_board_logical_height(cfg, Some(snaps)),
         })
         .clamp(min_expanded_h, max_h);
     let strip = cfg.dock.peek_strip_px.max(6);
@@ -482,6 +493,7 @@ fn apply_macos_board_frame(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_macos_tray_card_frame(
     card: &NSWindow,
     cfg: &crate::core::config::AppConfig,
@@ -489,6 +501,7 @@ fn apply_macos_tray_card_frame(
     snaps: &[QuotaSnapshot],
     layout_sig: u64,
     ui_state: &UiRuntimeState,
+    content_info: &ContentLayoutInfo,
 ) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -502,7 +515,13 @@ fn apply_macos_tray_card_frame(
     let cw = cfg.tray.hover_card_width as f64;
     let ch = ui_state
         .measured_tray_card_height(layout_sig)
-        .unwrap_or_else(|| platform::estimate_tray_card_logical_height(cfg, Some(snaps)))
+        .unwrap_or_else(|| {
+            platform::estimate_tray_card_logical_height_with_content(
+                cfg,
+                Some(snaps),
+                content_info,
+            )
+        })
         .clamp(120, max_h) as f64;
     let x = (anchor.origin.x + anchor.size.width / 2.0 - cw / 2.0).max(8.0);
     let y = (anchor.origin.y - ch - 6.0).max(8.0);

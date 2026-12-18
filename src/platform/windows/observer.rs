@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
 use crate::core::config::DragModifier;
 use crate::core::model::{BoardDisplayState, DockEdge};
-use crate::core::scheduler::SnapshotStore;
+use crate::core::scheduler::{ContentScope, SnapshotStore};
 use crate::core::updater::UpdateManager;
 use crate::platform::{self, UiRuntimeState};
 use crate::platform::windows::taskbar::TaskbarHandle;
@@ -135,6 +135,7 @@ fn run_observer_loop(
 
     loop {
         if ui_state.is_quit_requested() {
+            store.flush_novel_progress();
             tray_handle.request_quit();
             break;
         }
@@ -148,13 +149,18 @@ fn run_observer_loop(
         // 1. 数据更新或全局指标策略变更 -> 刷新本地快照缓存、托盘提示、任务栏条，并即时唤醒展板重绘
         let ver = store.version();
         let ui_ver = ui_state.ui_version();
-        if ver != last_store_version || ui_ver != last_ui_version {
+        let ui_changed = ui_ver != last_ui_version;
+        if ver != last_store_version || ui_changed {
             let store_changed = ver != last_store_version;
             last_store_version = ver;
             if store_changed {
                 snaps = store.list();
             }
-            let peak = store.peak_used_percent_for(ui_state.primary_metric());
+            if ui_changed {
+                // 配置/开关变更后同步全局快捷键注册状态（小说总开关与组合键）
+                tray_handle.request_hotkey_sync();
+            }
+            let peak = store.peak_used_percent_opt_for(ui_state.primary_metric());
             tray_handle.request_icon_refresh(peak);
             taskbar_handle.request_redraw();
             if store_changed {
@@ -166,7 +172,7 @@ fn run_observer_loop(
         let update_rev = update_manager.revision();
         if update_rev != last_update_revision {
             last_update_revision = update_rev;
-            let peak = store.peak_used_percent_for(ui_state.primary_metric());
+            let peak = store.peak_used_percent_opt_for(ui_state.primary_metric());
             tray_handle.request_icon_refresh(peak);
         }
 
@@ -178,8 +184,10 @@ fn run_observer_loop(
                 board_leave_since = None;
                 let edge = ui_state.dock_edge();
                 let display = ui_state.display_state();
-                let board_layout_sig = platform::board_layout_signature(
+                let content_info = store.content_layout(ContentScope::Panel);
+                let board_layout_sig = platform::board_layout_signature_with_content(
                     &snaps,
+                    &content_info,
                     cfg.overlay.show_header,
                     cfg.overlay.text_only,
                 );
@@ -192,6 +200,7 @@ fn run_observer_loop(
                     Some(&snaps),
                     measured,
                     None,
+                    Some(&content_info),
                 );
                 ui_state.set_board_layout(geom.layout);
                 last_canvas_rect = Some(geom.canvas_rect);
@@ -256,8 +265,10 @@ fn run_observer_loop(
         if overlay_enabled {
             let mut cur_edge = ui_state.dock_edge();
             let mut cur_display = ui_state.display_state();
-            let board_layout_sig = platform::board_layout_signature(
+            let content_info = store.content_layout(ContentScope::Panel);
+            let board_layout_sig = platform::board_layout_signature_with_content(
                 &snaps,
+                &content_info,
                 cfg.overlay.show_header,
                 cfg.overlay.text_only,
             );
@@ -272,6 +283,7 @@ fn run_observer_loop(
                 Some(&snaps),
                 measured,
                 None,
+                Some(&content_info),
             );
 
             // 「靠边自动隐藏」由关闭切换为开启时，检测当前可见面板是否已在左/右/上边缘阈值内
@@ -295,6 +307,7 @@ fn run_observer_loop(
                         Some(&snaps),
                         measured,
                         None,
+                        Some(&content_info),
                     );
                     ui_state.set_display_and_layout(BoardDisplayState::DockedEdge, geom.layout);
                 }
@@ -353,6 +366,7 @@ fn run_observer_loop(
                                 Some(&snaps),
                                 measured,
                                 None,
+                                Some(&content_info),
                             );
                             ui_state.set_display_and_layout(BoardDisplayState::Expanded, next.layout);
                         }
@@ -373,6 +387,7 @@ fn run_observer_loop(
                                     Some(&snaps),
                                     measured,
                                     None,
+                                    Some(&content_info),
                                 );
                                 ui_state.set_display_and_layout(
                                     BoardDisplayState::DockedEdge,
@@ -387,7 +402,9 @@ fn run_observer_loop(
 
         // 6. 托盘图标 & 任务栏内联状态条 Hover 探测（独立于桌面展板开关）
         if cursor_ok && !dragging && !hide_tray_card {
-            let layout_sig = platform::snapshots_layout_signature(&snaps);
+            let content_info = store.content_layout(ContentScope::Panel);
+            let layout_sig =
+                platform::tray_layout_signature_with_content(&snaps, &content_info);
             let tray_shell_seq = tray_handle.hover_seq();
             let tray_icon_rect = if cfg.tray.enabled {
                 tray_handle.icon_rect()
@@ -424,7 +441,11 @@ fn run_observer_loop(
                         let card_h = ui_state
                             .measured_tray_card_height(layout_sig)
                             .unwrap_or_else(|| {
-                                platform::estimate_tray_card_logical_height(&cfg, Some(&snaps))
+                                platform::estimate_tray_card_logical_height_with_content(
+                                    &cfg,
+                                    Some(&snaps),
+                                    &content_info,
+                                )
                             });
                         let target = dock::compute_tray_card_rect(
                             card,
@@ -459,7 +480,11 @@ fn run_observer_loop(
                     let card_h = ui_state
                         .measured_tray_card_height(layout_sig)
                         .unwrap_or_else(|| {
-                            platform::estimate_tray_card_logical_height(&cfg, Some(&snaps))
+                            platform::estimate_tray_card_logical_height_with_content(
+                                &cfg,
+                                Some(&snaps),
+                                &content_info,
+                            )
                         });
                     let target = dock::compute_tray_card_rect(
                         card,

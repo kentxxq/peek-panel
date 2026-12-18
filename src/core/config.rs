@@ -334,6 +334,20 @@ impl Default for UpdateConfig {
     }
 }
 
+/// Token 额度顶层数据源总开关（`[tokens]`，缺省开启以兼容旧配置）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokensConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for TokensConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// 单个数据源配置
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -507,7 +521,13 @@ pub struct AppConfig {
     #[serde(default)]
     pub theme: AppTheme,
     #[serde(default)]
+    pub tokens: TokensConfig,
+    #[serde(default)]
     pub market: super::market::MarketConfig,
+    #[serde(default)]
+    pub novel: super::novel::NovelConfig,
+    #[serde(default)]
+    pub custom: super::custom::CustomConfig,
     pub overlay: OverlayConfig,
     pub dock: DockConfig,
     pub hover: HoverConfig,
@@ -524,7 +544,10 @@ impl Default for AppConfig {
         Self {
             language: AppLanguage::Auto,
             theme: AppTheme::Auto,
+            tokens: Default::default(),
             market: Default::default(),
+            novel: Default::default(),
+            custom: Default::default(),
             overlay: OverlayConfig::default(),
             dock: DockConfig::default(),
             hover: HoverConfig::default(),
@@ -638,5 +661,119 @@ expanded_height = 360
     fn dev_config_path_uses_isolated_slug() {
         let path = AppConfig::config_path();
         assert!(path.to_string_lossy().contains("peek-panel-dev"));
+    }
+
+    #[test]
+    fn legacy_config_without_new_sections_upgrades_losslessly() {
+        let legacy = format!(
+            r#"
+[overlay]
+{MINIMAL_OVERLAY}
+[dock]
+enabled = true
+edge = "right"
+snap_threshold_px = 24
+peek_strip_px = 6
+[hover]
+animation_style = "smooth"
+[tray]
+enabled = true
+hover_card_width = 320
+hover_card_height = 320
+[[providers]]
+kind = "command"
+id = "cli"
+display_name = "CLI"
+enabled = true
+poll_interval_secs = 60
+program = "echo"
+args = []
+[[providers]]
+kind = "http"
+id = "http"
+display_name = "HTTP"
+enabled = false
+poll_interval_secs = 60
+url = "https://example.com"
+headers = {{}}
+used_percent_path = "used"
+"#
+        );
+        let cfg: AppConfig = toml::from_str(&legacy).unwrap();
+        assert!(cfg.tokens.enabled);
+        assert!(!cfg.novel.enabled);
+        assert!(cfg.novel.show_in_panel);
+        assert!(cfg.novel.show_in_taskbar);
+        assert_eq!(cfg.novel.page_chars, super::super::novel::PAGE_CHARS_DEFAULT);
+        assert_eq!(cfg.novel.auto_turn_secs, super::super::novel::AUTO_TURN_SECS_DEFAULT);
+        assert_eq!(cfg.novel.prev_hotkey, "Alt+-");
+        assert_eq!(cfg.novel.next_hotkey, "Alt++");
+        assert!(!cfg.custom.enabled);
+        assert!(cfg.custom.sources.is_empty());
+        assert!(matches!(cfg.providers[0], ProviderConfig::Command { .. }));
+        assert!(matches!(cfg.providers[1], ProviderConfig::Http { .. }));
+    }
+
+    #[test]
+    fn app_config_roundtrip_preserves_four_sources() {
+        let mut cfg = AppConfig::default();
+        cfg.tokens.enabled = false;
+        cfg.novel.enabled = true;
+        cfg.novel.path = "C:/books/demo.txt".to_string();
+        cfg.novel.page_chars = 42;
+        cfg.novel.auto_turn = true;
+        cfg.novel.auto_turn_secs = 15;
+        cfg.custom.enabled = true;
+        cfg.custom.sources.push(super::super::custom::CustomSourceConfig {
+            id: "weather".to_string(),
+            name: "Weather".to_string(),
+            enabled: true,
+            taskbar: true,
+            url: "https://example.com/weather".to_string(),
+            method: super::super::custom::CustomMethod::Post,
+            auth: super::super::custom::CustomAuth::Bearer {
+                token: "fake_key".to_string(),
+            },
+            headers: vec![super::super::custom::CustomHeader {
+                key: "X-Test".to_string(),
+                value: "fake_info".to_string(),
+            }],
+            body: "{\"city\":\"demo\"}".to_string(),
+            extractor: super::super::custom::CustomExtractor::Regex {
+                pattern: "temp=(\\d+)".to_string(),
+                group: 1,
+            },
+            prefix: "温度 ".to_string(),
+            suffix: "℃".to_string(),
+            poll_interval_secs: 30,
+        });
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&raw).unwrap();
+        assert_eq!(parsed.tokens, cfg.tokens);
+        assert_eq!(parsed.novel, cfg.novel);
+        assert_eq!(parsed.custom, cfg.custom);
+        assert_eq!(parsed.providers, cfg.providers);
+        assert_eq!(parsed.market.watchlist, cfg.market.watchlist);
+    }
+
+    #[test]
+    fn custom_source_config_defaults_fill_missing_fields() {
+        let raw = r#"
+enabled = true
+sources = [
+  { id = "s1", name = "One", url = "https://example.com", extractor = { kind = "regex", pattern = "x=(\\d+)" } },
+]
+"#;
+        let cfg: super::super::custom::CustomConfig = toml::from_str(raw).unwrap();
+        assert!(cfg.enabled);
+        let source = &cfg.sources[0];
+        assert!(source.enabled);
+        assert!(!source.taskbar);
+        assert_eq!(source.method, super::super::custom::CustomMethod::Get);
+        assert_eq!(source.poll_interval_secs, 60);
+        match &source.extractor {
+            super::super::custom::CustomExtractor::Regex { group, .. } => assert_eq!(*group, 1),
+            _ => panic!("expected regex extractor"),
+        }
     }
 }

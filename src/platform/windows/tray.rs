@@ -1,10 +1,15 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey, VK_ADD, VK_DOWN, VK_LEFT, VK_OEM_4, VK_OEM_6, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PERIOD, VK_OEM_PLUS, VK_RIGHT, VK_SUBTRACT, VK_UP,
+};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconW,
@@ -15,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSMICON,
     SM_CYSMICON, SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION,
+    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION,
     WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{HRESULT, PCWSTR, w};
@@ -31,9 +36,10 @@ unsafe extern "system" {
 
 use crate::core::app_identity;
 use crate::core::model::{BoardDisplayState, DockEdge};
+use crate::core::novel::{HotkeyKey, parse_hotkey};
 use crate::core::scheduler::SnapshotStore;
 use crate::core::updater::{UpdateManager, UpdatePhase, UpdateStatus};
-use crate::platform::UiRuntimeState;
+use crate::platform::{HotkeyStatus, UiRuntimeState};
 use crate::platform::windows::{autostart, desk};
 
 const TRAY_UID: u32 = 1;
@@ -44,6 +50,10 @@ const WM_TRAY_CALLBACK: u32 = WM_APP + 10;
 const WM_TRAY_UPDATE_ICON: u32 = WM_APP + 11;
 const WM_TRAY_OPEN_MENU: u32 = WM_APP + 12;
 const WM_TRAY_QUIT: u32 = WM_APP + 13;
+const WM_TRAY_SYNC_HOTKEYS: u32 = WM_APP + 14;
+
+const HOTKEY_ID_PREV_BASE: i32 = 0x100;
+const HOTKEY_ID_NEXT_BASE: i32 = 0x200;
 
 const CMD_REFRESH: u32 = 1001;
 const CMD_TOGGLE_DOCK: u32 = 1002;
@@ -70,6 +80,7 @@ struct TrayContext {
     ui_state: Arc<UiRuntimeState>,
     store: Arc<SnapshotStore>,
     update_manager: Arc<UpdateManager>,
+    registered_hotkey_ids: Mutex<Vec<i32>>,
 }
 
 static TRAY_CTX: OnceLock<TrayContext> = OnceLock::new();
@@ -108,8 +119,25 @@ impl TrayHandle {
         TRAY_HOVER_SEQ.load(Ordering::Acquire)
     }
 
-    /// 通知托盘线程按最新额度重绘图标
-    pub fn request_icon_refresh(&self, peak_percent: u8) {
+    /// 通知托盘线程按最新额度重绘图标（None 表示无有效 Token 百分比数据）
+    pub fn request_icon_refresh(&self, peak_percent: Option<u8>) {
+        let raw = self.host_hwnd.load(Ordering::Acquire);
+        if raw == 0 {
+            return;
+        }
+        let encoded = peak_percent.map(|pct| pct as usize).unwrap_or(255);
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw as *mut c_void)),
+                WM_TRAY_UPDATE_ICON,
+                WPARAM(encoded),
+                LPARAM(0),
+            );
+        }
+    }
+
+    /// 通知托盘线程按最新配置同步小说全局快捷键注册/注销
+    pub fn request_hotkey_sync(&self) {
         let raw = self.host_hwnd.load(Ordering::Acquire);
         if raw == 0 {
             return;
@@ -117,8 +145,8 @@ impl TrayHandle {
         unsafe {
             let _ = PostMessageW(
                 Some(HWND(raw as *mut c_void)),
-                WM_TRAY_UPDATE_ICON,
-                WPARAM(peak_percent as usize),
+                WM_TRAY_SYNC_HOTKEYS,
+                WPARAM(0),
                 LPARAM(0),
             );
         }
@@ -167,6 +195,7 @@ pub fn start_tray_thread(
         ui_state,
         store,
         update_manager,
+        registered_hotkey_ids: Mutex::new(Vec::new()),
     });
     let host_hwnd = Arc::new(AtomicIsize::new(0));
     let host_hwnd_bg = Arc::clone(&host_hwnd);
@@ -231,6 +260,8 @@ unsafe fn run_tray_loop(host_hwnd_slot: Arc<AtomicIsize>) {
         }
     }
 
+    sync_novel_hotkeys(hwnd);
+
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
         unsafe {
@@ -239,6 +270,7 @@ unsafe fn run_tray_loop(host_hwnd_slot: Arc<AtomicIsize>) {
         }
     }
 
+    unregister_all_hotkeys(hwnd);
     let nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -248,6 +280,118 @@ unsafe fn run_tray_loop(host_hwnd_slot: Arc<AtomicIsize>) {
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
     }
+}
+
+fn hotkey_key_vk(key: &HotkeyKey) -> u32 {
+    match key {
+        HotkeyKey::OemMinus => VK_OEM_MINUS.0 as u32,
+        HotkeyKey::NumpadSubtract => VK_SUBTRACT.0 as u32,
+        HotkeyKey::OemPlus => VK_OEM_PLUS.0 as u32,
+        HotkeyKey::NumpadAdd => VK_ADD.0 as u32,
+        HotkeyKey::BracketLeft => VK_OEM_4.0 as u32,
+        HotkeyKey::BracketRight => VK_OEM_6.0 as u32,
+        HotkeyKey::Comma => VK_OEM_COMMA.0 as u32,
+        HotkeyKey::Period => VK_OEM_PERIOD.0 as u32,
+        HotkeyKey::ArrowLeft => VK_LEFT.0 as u32,
+        HotkeyKey::ArrowRight => VK_RIGHT.0 as u32,
+        HotkeyKey::ArrowUp => VK_UP.0 as u32,
+        HotkeyKey::ArrowDown => VK_DOWN.0 as u32,
+        HotkeyKey::Char(ch) => (*ch as u32) & 0xFF,
+    }
+}
+
+fn hotkey_modifiers(def: &crate::core::novel::HotkeyDefinition) -> HOT_KEY_MODIFIERS {
+    let mut bits = MOD_NOREPEAT.0;
+    if def.alt {
+        bits |= MOD_ALT.0;
+    }
+    if def.ctrl {
+        bits |= MOD_CONTROL.0;
+    }
+    if def.shift {
+        bits |= MOD_SHIFT.0;
+    }
+    if def.win {
+        bits |= MOD_WIN.0;
+    }
+    HOT_KEY_MODIFIERS(bits)
+}
+
+fn unregister_all_hotkeys(hwnd: HWND) {
+    let Some(ctx) = TRAY_CTX.get() else {
+        return;
+    };
+    let ids = {
+        let mut guard = ctx
+            .registered_hotkey_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
+    for id in ids {
+        unsafe {
+            let _ = UnregisterHotKey(Some(hwnd), id);
+        }
+    }
+}
+
+fn sync_novel_hotkeys(hwnd: HWND) {
+    let Some(ctx) = TRAY_CTX.get() else {
+        return;
+    };
+    unregister_all_hotkeys(hwnd);
+    let novel = ctx.ui_state.config_snapshot().novel;
+    if !novel.enabled {
+        ctx.ui_state.set_hotkey_status(HotkeyStatus::default());
+        return;
+    }
+    let mut warnings: Vec<String> = Vec::new();
+    let mut registered_any = false;
+    let mut register_binding = |spec: &str, base_id: i32| -> bool {
+        match parse_hotkey(spec) {
+            Ok(def) => {
+                let modifiers = hotkey_modifiers(&def);
+                let mut ok_all = true;
+                for (index, key) in def.keys.iter().enumerate() {
+                    let id = base_id + index as i32;
+                    let vk = hotkey_key_vk(key);
+                    match unsafe { RegisterHotKey(Some(hwnd), id, modifiers, vk) } {
+                        Ok(()) => {
+                            ctx.registered_hotkey_ids
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(id);
+                            registered_any = true;
+                        }
+                        Err(_) => {
+                            ok_all = false;
+                            let message = crate::tr!(
+                                "settings.novel.hotkey_conflict",
+                                hotkey = spec.to_string()
+                            )
+                            .into_owned();
+                            if !warnings.contains(&message) {
+                                warnings.push(message);
+                            }
+                        }
+                    }
+                }
+                ok_all
+            }
+            Err(message) => {
+                if !warnings.contains(&message) {
+                    warnings.push(message);
+                }
+                false
+            }
+        }
+    };
+    register_binding(&novel.prev_hotkey, HOTKEY_ID_PREV_BASE);
+    register_binding(&novel.next_hotkey, HOTKEY_ID_NEXT_BASE);
+    ctx.ui_state.set_hotkey_status(HotkeyStatus {
+        registered: registered_any,
+        warnings,
+    });
 }
 
 unsafe extern "system" fn tray_wnd_proc(
@@ -312,14 +456,21 @@ unsafe extern "system" fn tray_wnd_proc(
             return LRESULT(0);
         }
         WM_TRAY_UPDATE_ICON => {
-            let pct = (wparam.0.min(100)) as u8;
+            let pct = if wparam.0 >= 101 {
+                None
+            } else {
+                Some(wparam.0.min(100) as u8)
+            };
             let tip = match TRAY_CTX.get() {
                 Some(ctx) => format_tray_tooltip(
                     &app_identity::app_name(),
                     pct,
                     &ctx.update_manager.status(),
                 ),
-                None => format!("{} ({pct}%)", app_identity::app_name()),
+                None => match pct {
+                    Some(pct) => format!("{} ({pct}%)", app_identity::app_name()),
+                    None => app_identity::app_name(),
+                },
             };
             let nid = build_tip_nid(hwnd, &tip);
             unsafe {
@@ -331,7 +482,23 @@ unsafe extern "system" fn tray_wnd_proc(
             show_context_menu(hwnd);
             return LRESULT(0);
         }
+        WM_TRAY_SYNC_HOTKEYS => {
+            sync_novel_hotkeys(hwnd);
+            return LRESULT(0);
+        }
+        WM_HOTKEY => {
+            if let Some(ctx) = TRAY_CTX.get() {
+                let id = wparam.0 as i32;
+                if (HOTKEY_ID_PREV_BASE..HOTKEY_ID_PREV_BASE + 16).contains(&id) {
+                    let _ = ctx.store.novel_prev_page();
+                } else if (HOTKEY_ID_NEXT_BASE..HOTKEY_ID_NEXT_BASE + 16).contains(&id) {
+                    let _ = ctx.store.novel_next_page();
+                }
+            }
+            return LRESULT(0);
+        }
         WM_TRAY_QUIT => {
+            unregister_all_hotkeys(hwnd);
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -401,8 +568,15 @@ fn format_update_menu_label(status: &UpdateStatus) -> String {
     }
 }
 
-fn format_tray_tooltip(app_name: &str, pct: u8, update_status: &UpdateStatus) -> String {
-    let mut tip = format!("{app_name} ({pct}%)");
+fn format_tray_tooltip(
+    app_name: &str,
+    pct: Option<u8>,
+    update_status: &UpdateStatus,
+) -> String {
+    let mut tip = match pct {
+        Some(pct) => format!("{app_name} ({pct}%)"),
+        None => app_name.to_string(),
+    };
     if update_status.phase == UpdatePhase::Ready
         && let Some(version) = update_version_text(update_status)
     {
@@ -821,13 +995,17 @@ mod tests {
     #[test]
     fn tray_tooltip_appends_ready_version_only_when_ready() {
         assert_eq!(
-            format_tray_tooltip("Peek Panel", 42, &update_status(UpdatePhase::Idle, None)),
+            format_tray_tooltip(
+                "Peek Panel",
+                Some(42),
+                &update_status(UpdatePhase::Idle, None)
+            ),
             "Peek Panel (42%)"
         );
         assert_eq!(
             format_tray_tooltip(
                 "Peek Panel",
-                42,
+                Some(42),
                 &update_status(UpdatePhase::Available, Some("9.9.9"))
             ),
             "Peek Panel (42%)"
@@ -835,7 +1013,7 @@ mod tests {
         assert_eq!(
             format_tray_tooltip(
                 "Peek Panel",
-                42,
+                Some(42),
                 &update_status(UpdatePhase::Ready, Some("9.9.9"))
             ),
             "Peek Panel (42%) · 新版本 v9.9.9 已就绪"
@@ -843,9 +1021,37 @@ mod tests {
         let mut tag_only = update_status(UpdatePhase::Ready, None);
         tag_only.release_tag = Some("v1.2.3".to_string());
         assert_eq!(
-            format_tray_tooltip("Peek Panel", 100, &tag_only),
+            format_tray_tooltip("Peek Panel", Some(100), &tag_only),
             "Peek Panel (100%) · 新版本 v1.2.3 已就绪"
+        );
+        // 无有效 Token 百分比或总开关关闭时只显示应用名称
+        assert_eq!(
+            format_tray_tooltip(
+                "Peek Panel",
+                None,
+                &update_status(UpdatePhase::Idle, None)
+            ),
+            "Peek Panel"
+        );
+        assert_eq!(
+            format_tray_tooltip(
+                "Peek Panel",
+                None,
+                &update_status(UpdatePhase::Ready, Some("2.0.0"))
+            ),
+            "Peek Panel · 新版本 v2.0.0 已就绪"
         );
     }
 
+    #[test]
+    fn default_alt_minus_and_plus_register_main_and_numpad_keys() {
+        let prev = parse_hotkey("Alt+-").unwrap();
+        let next = parse_hotkey("Alt++").unwrap();
+        let prev_vks: Vec<u32> = prev.keys.iter().map(hotkey_key_vk).collect();
+        let next_vks: Vec<u32> = next.keys.iter().map(hotkey_key_vk).collect();
+        assert_eq!(prev_vks, vec![VK_OEM_MINUS.0 as u32, VK_SUBTRACT.0 as u32]);
+        assert_eq!(next_vks, vec![VK_OEM_PLUS.0 as u32, VK_ADD.0 as u32]);
+        assert_eq!(hotkey_modifiers(&prev).0, MOD_ALT.0 | MOD_NOREPEAT.0);
+        assert_eq!(hotkey_modifiers(&next).0, MOD_ALT.0 | MOD_NOREPEAT.0);
+    }
 }

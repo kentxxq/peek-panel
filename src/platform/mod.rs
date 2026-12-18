@@ -10,9 +10,12 @@ use crate::core::config::{
     AnimationStyle, AppConfig, AppLanguage, AppTheme, DragModifier, TaskbarBoundsMode,
     TaskbarConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
+use crate::core::custom::CustomConfig;
 use crate::core::model::{
     BoardDisplayState, DockEdge, PrimaryMetricMode, ProviderStatus, QuotaSnapshot,
 };
+use crate::core::novel::NovelConfig;
+use crate::core::scheduler::ContentLayoutInfo;
 
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -42,6 +45,9 @@ struct MeasuredHeightsCache {
     tray_card: Option<(u64, i32)>,
 }
 
+/// 四源全关闭/无展示项时主展板与悬停卡片的空态内容高度（逻辑像素）
+pub const EMPTY_CONTENT_HEIGHT: i32 = 96;
+
 /// 计算数据源快照的结构指纹（仅与卡片数量、窗口行数、状态徽标与时间戳有无相关）
 pub fn snapshots_layout_signature(snapshots: &[QuotaSnapshot]) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -70,27 +76,119 @@ pub fn snapshots_layout_signature(snapshots: &[QuotaSnapshot]) -> u64 {
     hasher.finish()
 }
 
-/// 计算主展板布局指纹（结合数据源结构与主展板外观选项，外观切换时旧实测高度自动失效）
-pub fn board_layout_signature(
+/// 四数据源内容布局指纹（空态切换、小说字数、自定义源行数等变化时使旧实测高度失效）
+pub fn content_layout_signature(info: &ContentLayoutInfo) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    info.tokens_rows.hash(&mut hasher);
+    info.market_rows.hash(&mut hasher);
+    info.novel_chars.hash(&mut hasher);
+    info.custom_rows.hash(&mut hasher);
+    info.custom_chars.hash(&mut hasher);
+    info.is_empty().hash(&mut hasher);
+    (info.latest_updated_at > 0).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 计算主展板布局指纹（结合全部四数据源内容结构与主展板外观选项）
+pub fn board_layout_signature_with_content(
     snapshots: &[QuotaSnapshot],
+    info: &ContentLayoutInfo,
     show_header: bool,
     text_only: bool,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     snapshots_layout_signature(snapshots).hash(&mut hasher);
+    content_layout_signature(info).hash(&mut hasher);
     show_header.hash(&mut hasher);
     text_only.hash(&mut hasher);
     hasher.finish()
 }
 
-/// 根据当前数据源快照动态估算主展板展开态逻辑高度（首帧与未实测时回退）
-pub fn estimate_board_logical_height(
+/// 兼容旧入口的主展板布局指纹（仅含 Token 快照与外观选项）
+#[allow(dead_code)]
+pub fn board_layout_signature(
+    snapshots: &[QuotaSnapshot],
+    show_header: bool,
+    text_only: bool,
+) -> u64 {
+    let mut info = ContentLayoutInfo::default();
+    info.tokens_rows = snapshots.len();
+    board_layout_signature_with_content(snapshots, &info, show_header, text_only)
+}
+
+/// 悬停卡片与 **全部四数据源** 内容布局指纹（供实测高度缓存校验）
+pub fn tray_layout_signature_with_content(
+    snapshots: &[QuotaSnapshot],
+    info: &ContentLayoutInfo,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    snapshots_layout_signature(snapshots).hash(&mut hasher);
+    content_layout_signature(info).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 兼容旧入口的悬停卡片布局指纹
+#[allow(dead_code)]
+pub fn tray_layout_signature(snapshots: &[QuotaSnapshot]) -> u64 {
+    let mut info = ContentLayoutInfo::default();
+    info.tokens_rows = snapshots.len();
+    tray_layout_signature_with_content(snapshots, &info)
+}
+
+fn fallback_content_info(cfg: &AppConfig, snapshots: &[QuotaSnapshot]) -> ContentLayoutInfo {
+    ContentLayoutInfo {
+        tokens_rows: if cfg.tokens.enabled { snapshots.len() } else { 0 },
+        market_rows: if cfg.market.enabled { cfg.market.watchlist.len() } else { 0 },
+        novel_chars: 0,
+        custom_rows: if cfg.custom.enabled {
+            cfg.custom.sources.iter().filter(|s| s.enabled).count()
+        } else {
+            0
+        },
+        custom_chars: 0,
+        latest_updated_at: snapshots.iter().map(|s| s.updated_at).max().unwrap_or(0),
+    }
+}
+
+fn estimate_novel_height(cfg: &AppConfig, chars: usize, text_only: bool) -> i32 {
+    let width = (cfg.overlay.expanded_width.max(120) - 28) as f32;
+    let per_line = ((width / 12.5).floor() as usize).max(4);
+    let lines = chars.div_ceil(per_line).max(1) as i32;
+    if text_only {
+        10 + lines * 18
+    } else {
+        24 + lines * 18 + 8
+    }
+}
+
+/// 根据当前四数据源内容动态估算主展板展开态逻辑高度（首帧与未实测时回退）
+pub fn estimate_board_logical_height_with_content(
     cfg: &AppConfig,
     snapshots: Option<&[QuotaSnapshot]>,
+    info: &ContentLayoutInfo,
 ) -> i32 {
     estimate_expanded_logical_height(
         cfg,
         snapshots,
+        info,
+        cfg.overlay.show_header,
+        cfg.overlay.text_only,
+    )
+}
+
+/// 根据当前数据源快照动态估算主展板展开态逻辑高度（兼容旧入口）
+pub fn estimate_board_logical_height(
+    cfg: &AppConfig,
+    snapshots: Option<&[QuotaSnapshot]>,
+) -> i32 {
+    let Some(list) = snapshots else {
+        return cfg.overlay.expanded_height;
+    };
+    let info = fallback_content_info(cfg, list);
+    estimate_expanded_logical_height(
+        cfg,
+        snapshots,
+        &info,
         cfg.overlay.show_header,
         cfg.overlay.text_only,
     )
@@ -99,6 +197,7 @@ pub fn estimate_board_logical_height(
 fn estimate_expanded_logical_height(
     cfg: &AppConfig,
     snapshots: Option<&[QuotaSnapshot]>,
+    info: &ContentLayoutInfo,
     show_header: bool,
     text_only: bool,
 ) -> i32 {
@@ -106,16 +205,34 @@ fn estimate_expanded_logical_height(
     let Some(list) = snapshots else {
         return cfg.overlay.expanded_height;
     };
-
-    let market_h = if cfg.market.enabled {
-        cfg.market.watchlist.len() as i32 * if text_only { 26 } else if cfg.market.show_chart { 100 } else { 44 }
-    } else { 0 };
-    if list.is_empty() && market_h > 0 { return (24 + header_h + market_h).max(64); }
-    if list.is_empty() {
-        return (24 + header_h + 40).max(80);
+    if info.is_empty() {
+        // 空态：内边距 + 居中「暂无内容」占位高度 + 外层边框
+        let padding = if text_only { 16 } else { 20 };
+        return (header_h + padding + EMPTY_CONTENT_HEIGHT + 2).max(96);
     }
 
-    let base = if text_only {
+    let market_h = info.market_rows as i32
+        * if text_only {
+            26
+        } else if cfg.market.show_chart {
+            100
+        } else {
+            44
+        };
+    let novel_h = if info.novel_chars > 0 {
+        estimate_novel_height(cfg, info.novel_chars, text_only)
+    } else {
+        0
+    };
+    let custom_h = if info.custom_rows > 0 {
+        info.custom_rows as i32 * if text_only { 24 } else { 54 }
+    } else {
+        0
+    };
+
+    let token_h = if info.tokens_rows == 0 {
+        0
+    } else if text_only {
         // 纯文字展开态：无子卡片边框/内边距、无进度条
         let mut h = 18_i32 + header_h;
         for snap in list {
@@ -126,7 +243,7 @@ fn estimate_expanded_logical_height(
             };
             h += 24 + rows * 20 + 6;
         }
-        h.max(64)
+        h
     } else {
         // 外层边框 2 + 上下 padding 20 + 可选顶栏；每张卡片约 38 + 行高 31 * rows + 卡片间距 8
         let mut h = 16_i32 + header_h;
@@ -138,16 +255,25 @@ fn estimate_expanded_logical_height(
             };
             h += 38 + rows * 31 + 8;
         }
+        h
+    };
+    let mut base = if token_h > 0 {
+        token_h
+    } else {
+        header_h + if text_only { 12 } else { 16 }
+    };
+    base += market_h + novel_h + custom_h;
+    if !text_only && token_h > 0 {
         let min_h = if show_header {
             cfg.overlay.expanded_height.min(220)
         } else {
             120
         };
-        h.max(min_h)
-    };
+        base = base.max(min_h);
+    }
     // 存在有效更新时间时统一追加底部时间戳行高度（普通模式 +24，纯文字模式 +20）
-    let base = base + market_h;
-    let has_timestamp = list.iter().any(|s| s.updated_at > 0);
+    let has_timestamp = info.latest_updated_at > 0
+        || list.iter().any(|s| s.updated_at > 0);
     if has_timestamp {
         base + if text_only { 20 } else { 24 }
     } else {
@@ -155,12 +281,26 @@ fn estimate_expanded_logical_height(
     }
 }
 
-/// 估算托盘 / 任务栏悬停卡片逻辑高度（托盘卡片固定深色有标题栏模式，不受主展板外观选项影响）
+/// 估算托盘 / 任务栏悬停卡片逻辑高度（含四数据源内容）
+pub fn estimate_tray_card_logical_height_with_content(
+    cfg: &AppConfig,
+    snapshots: Option<&[QuotaSnapshot]>,
+    info: &ContentLayoutInfo,
+) -> i32 {
+    estimate_expanded_logical_height(cfg, snapshots, info, true, false)
+}
+
+/// 根据当前数据源快照估算托盘 / 任务栏悬停卡片逻辑高度（兼容旧入口）
+#[allow(dead_code)]
 pub fn estimate_tray_card_logical_height(
     cfg: &AppConfig,
     snapshots: Option<&[QuotaSnapshot]>,
 ) -> i32 {
-    estimate_expanded_logical_height(cfg, snapshots, true, false)
+    let Some(list) = snapshots else {
+        return cfg.overlay.expanded_height;
+    };
+    let info = fallback_content_info(cfg, list);
+    estimate_expanded_logical_height(cfg, snapshots, &info, true, false)
 }
 
 /// 主展板固定透明画布内的对齐方式与目标逻辑尺寸
@@ -204,6 +344,13 @@ impl BoardLayoutMetrics {
     }
 }
 
+/// 全局快捷键注册状态（仅 Windows 实际写入，冲突时供设置页展示警告）
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HotkeyStatus {
+    pub registered: bool,
+    pub warnings: Vec<String>,
+}
+
 /// 主展板与托盘卡片之间的共享交互状态（跨 Win32 观察线程与 GPUI 渲染线程）
 pub struct UiRuntimeState {
     /// 展板当前显示形态（边条 / 展开）
@@ -226,6 +373,10 @@ pub struct UiRuntimeState {
     show_header: AtomicBool,
     /// 是否开启纯文字模式
     text_only: AtomicBool,
+    /// Token 顶层数据源总开关（仅保留运行时缓存，持久化写入配置）
+    tokens_enabled: AtomicBool,
+    /// 全局快捷键注册状态
+    hotkey_status: Mutex<HotkeyStatus>,
     /// 运行时缓存的系统应用主题是否为浅色（不落盘）
     system_light_theme: AtomicBool,
     /// 界面语言偏好（0=Auto, 1=ZhCn, 2=En）
@@ -290,6 +441,7 @@ impl UiRuntimeState {
         let bg_opacity = (config.overlay.background_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         let show_header = config.overlay.show_header;
         let text_only = config.overlay.text_only;
+        let tokens_enabled = config.tokens.enabled;
         let app_language_raw = app_language_to_u8(config.language);
         let app_theme_raw = app_theme_to_u8(config.theme);
         let system_light = is_system_light_theme();
@@ -313,6 +465,8 @@ impl UiRuntimeState {
             background_opacity_u8: AtomicU8::new(bg_opacity),
             show_header: AtomicBool::new(show_header),
             text_only: AtomicBool::new(text_only),
+            tokens_enabled: AtomicBool::new(tokens_enabled),
+            hotkey_status: Mutex::new(HotkeyStatus::default()),
             system_light_theme: AtomicBool::new(system_light),
             app_language: AtomicU8::new(app_language_raw),
             app_theme: AtomicU8::new(app_theme_raw),
@@ -705,6 +859,82 @@ impl UiRuntimeState {
         };
         self.bump();
         save_result
+    }
+
+    pub fn is_tokens_enabled(&self) -> bool {
+        self.tokens_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_tokens_enabled(&self, enabled: bool) -> Result<(), String> {
+        if self.tokens_enabled.swap(enabled, Ordering::AcqRel) == enabled {
+            return Ok(());
+        }
+        let save_result = {
+            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.tokens.enabled = enabled;
+            cfg.save().map_err(|err| err.to_string())
+        };
+        self.bump();
+        save_result
+    }
+
+    pub fn update_novel_config(
+        &self,
+        novel: NovelConfig,
+        persist: bool,
+    ) -> Result<(), String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.novel == novel && !persist {
+            return Ok(());
+        }
+        cfg.novel = novel;
+        let save_result = if persist {
+            cfg.save().map_err(|err| err.to_string())
+        } else {
+            Ok(())
+        };
+        drop(cfg);
+        self.bump();
+        save_result
+    }
+
+    pub fn update_custom_config(
+        &self,
+        custom: CustomConfig,
+        persist: bool,
+    ) -> Result<(), String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.custom == custom && !persist {
+            return Ok(());
+        }
+        cfg.custom = custom;
+        let save_result = if persist {
+            cfg.save().map_err(|err| err.to_string())
+        } else {
+            Ok(())
+        };
+        drop(cfg);
+        self.bump();
+        save_result
+    }
+
+    pub fn hotkey_status(&self) -> HotkeyStatus {
+        self.hotkey_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_hotkey_status(&self, status: HotkeyStatus) {
+        let mut guard = self
+            .hotkey_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *guard != status {
+            *guard = status;
+            drop(guard);
+            self.bump();
+        }
     }
 
     pub fn is_system_light_theme(&self) -> bool {
@@ -1560,5 +1790,69 @@ mod tests {
         let text_base = estimate_board_logical_height(&text_cfg, Some(&without_ts));
         let text_with_footer = estimate_board_logical_height(&text_cfg, Some(&with_ts));
         assert_eq!(text_with_footer - text_base, 20);
+    }
+
+    #[test]
+    fn empty_state_signature_and_height_estimates_for_all_sources_off() {
+        let mut cfg = AppConfig::default();
+        cfg.tokens.enabled = false;
+        cfg.market.enabled = false;
+        cfg.novel.enabled = false;
+        cfg.custom.enabled = false;
+        let empty = ContentLayoutInfo::default();
+        assert!(empty.is_empty());
+
+        let empty_sig = board_layout_signature_with_content(&[], &empty, true, false);
+        let mut with_token = ContentLayoutInfo::default();
+        with_token.tokens_rows = 1;
+        let token_sig = board_layout_signature_with_content(&[], &with_token, true, false);
+        assert_ne!(empty_sig, token_sig);
+
+        let empty_board =
+            estimate_board_logical_height_with_content(&cfg, Some(&[]), &empty);
+        assert_eq!(empty_board, 24 + 20 + EMPTY_CONTENT_HEIGHT + 2);
+        let empty_tray =
+            estimate_tray_card_logical_height_with_content(&cfg, Some(&[]), &empty);
+        assert_eq!(empty_tray, 24 + 20 + EMPTY_CONTENT_HEIGHT + 2);
+        let mut text_cfg = cfg.clone();
+        text_cfg.overlay.text_only = true;
+        let empty_board_text =
+            estimate_board_logical_height_with_content(&text_cfg, Some(&[]), &empty);
+        assert_eq!(empty_board_text, 24 + 16 + EMPTY_CONTENT_HEIGHT + 2);
+        assert!(empty_board > 0);
+    }
+
+    #[test]
+    fn layout_signature_and_height_include_novel_and_custom_content() {
+        let mut cfg = AppConfig::default();
+        cfg.overlay.expanded_height = 100;
+        let base = ContentLayoutInfo {
+            tokens_rows: 1,
+            ..Default::default()
+        };
+        let mut novel = base;
+        novel.novel_chars = 80;
+        let mut custom = base;
+        custom.custom_rows = 2;
+        custom.custom_chars = 40;
+        custom.latest_updated_at = 1_700_000_000;
+
+        assert_ne!(
+            tray_layout_signature_with_content(&[snapshot(0)], &base),
+            tray_layout_signature_with_content(&[snapshot(0)], &novel)
+        );
+        assert_ne!(
+            board_layout_signature_with_content(&[snapshot(0)], &base, true, false),
+            board_layout_signature_with_content(&[snapshot(0)], &custom, true, false)
+        );
+
+        let base_h = estimate_board_logical_height_with_content(&cfg, Some(&[snapshot(0)]), &base);
+        let novel_h =
+            estimate_board_logical_height_with_content(&cfg, Some(&[snapshot(0)]), &novel);
+        let custom_h =
+            estimate_board_logical_height_with_content(&cfg, Some(&[snapshot(0)]), &custom);
+        assert!(novel_h > base_h);
+        assert!(custom_h > base_h);
+        assert_eq!(custom_h - base_h, 2 * 54 + 24);
     }
 }

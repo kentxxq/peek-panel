@@ -73,8 +73,29 @@ impl SettingsView {
             }),
         );
 
+        let tokens_enabled = self.ui_state.is_tokens_enabled();
+        let tokens_ui = Arc::clone(&ui_state);
+        let tokens_store = Arc::clone(&store);
+        let tokens_weak = weak.clone();
+        let tokens_item = SettingItem::new(
+            crate::tr!("settings.tokens.enabled").into_owned(),
+            SettingField::switch(
+                move |_| tokens_enabled,
+                move |checked, cx| {
+                    let result = tokens_ui.set_tokens_enabled(checked);
+                    tokens_store.trigger_reload();
+                    let _ = tokens_weak.update(cx, |view, cx| {
+                        if let Err(error) = result {
+                            view.toast_config_error(error);
+                        }
+                        cx.notify();
+                    });
+                },
+            ),
+        );
+
         // 短页面使用无标题分组保持侧栏一级直达
-        let controls_group = SettingGroup::new().items([metric_item, refresh_item]);
+        let controls_group = SettingGroup::new().items([tokens_item, metric_item, refresh_item]);
 
         let snap_map: HashMap<String, QuotaSnapshot> = store
             .list()

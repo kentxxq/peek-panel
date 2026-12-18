@@ -1,15 +1,44 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, watch};
+use super::custom::{self, CustomConfig, CustomSnapshot};
 use super::market::{self, MarketConfig, Quote};
+use super::novel::{NovelConfig, NovelReader, NovelView, use_taskbar_fit};
 
 use crate::core::config::AppConfig;
 use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
 use crate::providers::{QuotaProvider, build_providers};
+
+/// 内容布局统计范围（面板/悬停卡片 vs Windows 任务栏）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentScope {
+    Panel,
+    Taskbar,
+}
+
+/// 四数据源当前可展示项统计（供空态判定、布局指纹与高度估算复用）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentLayoutInfo {
+    pub tokens_rows: usize,
+    pub market_rows: usize,
+    pub novel_chars: usize,
+    pub custom_rows: usize,
+    pub custom_chars: usize,
+    pub latest_updated_at: i64,
+}
+
+impl ContentLayoutInfo {
+    pub fn is_empty(&self) -> bool {
+        self.tokens_rows == 0
+            && self.market_rows == 0
+            && self.novel_chars == 0
+            && self.custom_rows == 0
+    }
+}
 
 /// 手动刷新额度轮次超时（超时未结束的数据源按失败计入本轮）
 pub const MANUAL_PROVIDER_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -138,14 +167,31 @@ pub struct SnapshotStore {
     refresh_tx: watch::Sender<u64>,
     refresh_state: Mutex<RefreshState>,
     reload_notify: Notify,
+    tokens_enabled: AtomicBool,
     pub market: watch::Sender<MarketConfig>,
     pub market_refresh: Notify,
     quotes: RwLock<HashMap<String, Quote>>,
+    pub custom: watch::Sender<CustomConfig>,
+    custom_snapshots: RwLock<Vec<CustomSnapshot>>,
+    pub novel: watch::Sender<NovelConfig>,
+    novel_reader: Mutex<NovelReader>,
+    novel_turn_epoch: AtomicU64,
     pub runtime: std::sync::OnceLock<tokio::runtime::Handle>,
 }
 
 impl SnapshotStore {
     pub fn new(providers: &[Box<dyn QuotaProvider>]) -> Arc<Self> {
+        let novel_progress_path = AppConfig::config_path()
+            .parent()
+            .map(|dir| dir.join("novel-progress.json"))
+            .unwrap_or_else(|| std::path::PathBuf::from("novel-progress.json"));
+        Self::with_novel_progress_path(novel_progress_path, providers)
+    }
+
+    fn with_novel_progress_path(
+        novel_progress_path: std::path::PathBuf,
+        providers: &[Box<dyn QuotaProvider>],
+    ) -> Arc<Self> {
         let (refresh_tx, _) = watch::channel(0u64);
         let store = Arc::new(Self {
             order: RwLock::new(Vec::new()),
@@ -154,9 +200,15 @@ impl SnapshotStore {
             refresh_tx,
             refresh_state: Mutex::new(RefreshState::default()),
             reload_notify: Notify::new(),
+            tokens_enabled: AtomicBool::new(true),
             market: watch::channel(MarketConfig::default()).0,
             market_refresh: Notify::new(),
             quotes: Default::default(),
+            custom: watch::channel(CustomConfig::default()).0,
+            custom_snapshots: RwLock::new(Vec::new()),
+            novel: watch::channel(NovelConfig::default()).0,
+            novel_reader: Mutex::new(NovelReader::new(novel_progress_path)),
+            novel_turn_epoch: AtomicU64::new(0),
             runtime: Default::default(),
         });
         store.reset_providers(providers);
@@ -229,6 +281,248 @@ impl SnapshotStore {
     pub fn publish_market(&self, quotes: HashMap<String, Quote>) {
         *self.quotes.write().unwrap() = quotes;
         self.version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn tokens_enabled(&self) -> bool {
+        self.tokens_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_tokens_enabled(&self, enabled: bool) {
+        if self.tokens_enabled.swap(enabled, Ordering::AcqRel) != enabled {
+            self.version.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn custom_snapshots(&self) -> Vec<CustomSnapshot> {
+        self.custom_snapshots
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// 合并自定义源快照：失败且本次无值时保留同源旧值与更新时间，仅更新失败状态
+    pub fn update_custom(&self, mut snapshot: CustomSnapshot) {
+        if let Ok(mut guard) = self.custom_snapshots.write() {
+            if !matches!(snapshot.status, ProviderStatus::Ok)
+                && snapshot.value.is_none()
+                && let Some(prev) = guard.iter_mut().find(|s| s.source_id == snapshot.source_id)
+            {
+                if prev.value.is_some() {
+                    snapshot.value = prev.value.clone();
+                    snapshot.updated_at = prev.updated_at;
+                }
+                *prev = snapshot;
+            } else if let Some(prev) = guard.iter_mut().find(|s| s.source_id == snapshot.source_id) {
+                *prev = snapshot;
+            } else {
+                guard.push(snapshot);
+            }
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    /// 按配置同步自定义源列表顺序与启停，保留同 id 历史快照
+    pub fn reconcile_custom(&self, cfg: &CustomConfig) {
+        let mut next: Vec<CustomSnapshot> = Vec::new();
+        if cfg.enabled {
+            let existing = self.custom_snapshots();
+            for source in cfg.sources.iter().filter(|source| source.enabled) {
+                if let Some(prev) = existing.iter().find(|s| s.source_id == source.id) {
+                    let mut kept = prev.clone();
+                    kept.display_name = source.display_name();
+                    next.push(kept);
+                } else {
+                    next.push(CustomSnapshot {
+                        source_id: source.id.clone(),
+                        display_name: source.display_name(),
+                        status: ProviderStatus::Ok,
+                        value: None,
+                        updated_at: 0,
+                    });
+                }
+            }
+        }
+        if let Ok(mut guard) = self.custom_snapshots.write() {
+            if *guard != next {
+                *guard = next;
+                drop(guard);
+                self.version.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn novel_view(&self) -> NovelView {
+        let cfg = self.novel.borrow().clone();
+        self.novel_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .view(&cfg)
+    }
+
+    /// 返回从当前 char_offset 起最多 max_chars 字的任务栏候选文本（规范连续空白）
+    pub fn novel_candidate_slice(&self, max_chars: usize) -> Option<(usize, String)> {
+        self.novel_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .candidate_slice(max_chars)
+    }
+
+    /// 任务栏基于真实 DirectWrite 测量上报当前页精确字符数；值变化时递增版本刷新面板与任务栏
+    pub fn report_novel_taskbar_fit(&self, char_offset: usize, fitted_chars: usize) -> bool {
+        let changed = self
+            .novel_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .report_taskbar_fit(char_offset, fitted_chars);
+        if changed {
+            self.version.fetch_add(1, Ordering::Release);
+        }
+        changed
+    }
+
+    /// 应用小说配置（路径切换时刷盘旧书进度并按进度 JSON 恢复新书）
+    pub fn apply_novel_config(&self, cfg: NovelConfig) {
+        {
+            let mut reader = self
+                .novel_reader
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            reader.apply_config(&cfg);
+        }
+        self.novel.send_replace(cfg);
+        self.novel_turn_epoch.fetch_add(1, Ordering::AcqRel);
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn novel_next_page(&self) -> bool {
+        let cfg = self.novel.borrow().clone();
+        if !cfg.enabled {
+            return false;
+        }
+        let use_fit = use_taskbar_fit(&cfg);
+        let turned = self
+            .novel_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_page_with_fit(use_fit);
+        if turned {
+            self.novel_turn_epoch.fetch_add(1, Ordering::AcqRel);
+            self.version.fetch_add(1, Ordering::Release);
+        }
+        turned
+    }
+
+    pub fn novel_prev_page(&self) -> bool {
+        let cfg = self.novel.borrow().clone();
+        if !cfg.enabled {
+            return false;
+        }
+        let turned = self
+            .novel_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prev_page();
+        if turned {
+            self.novel_turn_epoch.fetch_add(1, Ordering::AcqRel);
+            self.version.fetch_add(1, Ordering::Release);
+        }
+        turned
+    }
+
+    pub fn novel_turn_epoch(&self) -> u64 {
+        self.novel_turn_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn flush_novel_progress(&self) {
+        let _ = self
+            .novel_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush();
+    }
+
+    fn flush_novel_progress_if_due(&self) {
+        let _ = self
+            .novel_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush_if_due();
+    }
+
+    /// 统计当前范围下四数据源的可展示项（空态、布局指纹与高度估算共用）
+    pub fn content_layout(&self, scope: ContentScope) -> ContentLayoutInfo {
+        let snapshots = self.list();
+        let tokens_rows = if self.tokens_enabled() {
+            if scope == ContentScope::Taskbar {
+                snapshots.len()
+            } else {
+                snapshots.len()
+            }
+        } else {
+            0
+        };
+        let market_cfg = self.market.borrow().clone();
+        let market_rows = if market_cfg.enabled {
+            match scope {
+                ContentScope::Panel => market_cfg.watchlist.len(),
+                ContentScope::Taskbar => market_cfg.watchlist.iter().filter(|s| s.taskbar).count(),
+            }
+        } else {
+            0
+        };
+        let custom_cfg = self.custom.borrow().clone();
+        let custom_srcs: Vec<&custom::CustomSourceConfig> = if custom_cfg.enabled {
+            custom_cfg
+                .sources
+                .iter()
+                .filter(|s| s.enabled && (scope == ContentScope::Panel || s.taskbar))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let custom_rows = custom_srcs.len();
+        let custom_snaps = self.custom_snapshots();
+        let custom_chars = custom_srcs
+            .iter()
+            .map(|source| {
+                let value_chars = custom_snaps
+                    .iter()
+                    .find(|snap| snap.source_id == source.id)
+                    .and_then(|snap| snap.value.as_deref())
+                    .map(|v| v.chars().count())
+                    .unwrap_or(1);
+                value_chars + source.prefix.chars().count() + source.suffix.chars().count()
+            })
+            .sum();
+        let novel_cfg = self.novel.borrow().clone();
+        let reader = self
+            .novel_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let view = reader.view(&novel_cfg);
+        let novel_chars = view
+            .visible_text(scope == ContentScope::Taskbar)
+            .map(|text| text.chars().count())
+            .unwrap_or(0);
+        let latest_updated_at = snapshots
+            .iter()
+            .map(|s| s.updated_at)
+            .chain(custom_snaps.iter().map(|s| s.updated_at))
+            .max()
+            .unwrap_or(0);
+        ContentLayoutInfo {
+            tokens_rows,
+            market_rows,
+            novel_chars,
+            custom_rows,
+            custom_chars,
+            latest_updated_at,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn content_is_empty(&self, scope: ContentScope) -> bool {
+        self.content_layout(scope).is_empty()
     }
 
     pub fn version(&self) -> u64 {
@@ -532,35 +826,53 @@ impl SnapshotStore {
         self.reload_notify.notify_waiters();
     }
 
-    /// 获取全部有效数据源在指定主指标模式下的最高已用百分比（用于边条色标与托盘图标）
+    /// 获取全部有效 Token 数据源在指定主指标模式下的最高已用百分比；无有效百分比或总开关关闭时返回 None
+    pub fn peak_used_percent_opt_for(&self, mode: PrimaryMetricMode) -> Option<u8> {
+        if !self.tokens_enabled() {
+            return None;
+        }
+        let mut peak: Option<f32> = None;
+        for snapshot in self.list() {
+            if let Some(window) = snapshot.select_primary(mode) {
+                peak = Some(peak.map_or(window.used_percent, |cur| cur.max(window.used_percent)));
+            }
+        }
+        peak.map(|value| value.round().clamp(0.0, 100.0) as u8)
+    }
+
+    /// 获取全部有效数据源在指定主指标模式下的最高已用百分比（无数据时回退 0）
     #[cfg(target_os = "windows")]
+    #[allow(dead_code)]
     pub fn peak_used_percent_for(&self, mode: PrimaryMetricMode) -> u8 {
-        self.list()
-            .into_iter()
-            .filter_map(|s| s.select_primary(mode).map(|w| w.used_percent))
-            .fold(0.0_f32, f32::max)
-            .round()
-            .clamp(0.0, 100.0) as u8
+        self.peak_used_percent_opt_for(mode).unwrap_or(0)
     }
 
     /// 获取全部有效数据源中的最高已用百分比（默认按 Highest 模式）
     #[allow(dead_code)]
     pub fn peak_used_percent(&self) -> f32 {
-        self.list()
-            .into_iter()
-            .filter_map(|s| s.select_primary(PrimaryMetricMode::Highest).map(|w| w.used_percent))
-            .fold(0.0_f32, f32::max)
+        self.peak_used_percent_opt_for(PrimaryMetricMode::Highest)
+            .map(|value| value as f32)
+            .unwrap_or(0.0)
     }
 }
 
-/// 启动后台 Tokio 轮询运行时（带 429 指数退避与 config.toml 热重载）
+/// 启动后台 Tokio 轮询运行时（带 429 指数退避、四数据源与 config.toml 热重载）
 pub fn start_scheduler(
     config: AppConfig,
     on_market_reload: impl Fn(MarketConfig) + Send + 'static,
+    on_novel_reload: impl Fn(NovelConfig) + Send + 'static,
+    on_custom_reload: impl Fn(CustomConfig) + Send + 'static,
 ) -> Arc<SnapshotStore> {
-    let initial = build_providers(&config.providers);
+    let initial = if config.tokens.enabled {
+        build_providers(&config.providers)
+    } else {
+        Vec::new()
+    };
     let store = SnapshotStore::new(&initial);
+    store.set_tokens_enabled(config.tokens.enabled);
     store.market.send_replace(config.market);
+    store.custom.send_replace(config.custom);
+    store.apply_novel_config(config.novel.clone());
     let store_bg = Arc::clone(&store);
 
     std::thread::Builder::new()
@@ -577,6 +889,8 @@ pub fn start_scheduler(
             rt.block_on(async move {
                 let _ = store_bg.runtime.set(tokio::runtime::Handle::current());
                 tokio::spawn(market::run(store_bg.clone(), store_bg.market.subscribe()));
+                tokio::spawn(custom::run(store_bg.clone(), store_bg.custom.subscribe()));
+                tokio::spawn(run_novel_auto_loop(store_bg.clone()));
                 let mut provider_config = config.providers;
                 let config_path = AppConfig::config_path();
                 let mut last_mtime = std::fs::metadata(&config_path)
@@ -600,16 +914,40 @@ pub fn start_scheduler(
                     let Some(reloaded) = std::fs::read_to_string(&config_path).ok()
                         .and_then(|raw| toml::from_str::<AppConfig>(&raw).ok()) else { continue };
                     last_mtime = mtime;
-                    if *store_bg.market.borrow() != reloaded.market {
+                    let current_market = store_bg.market.borrow().clone();
+                    if current_market != reloaded.market {
                         on_market_reload(reloaded.market.clone());
                         store_bg.market.send_replace(reloaded.market);
                     }
-                    if provider_config == reloaded.providers { continue; }
+                    let current_novel = store_bg.novel.borrow().clone();
+                    if current_novel != reloaded.novel {
+                        on_novel_reload(reloaded.novel.clone());
+                        store_bg.apply_novel_config(reloaded.novel);
+                    }
+                    let current_custom = store_bg.custom.borrow().clone();
+                    if current_custom != reloaded.custom {
+                        on_custom_reload(reloaded.custom.clone());
+                        store_bg.custom.send_replace(reloaded.custom);
+                    }
+                    let tokens_was = store_bg.tokens_enabled();
+                    if provider_config == reloaded.providers && tokens_was == reloaded.tokens.enabled {
+                        continue;
+                    }
                     provider_config = reloaded.providers;
                     for h in handles { h.abort(); }
-                    let providers = build_providers(&provider_config);
+                    store_bg.set_tokens_enabled(reloaded.tokens.enabled);
+                    let providers = if reloaded.tokens.enabled {
+                        build_providers(&provider_config)
+                    } else {
+                        Vec::new()
+                    };
                     let enabled_ids = providers.iter().map(|p| p.id()).collect::<Vec<_>>().join(",");
-                    logging::info(format!("config reload file={} providers=[{}]", config_path.display(), enabled_ids));
+                    logging::info(format!(
+                        "config reload file={} tokens_enabled={} providers=[{}]",
+                        config_path.display(),
+                        reloaded.tokens.enabled,
+                        enabled_ids
+                    ));
                     store_bg.reset_providers(&providers);
                     handles = spawn_providers(providers);
                 }
@@ -618,6 +956,30 @@ pub fn start_scheduler(
         .ok();
 
     store
+}
+
+/// 小说定时自动翻页与进度防抖落盘循环：手动翻页/配置变化重置计时，书末自动停止
+async fn run_novel_auto_loop(store: Arc<SnapshotStore>) {
+    let mut last_epoch = store.novel_turn_epoch();
+    let mut last_turn = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let cfg = store.novel.borrow().clone();
+        let epoch = store.novel_turn_epoch();
+        if epoch != last_epoch {
+            last_epoch = epoch;
+            last_turn = Instant::now();
+        }
+        if cfg.enabled && cfg.auto_turn {
+            let interval = Duration::from_secs(cfg.clamped_auto_turn_secs());
+            if last_turn.elapsed() >= interval {
+                let _ = store.novel_next_page();
+                last_epoch = store.novel_turn_epoch();
+                last_turn = Instant::now();
+            }
+        }
+        store.flush_novel_progress_if_due();
+    }
 }
 
 async fn run_provider_loop(provider: Box<dyn QuotaProvider>, store: Arc<SnapshotStore>) {
@@ -700,5 +1062,114 @@ fn log_poll_result(provider_id: &str, snapshot: &QuotaSnapshot, elapsed_ms: u128
             line.push_str(&format!(" error={reason}"));
         }
         logging::warn(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_layout_empty_state_requires_all_sources_absent() {
+        let empty = ContentLayoutInfo::default();
+        assert!(empty.is_empty());
+        for info in [
+            ContentLayoutInfo {
+                tokens_rows: 1,
+                ..Default::default()
+            },
+            ContentLayoutInfo {
+                market_rows: 1,
+                ..Default::default()
+            },
+            ContentLayoutInfo {
+                novel_chars: 1,
+                ..Default::default()
+            },
+            ContentLayoutInfo {
+                custom_rows: 1,
+                ..Default::default()
+            },
+        ] {
+            assert!(!info.is_empty());
+        }
+    }
+
+    #[test]
+    fn default_novel_hotkeys_parse_to_main_and_numpad_keys() {
+        let prev = crate::core::novel::parse_hotkey(crate::core::novel::DEFAULT_PREV_HOTKEY).unwrap();
+        let next = crate::core::novel::parse_hotkey(crate::core::novel::DEFAULT_NEXT_HOTKEY).unwrap();
+        assert!(prev.alt && next.alt);
+        assert_eq!(prev.keys.len(), 2);
+        assert_eq!(next.keys.len(), 2);
+    }
+
+    #[test]
+    fn taskbar_fit_drives_page_slice_turn_continuity_and_history() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("peek-panel-taskbar-fit-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("book.txt");
+        let full_text = "春江潮水连海平海上明月共潮生滟滟随波千万里何处春江无月明";
+        std::fs::write(&book, full_text).unwrap();
+        let chars: Vec<char> = full_text.chars().collect();
+
+        let store = SnapshotStore::with_novel_progress_path(dir.join("progress.json"), &[]);
+        let cfg = NovelConfig {
+            enabled: true,
+            path: book.to_string_lossy().to_string(),
+            show_in_taskbar: true,
+            page_chars: 20,
+            ..Default::default()
+        };
+        store.apply_novel_config(cfg);
+
+        let (offset, candidate) = store.novel_candidate_slice(512).unwrap();
+        assert_eq!(offset, 0);
+        assert_eq!(candidate, full_text);
+
+        let v0 = store.version();
+        assert!(store.report_novel_taskbar_fit(0, 7));
+        assert!(store.version() > v0);
+        // 同一偏移重复上报相同适配字数不递增版本，避免绘制/上报死循环
+        let v1 = store.version();
+        assert!(!store.report_novel_taskbar_fit(0, 7));
+        assert_eq!(store.version(), v1);
+
+        let first = store.novel_view();
+        assert_eq!(first.char_offset, 0);
+        assert_eq!(first.text, chars[..7].iter().collect::<String>());
+
+        // 翻到下一页严格按 fitted_chars 步进而非 page_chars
+        assert!(store.novel_next_page());
+        let (next_offset, next_candidate) = store.novel_candidate_slice(512).unwrap();
+        assert_eq!(next_offset, 7);
+        assert_eq!(next_candidate, chars[7..].iter().collect::<String>());
+
+        assert!(store.report_novel_taskbar_fit(7, 6));
+        let second = store.novel_view();
+        assert_eq!(second.char_offset, 7);
+        assert_eq!(second.text, chars[7..13].iter().collect::<String>());
+        // 上一页末尾与下一页开头严丝合缝，不丢字不重字
+        let joined: String = first.text.chars().chain(second.text.chars()).collect();
+        assert_eq!(joined, chars[..13].iter().collect::<String>());
+
+        assert!(store.novel_next_page());
+        assert_eq!(store.novel_view().char_offset, 13);
+
+        // 历史栈回退到上一页并恢复同一段已适配文本
+        assert!(store.novel_prev_page());
+        let back_one = store.novel_view();
+        assert_eq!(back_one.char_offset, 7);
+        assert_eq!(back_one.text, chars[7..13].iter().collect::<String>());
+        assert!(store.novel_prev_page());
+        let back_zero = store.novel_view();
+        assert_eq!(back_zero.char_offset, 0);
+        assert_eq!(back_zero.text, chars[..7].iter().collect::<String>());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
