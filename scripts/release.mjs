@@ -241,6 +241,16 @@ function stageMacos(updaterPath, installerPath, version) {
   if (existsSync("assets/icon.svg")) {
     copyFileSync("assets/icon.svg", join(resourcesDir, "icon.svg"));
   }
+  // 包显示名本地化：Info.plist 保留默认 Peek Panel，随系统语言切换中文“桌贴”与英文“Peek Panel”
+  const infoPlistStrings = {
+    "zh-Hans.lproj": 'CFBundleDisplayName = "桌贴";\nCFBundleName = "桌贴";\n',
+    "en.lproj": 'CFBundleDisplayName = "Peek Panel";\nCFBundleName = "Peek Panel";\n',
+  };
+  for (const [lproj, content] of Object.entries(infoPlistStrings)) {
+    const lprojDir = join(resourcesDir, lproj);
+    mkdirSync(lprojDir, { recursive: true });
+    writeFileSync(join(lprojDir, "InfoPlist.strings"), content, "utf8");
+  }
 
   run("codesign", ["--force", "--deep", "--sign", "-", "Peek Panel.app"], { cwd: stagingRoot });
   run("tar", ["-czf", resolve(updaterPath), "-C", stagingRoot, "Peek Panel.app"]);

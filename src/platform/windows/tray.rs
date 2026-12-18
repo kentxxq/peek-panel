@@ -225,7 +225,7 @@ unsafe fn run_tray_loop(host_hwnd_slot: Arc<AtomicIsize>) {
     let sm_w = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
     let sm_h = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
     if let Some(icon) = desk::load_embedded_app_icon(sm_w, sm_h) {
-        let nid = build_nid(hwnd, icon, app_identity::APP_NAME);
+        let nid = build_nid(hwnd, icon, &app_identity::app_name());
         unsafe {
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         }
@@ -314,10 +314,12 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TRAY_UPDATE_ICON => {
             let pct = (wparam.0.min(100)) as u8;
             let tip = match TRAY_CTX.get() {
-                Some(ctx) => {
-                    format_tray_tooltip(app_identity::APP_NAME, pct, &ctx.update_manager.status())
-                }
-                None => format!("{} ({pct}%)", app_identity::APP_NAME),
+                Some(ctx) => format_tray_tooltip(
+                    &app_identity::app_name(),
+                    pct,
+                    &ctx.update_manager.status(),
+                ),
+                None => format!("{} ({pct}%)", app_identity::app_name()),
             };
             let nid = build_tip_nid(hwnd, &tip);
             unsafe {

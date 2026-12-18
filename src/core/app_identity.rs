@@ -3,9 +3,6 @@
 /// 当前是否为开发版（Debug 构建）
 pub const IS_DEV: bool = cfg!(debug_assertions);
 
-/// 应用显示名称（任务栏提示、设置页标题等）
-pub const APP_NAME: &str = if IS_DEV { "Peek Panel DEV" } else { "Peek Panel" };
-
 /// 应用目录标识（配置目录、更新缓存目录等）
 pub const APP_SLUG: &str = if IS_DEV { "peek-panel-dev" } else { "peek-panel" };
 
@@ -19,19 +16,29 @@ pub const APP_USER_MODEL_ID: &str = if IS_DEV {
 /// 设置窗口标题（中文基准常量，保留供兼容测试与中文分支使用）
 #[allow(dead_code)]
 pub const SETTINGS_WINDOW_TITLE: &str = if IS_DEV {
-    "Peek Panel DEV 设置"
+    "桌贴 DEV 设置"
 } else {
-    "Peek Panel 设置"
+    "桌贴 设置"
 };
 
 /// 托盘右键菜单退出项（中文基准常量）
 #[cfg(target_os = "windows")]
 #[allow(dead_code)]
-pub const TRAY_QUIT_LABEL: &str = if IS_DEV { "退出 Peek Panel DEV" } else { "退出" };
+pub const TRAY_QUIT_LABEL: &str = if IS_DEV { "退出 桌贴 DEV" } else { "退出" };
+
+/// 按当前语言与构建类型返回应用显示名称（中文“桌贴”/英文“Peek Panel”，DEV 构建带 DEV 后缀）
+pub fn app_name() -> String {
+    if IS_DEV {
+        crate::tr!("app.name_dev").into_owned()
+    } else {
+        crate::tr!("app.name").into_owned()
+    }
+}
 
 /// 按当前语言返回设置窗口标题
 pub fn settings_window_title() -> String {
-    crate::tr!("app.settings_window_title", app = APP_NAME).into_owned()
+    let app = app_name();
+    crate::tr!("app.settings_window_title", app = app.as_str()).into_owned()
 }
 
 /// 按当前语言返回托盘右键菜单退出项
@@ -53,10 +60,13 @@ mod tests {
     #[allow(clippy::assertions_on_constants)]
     fn dev_build_identity_constants() {
         assert!(IS_DEV);
-        assert_eq!(APP_NAME, "Peek Panel DEV");
+        assert_eq!(app_name(), "桌贴 DEV");
         assert_eq!(APP_SLUG, "peek-panel-dev");
-        assert_eq!(SETTINGS_WINDOW_TITLE, "Peek Panel DEV 设置");
+        assert_eq!(SETTINGS_WINDOW_TITLE, "桌贴 DEV 设置");
+        assert_eq!(settings_window_title(), "桌贴 DEV 设置");
         #[cfg(target_os = "windows")]
-        assert_eq!(TRAY_QUIT_LABEL, "退出 Peek Panel DEV");
+        assert_eq!(TRAY_QUIT_LABEL, "退出 桌贴 DEV");
+        #[cfg(target_os = "windows")]
+        assert_eq!(tray_quit_label(), "退出 桌贴 DEV");
     }
 }

@@ -1,7 +1,9 @@
 _version: 1
+"app.name": "桌贴"
+"app.name_dev": "桌贴 DEV"
 "app.settings_window_title": "%{app} 设置"
 "app.tray_quit": "退出"
-"app.tray_quit_dev": "退出 Peek Panel DEV"
+"app.tray_quit_dev": "退出 桌贴 DEV"
 "common.peak": "峰值 %{value}%"
 "common.updated_at": "更新于 %{time}"
 "common.reset_done": "已重置"

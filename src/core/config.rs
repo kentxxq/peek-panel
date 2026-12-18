@@ -61,7 +61,7 @@ pub struct OverlayConfig {
     /// 背景透明度（0.0..=1.0，设为 0.0 时完全透明无底框）
     #[serde(default = "default_background_opacity")]
     pub background_opacity: f32,
-    /// 是否显示顶部 "Peek Panel" 标题栏
+    /// 是否显示顶部应用标题栏
     #[serde(default = "default_show_header")]
     pub show_header: bool,
     /// 纯文字模式（隐藏进度条与子卡片底框）
