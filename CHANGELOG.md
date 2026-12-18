@@ -2,6 +2,12 @@
 
 ## 变更日志
 
+### v0.7.1 (2026-12-18)
+
+#### Windows Release 编译修复
+
+- 修复 Windows 开机自启注册表操作中 `RegOpenKeyExW`、`RegSetValueExW`、`RegDeleteValueW` 返回 `WIN32_ERROR` 导致的编译错误，先通过 `ok()` 转换为 `Result` 再处理错误，恢复 Windows x64 Release 构建。
+
 ### v0.7.0 (2026-12-18)
 
 #### 设置页反馈与刷新汇总
