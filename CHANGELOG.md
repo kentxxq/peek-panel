@@ -2,6 +2,12 @@
 
 ## 变更日志
 
+### v0.8.1 (2026-12-18)
+
+#### macOS Release 单元测试修复
+
+- 将任务栏实测适配分页测试限定为仅在 Windows 运行：产品逻辑在非 Windows 下沿用配置 `page_chars` 分页，修复 macOS arm64 上 `core::scheduler::tests::taskbar_fit_drives_page_slice_turn_continuity_and_history` 断言失败，恢复跨平台构建与测试。
+
 ### v0.8.0 (2026-12-18)
 
 #### 应用中文显示名「桌贴」
