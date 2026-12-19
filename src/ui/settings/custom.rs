@@ -147,10 +147,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut CustomConfig),
     ) {
-        let mut cfg = self.store.custom.borrow().clone();
+        let before = self.store.custom.borrow().clone();
+        let mut cfg = before.clone();
         change(&mut cfg);
-        for source in &mut cfg.sources {
-            source.poll_interval_secs = source.clamped_poll_interval_secs();
+        if cfg == before {
+            return;
         }
         if let Err(error) = self.ui_state.update_custom_config(cfg.clone(), true) {
             self.toast_config_error(error);
@@ -171,6 +172,152 @@ impl SettingsView {
                 change(source);
             }
         });
+    }
+
+    fn custom_source_snapshot(&self, source_id: &str) -> Option<CustomSourceConfig> {
+        self.store
+            .custom
+            .borrow()
+            .sources
+            .iter()
+            .find(|source| source.id == source_id)
+            .cloned()
+    }
+
+    fn reset_custom_source_validation(&mut self, source_id: &str) {
+        let source_id = source_id.to_string();
+        for field in [
+            ValidatedField::CustomUrl {
+                source_id: source_id.clone(),
+            },
+            ValidatedField::CustomJsonPath {
+                source_id: source_id.clone(),
+            },
+            ValidatedField::CustomRegexPattern {
+                source_id: source_id.clone(),
+            },
+            ValidatedField::CustomRegexGroup {
+                source_id: source_id.clone(),
+            },
+            ValidatedField::CustomPollInterval { source_id },
+        ] {
+            self.reset_validated_field(&field);
+        }
+    }
+
+    pub(super) fn commit_custom_url(
+        &mut self,
+        cx: &mut Context<Self>,
+        source_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        if self.custom_source_snapshot(source_id).is_none() {
+            return Ok(());
+        }
+        custom::validate_url(text)?;
+        self.update_custom_source(cx, source_id, |source| {
+            source.url = text.to_string();
+        });
+        Ok(())
+    }
+
+    pub(super) fn commit_custom_jsonpath(
+        &mut self,
+        cx: &mut Context<Self>,
+        source_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let Some(source) = self.custom_source_snapshot(source_id) else {
+            return Ok(());
+        };
+        if !matches!(source.extractor, CustomExtractor::JsonPath { .. }) {
+            return Ok(());
+        }
+        serde_json_path::JsonPath::parse(text).map_err(|err| {
+            crate::tr!(
+                "custom.error.invalid_jsonpath",
+                error = err.to_string()
+            )
+            .into_owned()
+        })?;
+        self.update_custom_source(cx, source_id, |source| {
+            if let CustomExtractor::JsonPath { expression } = &mut source.extractor {
+                *expression = text.to_string();
+            }
+        });
+        Ok(())
+    }
+
+    pub(super) fn commit_custom_regex_pattern(
+        &mut self,
+        cx: &mut Context<Self>,
+        source_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let Some(source) = self.custom_source_snapshot(source_id) else {
+            return Ok(());
+        };
+        if !matches!(source.extractor, CustomExtractor::Regex { .. }) {
+            return Ok(());
+        }
+        regex::Regex::new(text).map_err(|err| {
+            crate::tr!("custom.error.invalid_regex", error = err.to_string()).into_owned()
+        })?;
+        self.update_custom_source(cx, source_id, |source| {
+            if let CustomExtractor::Regex { pattern, .. } = &mut source.extractor {
+                *pattern = text.to_string();
+            }
+        });
+        Ok(())
+    }
+
+    pub(super) fn commit_custom_regex_group(
+        &mut self,
+        cx: &mut Context<Self>,
+        source_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let Some(source) = self.custom_source_snapshot(source_id) else {
+            return Ok(());
+        };
+        if !matches!(source.extractor, CustomExtractor::Regex { .. }) {
+            return Ok(());
+        }
+        let group: u32 = text.trim().parse().map_err(|_| {
+            crate::tr!("settings.custom.error_regex_group").into_owned()
+        })?;
+        self.update_custom_source(cx, source_id, |source| {
+            if let CustomExtractor::Regex { group: current, .. } = &mut source.extractor {
+                *current = group;
+            }
+        });
+        Ok(())
+    }
+
+    pub(super) fn commit_custom_poll_interval(
+        &mut self,
+        cx: &mut Context<Self>,
+        source_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        if self.custom_source_snapshot(source_id).is_none() {
+            return Ok(());
+        }
+        let poll_error = || {
+            crate::tr!(
+                "settings.custom.error_poll_interval",
+                min = custom::CUSTOM_POLL_MIN_SECS.to_string()
+            )
+            .into_owned()
+        };
+        let secs: u64 = text.trim().parse().map_err(|_| poll_error())?;
+        if secs < custom::CUSTOM_POLL_MIN_SECS {
+            return Err(poll_error());
+        }
+        self.update_custom_source(cx, source_id, |source| {
+            source.poll_interval_secs = secs;
+        });
+        Ok(())
     }
 
     fn next_custom_source_id(cfg: &CustomConfig) -> String {
@@ -705,6 +852,36 @@ impl SettingsView {
         let results = Arc::clone(&self.custom_test_results);
         let pending = Arc::clone(&self.custom_test_pending);
         let _ = cfg;
+        let url_error = self.field_error(
+            &ValidatedField::CustomUrl {
+                source_id: source.id.clone(),
+            }
+            .error_key(),
+        );
+        let jsonpath_error = self.field_error(
+            &ValidatedField::CustomJsonPath {
+                source_id: source.id.clone(),
+            }
+            .error_key(),
+        );
+        let regex_pattern_error = self.field_error(
+            &ValidatedField::CustomRegexPattern {
+                source_id: source.id.clone(),
+            }
+            .error_key(),
+        );
+        let regex_group_error = self.field_error(
+            &ValidatedField::CustomRegexGroup {
+                source_id: source.id.clone(),
+            }
+            .error_key(),
+        );
+        let poll_error = self.field_error(
+            &ValidatedField::CustomPollInterval {
+                source_id: source.id.clone(),
+            }
+            .error_key(),
+        );
         SettingItem::render(move |_, window, cx| {
             let source_id = source.id.clone();
             let display_name = source.display_name();
@@ -835,15 +1012,18 @@ impl SettingsView {
                 crate::tr!("settings.custom.name").into_owned(),
                 name_input,
             ));
-            let url_input = bound_custom_input(
+            let url_input = bound_validated_input(
                 window,
                 cx,
-                "url".to_string(),
-                &source_id,
+                ValidatedField::CustomUrl {
+                    source_id: source_id.clone(),
+                },
                 source.url.clone(),
                 crate::tr!("settings.custom.url").into_owned(),
+                None,
+                false,
+                url_error.clone(),
                 weak.clone(),
-                |source, value| source.url = value.to_string(),
             );
             card = card.child(labeled_row(
                 crate::tr!("settings.custom.url").into_owned(),
@@ -1148,26 +1328,34 @@ impl SettingsView {
                                 },
                             };
                         });
+                        let reset_sid = sid.clone();
+                        view.reset_validated_field(&ValidatedField::CustomJsonPath {
+                            source_id: reset_sid.clone(),
+                        });
+                        view.reset_validated_field(&ValidatedField::CustomRegexPattern {
+                            source_id: reset_sid.clone(),
+                        });
+                        view.reset_validated_field(&ValidatedField::CustomRegexGroup {
+                            source_id: reset_sid,
+                        });
                     });
                 },
             );
             card = card.child(labeled_row(extractor_title, extractor_control));
             match &source.extractor {
                 CustomExtractor::JsonPath { expression } => {
-                    let expr_input = bound_custom_input(
+                    let expr_input = bound_validated_input(
                         window,
                         cx,
-                        "jsonpath-expr".to_string(),
-                        &source_id,
+                        ValidatedField::CustomJsonPath {
+                            source_id: source_id.clone(),
+                        },
                         expression.clone(),
                         crate::tr!("settings.custom.jsonpath_expression").into_owned(),
+                        None,
+                        false,
+                        jsonpath_error.clone(),
                         weak.clone(),
-                        |source, value| {
-                            if let CustomExtractor::JsonPath { expression } = &mut source.extractor
-                            {
-                                *expression = value.to_string();
-                            }
-                        },
                     );
                     card = card.child(labeled_row(
                         crate::tr!("settings.custom.jsonpath_expression").into_owned(),
@@ -1175,37 +1363,35 @@ impl SettingsView {
                     ));
                 }
                 CustomExtractor::Regex { pattern, group } => {
-                    let pattern_input = bound_custom_input(
+                    let pattern_input = bound_validated_input(
                         window,
                         cx,
-                        "regex-pattern".to_string(),
-                        &source_id,
+                        ValidatedField::CustomRegexPattern {
+                            source_id: source_id.clone(),
+                        },
                         pattern.clone(),
                         crate::tr!("settings.custom.regex_pattern").into_owned(),
+                        None,
+                        false,
+                        regex_pattern_error.clone(),
                         weak.clone(),
-                        |source, value| {
-                            if let CustomExtractor::Regex { pattern, .. } = &mut source.extractor {
-                                *pattern = value.to_string();
-                            }
-                        },
                     );
                     card = card.child(labeled_row(
                         crate::tr!("settings.custom.regex_pattern").into_owned(),
                         pattern_input,
                     ));
-                    let group_input = bound_custom_input(
+                    let group_input = bound_validated_input(
                         window,
                         cx,
-                        "regex-group".to_string(),
-                        &source_id,
+                        ValidatedField::CustomRegexGroup {
+                            source_id: source_id.clone(),
+                        },
                         group.to_string(),
                         crate::tr!("settings.custom.regex_group").into_owned(),
+                        None,
+                        false,
+                        regex_group_error.clone(),
                         weak.clone(),
-                        |source, value| {
-                            if let CustomExtractor::Regex { group, .. } = &mut source.extractor {
-                                *group = value.trim().parse::<u32>().unwrap_or(1);
-                            }
-                        },
                     );
                     card = card.child(labeled_row(
                         crate::tr!("settings.custom.regex_group").into_owned(),
@@ -1242,18 +1428,18 @@ impl SettingsView {
                 crate::tr!("settings.custom.suffix").into_owned(),
                 suffix_input,
             ));
-            let poll_input = bound_custom_input(
+            let poll_input = bound_validated_input(
                 window,
                 cx,
-                "poll".to_string(),
-                &source_id,
+                ValidatedField::CustomPollInterval {
+                    source_id: source_id.clone(),
+                },
                 source.poll_interval_secs.to_string(),
                 crate::tr!("settings.custom.poll_interval").into_owned(),
+                None,
+                false,
+                poll_error.clone(),
                 weak.clone(),
-                |source, value| {
-                    source.poll_interval_secs =
-                        value.trim().parse::<u64>().unwrap_or(15).max(15);
-                },
             );
             card = card.child(labeled_row(
                 crate::tr!("settings.custom.poll_interval").into_owned(),
@@ -1285,6 +1471,7 @@ impl SettingsView {
             let up_weak = weak.clone();
             let down_weak = weak.clone();
             let delete_weak = weak.clone();
+            let delete_sid = source_id.clone();
             let test_weak = weak.clone();
             let test_sid = source_id.clone();
             let is_pending = pending
@@ -1381,6 +1568,7 @@ impl SettingsView {
                             .accessibility_label(delete_label)
                             .on_click(move |_, _, cx| {
                                 let _ = delete_weak.update(cx, |view, cx| {
+                                    view.reset_custom_source_validation(&delete_sid);
                                     view.change_custom(cx, |cfg| {
                                         if index < cfg.sources.len() {
                                             cfg.sources.remove(index);

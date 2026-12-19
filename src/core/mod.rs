@@ -9,3 +9,4 @@ pub mod novel;
 pub mod scheduler;
 pub mod taskbar;
 pub mod updater;
+pub mod work;

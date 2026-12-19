@@ -84,6 +84,7 @@ fn main() {
     let novel_ui = ui_state.clone();
     let custom_ui = ui_state.clone();
     let boss_ui = ui_state.clone();
+    let work_ui = ui_state.clone();
     let store = start_scheduler(
         config.clone(),
         move |market| {
@@ -97,6 +98,9 @@ fn main() {
         },
         move |boss_key| {
             boss_ui.sync_boss_key_config(boss_key);
+        },
+        move |work| {
+            let _ = work_ui.update_work_config(work, false);
         },
     );
     let update_manager = Arc::new(UpdateManager::new());

@@ -190,6 +190,31 @@ impl SettingsView {
         self.change_provider(cx, provider_id, change);
     }
 
+    pub(super) fn commit_provider_base_url(
+        &mut self,
+        cx: &mut Context<Self>,
+        provider_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            crate::core::custom::validate_url(trimmed)?;
+        }
+        let exists = self
+            .ui_state
+            .config_snapshot()
+            .providers
+            .iter()
+            .any(|provider| provider.id() == provider_id && provider.supports_base_url());
+        if !exists {
+            return Ok(());
+        }
+        self.change_provider(cx, provider_id, |provider| {
+            provider.set_base_url(Some(text.to_string()));
+        });
+        Ok(())
+    }
+
     fn next_provider_id(providers: &[ProviderConfig], prefix: &str) -> String {
         let mut index = 1;
         loop {
@@ -229,6 +254,9 @@ impl SettingsView {
     fn remove_provider(&mut self, provider_id: &str, cx: &mut Context<Self>) {
         match self.ui_state.remove_provider_config(provider_id) {
             Ok(true) => {
+                self.reset_validated_field(&ValidatedField::ProviderBaseUrl {
+                    provider_id: provider_id.to_string(),
+                });
                 self.expanded_providers.remove(provider_id);
                 self.provider_test_results
                     .lock()
@@ -533,6 +561,12 @@ impl SettingsView {
         let providers_title = crate::tr!("settings.tokens.providers").into_owned();
         let test_results = Arc::clone(&self.provider_test_results);
         let test_pending = Arc::clone(&self.provider_test_pending);
+        let base_url_error = self.field_error(
+            &ValidatedField::ProviderBaseUrl {
+                provider_id: provider.id().to_string(),
+            }
+            .error_key(),
+        );
 
         SettingItem::render(move |_, window, cx| {
             let id = provider.id().to_string();
@@ -863,18 +897,18 @@ impl SettingsView {
                 if provider.supports_base_url() {
                     let label = crate::tr!("settings.tokens.base_url").into_owned();
                     let aria_label = format!("{display_name} {label}");
-                    let base_input = bound_provider_input(
+                    let base_input = bound_validated_input(
                         window,
                         cx,
-                        "base-url".to_string(),
-                        &id,
+                        ValidatedField::ProviderBaseUrl {
+                            provider_id: id.clone(),
+                        },
                         provider.base_url().unwrap_or("").to_string(),
                         aria_label,
                         provider.default_base_url().map(str::to_string),
+                        false,
+                        base_url_error.clone(),
                         weak.clone(),
-                        |provider, value| {
-                            provider.set_base_url(Some(value.to_string()));
-                        },
                     );
                     container = container.child(provider_labeled_row(label, base_input));
                 }

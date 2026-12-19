@@ -8,6 +8,7 @@ use super::alerts::{self, AlertConfig, AlertEvent};
 use super::custom::{self, CustomConfig, CustomSnapshot};
 use super::market::{self, MarketConfig, Quote};
 use super::novel::{NovelConfig, NovelReader, NovelView, use_taskbar_fit};
+use super::work::{self, WorkCalendar, WorkConfig, WorkSnapshot};
 
 use crate::core::config::{AppConfig, BossKeyConfig};
 use crate::core::logging;
@@ -29,6 +30,9 @@ pub struct ContentLayoutInfo {
     pub novel_chars: usize,
     pub custom_rows: usize,
     pub custom_chars: usize,
+    pub work_panel: bool,
+    pub work_earned: bool,
+    pub work_taskbar: bool,
     pub latest_updated_at: i64,
 }
 
@@ -180,6 +184,8 @@ pub struct SnapshotStore {
     pub novel: watch::Sender<NovelConfig>,
     novel_reader: Mutex<NovelReader>,
     novel_turn_epoch: AtomicU64,
+    pub work: watch::Sender<WorkConfig>,
+    work_calendar: RwLock<WorkCalendar>,
     pub runtime: std::sync::OnceLock<tokio::runtime::Handle>,
 }
 
@@ -216,6 +222,8 @@ impl SnapshotStore {
             novel: watch::channel(NovelConfig::default()).0,
             novel_reader: Mutex::new(NovelReader::new(novel_progress_path)),
             novel_turn_epoch: AtomicU64::new(0),
+            work: watch::channel(WorkConfig::default()).0,
+            work_calendar: RwLock::new(work::load_calendar(&work::holiday_cache_path())),
             runtime: Default::default(),
         });
         store.reset_providers(providers);
@@ -475,7 +483,55 @@ impl SnapshotStore {
             .flush_if_due();
     }
 
-    /// 统计当前范围下四数据源的可展示项（空态、布局指纹与高度估算共用）
+    pub fn work_calendar_snapshot(&self) -> WorkCalendar {
+        self.work_calendar
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 写入更新后的节假日缓存（仅本地）并递增版本刷新展示
+    pub fn apply_work_calendar(&self, calendar: WorkCalendar) {
+        {
+            let mut guard = self
+                .work_calendar
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard == calendar {
+                return;
+            }
+            *guard = calendar;
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn apply_work_config(&self, cfg: WorkConfig) {
+        let changed = *self.work.borrow() != cfg;
+        self.work.send_replace(cfg);
+        if changed {
+            self.version.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn work_snapshot_now(&self) -> WorkSnapshot {
+        let cfg = self.work.borrow().clone();
+        let calendar = self
+            .work_calendar
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        work::compute_snapshot(&cfg, &calendar, chrono::Local::now())
+    }
+
+    pub fn today_earned_now(&self) -> Option<f64> {
+        let cfg = self.work.borrow().clone();
+        let calendar = self
+            .work_calendar
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        work::compute_today_earned(&cfg, &calendar, chrono::Local::now())
+    }
+
+    /// 统计当前范围下数据源与打工人组件的可展示项（空态、布局指纹与高度估算共用）
     pub fn content_layout(&self, scope: ContentScope) -> ContentLayoutInfo {
         let snapshots = self.list();
         let tokens_rows = if self.tokens_enabled() {
@@ -530,6 +586,7 @@ impl SnapshotStore {
             .visible_text(scope == ContentScope::Taskbar)
             .map(|text| text.chars().count())
             .unwrap_or(0);
+        let work_cfg = self.work.borrow().clone();
         let latest_updated_at = snapshots
             .iter()
             .map(|s| s.updated_at)
@@ -542,6 +599,9 @@ impl SnapshotStore {
             novel_chars,
             custom_rows,
             custom_chars,
+            work_panel: scope == ContentScope::Panel && work_cfg.show_in_panel,
+            work_earned: scope == ContentScope::Panel && work_cfg.earned_visible_on_panel(),
+            work_taskbar: scope == ContentScope::Taskbar && work_cfg.show_in_taskbar,
             latest_updated_at,
         }
     }
@@ -889,6 +949,7 @@ pub fn start_scheduler(
     on_novel_reload: impl Fn(NovelConfig) + Send + 'static,
     on_custom_reload: impl Fn(CustomConfig) + Send + 'static,
     on_boss_key_reload: impl Fn(BossKeyConfig) + Send + 'static,
+    on_work_reload: impl Fn(WorkConfig) + Send + 'static,
 ) -> Arc<SnapshotStore> {
     let initial = if config.tokens.enabled {
         build_providers(&config.providers)
@@ -902,6 +963,7 @@ pub fn start_scheduler(
     store.alerts.send_replace(config.alerts.clone());
     store.boss_key.send_replace(config.boss_key.clone());
     store.apply_novel_config(config.novel.clone());
+    store.work.send_replace(config.work.clone());
     let store_bg = Arc::clone(&store);
 
     std::thread::Builder::new()
@@ -920,6 +982,7 @@ pub fn start_scheduler(
                 tokio::spawn(market::run(store_bg.clone(), store_bg.market.subscribe()));
                 tokio::spawn(custom::run(store_bg.clone(), store_bg.custom.subscribe()));
                 tokio::spawn(alerts::run(store_bg.clone(), store_bg.alerts.subscribe()));
+                tokio::spawn(work::run(store_bg.clone(), store_bg.work.subscribe()));
                 tokio::spawn(run_novel_auto_loop(store_bg.clone()));
                 let mut provider_config = config.providers;
                 let config_path = AppConfig::config_path();
@@ -967,6 +1030,11 @@ pub fn start_scheduler(
                     if current_boss != reloaded.boss_key {
                         on_boss_key_reload(reloaded.boss_key.clone());
                         store_bg.boss_key.send_replace(reloaded.boss_key);
+                    }
+                    let current_work = store_bg.work.borrow().clone();
+                    if current_work != reloaded.work {
+                        on_work_reload(reloaded.work.clone());
+                        store_bg.apply_work_config(reloaded.work.clone());
                     }
                     let tokens_was = store_bg.tokens_enabled();
                     if provider_config == reloaded.providers && tokens_was == reloaded.tokens.enabled {

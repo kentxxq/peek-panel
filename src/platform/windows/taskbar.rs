@@ -250,6 +250,7 @@ struct PaintState {
     last_light: Option<bool>,
     last_store_ver: u64,
     last_ui_ver: u64,
+    last_cells: Vec<StripCell>,
 }
 
 unsafe fn run_taskbar_loop(
@@ -605,7 +606,7 @@ fn layout_and_paint(
     let max_slot_w = planner.max_available_slot_width(&slot_query);
     let remaining_slot_w = (max_slot_w - pad_x * 2 - extra_width).max(0);
 
-    // 四源单元格顺序：小说优先首位 -> 自定义置顶 -> 股票置顶 -> Token
+    // 单元格顺序：小说优先首位 -> 打工人倒计时优先占一格 -> 自定义置顶 -> 股票置顶 -> Token
     let mut cells = Vec::new();
     let novel_view = store.novel_view();
     if max_items > 0
@@ -650,6 +651,11 @@ fn layout_and_paint(
                 wrap: lines >= 2,
             },
         }));
+    }
+    let work_cfg = store.work.borrow().clone();
+    if cells.len() < max_items && work_cfg.show_in_taskbar {
+        let work_snapshot = store.work_snapshot_now();
+        cells.push(StripCell::Work(work_snapshot.text));
     }
     let custom_cfg = store.custom.borrow().clone();
     let custom_snaps = store.custom_snapshots();
@@ -777,17 +783,19 @@ fn layout_and_paint(
     }
 
     let light = is_taskbar_light_theme();
+    let visible_count = items.min(cells.len()).min(widths.len());
+    let visible_cells = &cells[..visible_count];
     let need_paint = !was_visible
         || size_changed
         || items != paint_state.last_items
         || paint_state.last_light != Some(light)
         || store_ver != paint_state.last_store_ver
-        || ui_ver != paint_state.last_ui_ver;
+        || ui_ver != paint_state.last_ui_ver
+        || paint_state.last_cells.as_slice() != visible_cells;
 
     paint_state.last_geom = Some(geom);
     if need_paint {
-        let visible_cells = &cells[..items.min(cells.len())];
-        let visible_widths = &widths[..items.min(widths.len())];
+        let visible_widths = &widths[..visible_count];
         paint_layered_strip(
             hwnd,
             strip_w,
@@ -804,6 +812,7 @@ fn layout_and_paint(
         paint_state.last_light = Some(light);
         paint_state.last_store_ver = store_ver;
         paint_state.last_ui_ver = ui_ver;
+        paint_state.last_cells = visible_cells.to_vec();
     }
 }
 
@@ -826,33 +835,38 @@ enum ProviderIconKind {
     Generic,
 }
 
+#[derive(Clone, PartialEq)]
 struct TokenCell {
     icon: ProviderIconKind,
     display: TokenDisplay,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct NovelLayout {
     width: i32,
     font_size: f32,
     wrap: bool,
 }
 
+#[derive(Clone, PartialEq)]
 struct NovelCell {
     text: String,
     layout: NovelLayout,
 }
 
+#[derive(Clone, PartialEq)]
 struct CustomCell {
     text: String,
     stale: bool,
 }
 
+#[derive(Clone, PartialEq)]
 enum StripCell {
     Novel(NovelCell),
     Custom(CustomCell),
     Token(TokenCell),
     Stock(StockDisplay),
+    Work(String),
     Empty(String),
 }
 
@@ -1509,7 +1523,9 @@ fn measure_cell_width(
     };
     let total = match cell {
         StripCell::Novel(novel) => novel.layout.width.max(1) as f32,
-        StripCell::Empty(text) => measure(text, m.font_name, DWRITE_FONT_WEIGHT_MEDIUM),
+        StripCell::Empty(text) | StripCell::Work(text) => {
+            measure(text, m.font_name, DWRITE_FONT_WEIGHT_MEDIUM)
+        }
         StripCell::Custom(custom) => {
             let gap = if custom.stale {
                 warning_triangle_size(m) + m.text_gap * 0.5
@@ -2493,7 +2509,7 @@ fn draw_strip_d2d(
                 StripCell::Custom(custom) => {
                     ctx.draw_custom_cell(custom, cell_x, cell_w, h as f32)
                 }
-                StripCell::Empty(text) => {
+                StripCell::Empty(text) | StripCell::Work(text) => {
                     ctx.draw_plain_cell(text, cell_x, cell_w, h as f32, ctx.solid(ctx.colors.val_rgb))
                 }
                 StripCell::Token(token) => {

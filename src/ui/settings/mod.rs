@@ -58,17 +58,18 @@ mod novel;
 mod overlay;
 mod taskbar;
 mod tokens;
+mod work;
 use components::*;
 
-/// Windows 下多一个任务栏页，侧栏 4 个数据源页后关于页下标为 7（非 Windows 为 6）
+/// Windows 下多一个任务栏页；打工人页归入数据源分组，侧栏 5 个数据源页后关于页下标为 8（非 Windows 为 7）
 #[cfg(target_os = "windows")]
 const fn about_page_ix() -> usize {
-    7
+    8
 }
 
 #[cfg(not(target_os = "windows"))]
 const fn about_page_ix() -> usize {
-    6
+    7
 }
 
 /// 延迟滑动条类型（索引对应 SettingsView::delay_sliders 下标）
@@ -240,6 +241,10 @@ pub struct SettingsView {
     pending_market_refreshes: Vec<u64>,
     /// 设置页手动检查更新/下载的后台完成结果
     manual_update_outcomes: Arc<Mutex<Vec<ManualUpdateOutcome>>>,
+    /// 输入校验错误（按字段稳定 key 保存，跨重绘保留，合法后清除）
+    field_errors: HashMap<String, FieldError>,
+    /// 待防抖提交的合法输入状态（失焦/回车立即提交并取消）
+    pending_validated_fields: HashMap<String, PendingValidatedField>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -508,6 +513,8 @@ impl SettingsView {
                     }
                     view.pending_market_refreshes = remaining_market;
 
+                    view.flush_validated_fields(cx);
+
                     let toasts: Vec<ToastMessage> = view.pending_toasts.drain(..).collect();
                     for toast in toasts {
                         notifications::push_toast(window, cx, toast);
@@ -561,6 +568,8 @@ impl SettingsView {
             pending_quota_refreshes: Vec::new(),
             pending_market_refreshes: Vec::new(),
             manual_update_outcomes,
+            field_errors: HashMap::new(),
+            pending_validated_fields: HashMap::new(),
             _subscriptions: vec![
                 search_sub,
                 opacity_sub,
@@ -715,6 +724,7 @@ impl Render for SettingsView {
         let overlay_page = self.overlay_page(window, cx);
         #[cfg(target_os = "windows")]
         let taskbar_page = self.taskbar_page(window, cx);
+        let work_page = self.work_page(window, cx);
         let providers_page = self.providers_page(cx);
         let market_page = self.market_page(window, cx);
         let novel_page = self.novel_page(window, cx);
@@ -729,7 +739,7 @@ impl Render for SettingsView {
             general_section = general_section.page(taskbar_page);
         }
         let data_section = SettingSection::new(crate::tr!("settings.section.data").into_owned())
-            .pages([providers_page, market_page, novel_page, custom_page]);
+            .pages([providers_page, market_page, novel_page, custom_page, work_page]);
         let system_section = SettingSection::new(crate::tr!("settings.section.system").into_owned())
             .page(about_page);
 

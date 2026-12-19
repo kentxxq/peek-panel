@@ -1154,6 +1154,8 @@ pub struct AppConfig {
     pub novel: super::novel::NovelConfig,
     #[serde(default)]
     pub custom: super::custom::CustomConfig,
+    #[serde(default)]
+    pub work: super::work::WorkConfig,
     pub overlay: OverlayConfig,
     pub dock: DockConfig,
     pub hover: HoverConfig,
@@ -1176,6 +1178,7 @@ impl Default for AppConfig {
             market: Default::default(),
             novel: Default::default(),
             custom: Default::default(),
+            work: Default::default(),
             overlay: OverlayConfig::default(),
             dock: DockConfig::default(),
             hover: HoverConfig::default(),

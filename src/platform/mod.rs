@@ -85,6 +85,9 @@ pub fn content_layout_signature(info: &ContentLayoutInfo) -> u64 {
     info.novel_chars.hash(&mut hasher);
     info.custom_rows.hash(&mut hasher);
     info.custom_chars.hash(&mut hasher);
+    info.work_panel.hash(&mut hasher);
+    info.work_earned.hash(&mut hasher);
+    info.work_taskbar.hash(&mut hasher);
     info.is_empty().hash(&mut hasher);
     (info.latest_updated_at > 0).hash(&mut hasher);
     hasher.finish()
@@ -147,6 +150,9 @@ fn fallback_content_info(cfg: &AppConfig, snapshots: &[QuotaSnapshot]) -> Conten
             0
         },
         custom_chars: 0,
+        work_panel: cfg.work.show_in_panel,
+        work_earned: cfg.work.earned_visible_on_panel(),
+        work_taskbar: false,
         latest_updated_at: snapshots.iter().map(|s| s.updated_at).max().unwrap_or(0),
     }
 }
@@ -174,6 +180,7 @@ pub fn estimate_board_logical_height_with_content(
         info,
         cfg.overlay.show_header,
         cfg.overlay.text_only,
+        true,
     )
 }
 
@@ -192,6 +199,7 @@ pub fn estimate_board_logical_height(
         &info,
         cfg.overlay.show_header,
         cfg.overlay.text_only,
+        true,
     )
 }
 
@@ -201,12 +209,14 @@ fn estimate_expanded_logical_height(
     info: &ContentLayoutInfo,
     show_header: bool,
     text_only: bool,
+    include_work: bool,
 ) -> i32 {
     let header_h = if show_header { 24 } else { 0 };
     let Some(list) = snapshots else {
         return cfg.overlay.expanded_height;
     };
-    if info.is_empty() {
+    let has_work = include_work && (info.work_panel || info.work_earned);
+    if info.is_empty() && !has_work {
         // 空态：内边距 + 居中「暂无内容」占位高度 + 外层边框
         let padding = if text_only { 16 } else { 20 };
         return (header_h + padding + EMPTY_CONTENT_HEIGHT + 2).max(96);
@@ -227,6 +237,21 @@ fn estimate_expanded_logical_height(
     };
     let custom_h = if info.custom_rows > 0 {
         info.custom_rows as i32 * if text_only { 24 } else { 54 }
+    } else {
+        0
+    };
+    let work_h = if has_work {
+        if info.work_panel {
+            if text_only {
+                18 + if info.work_earned { 18 } else { 0 }
+            } else {
+                44 + if info.work_earned { 20 } else { 0 }
+            }
+        } else if text_only {
+            18
+        } else {
+            30
+        }
     } else {
         0
     };
@@ -263,7 +288,7 @@ fn estimate_expanded_logical_height(
     } else {
         header_h + if text_only { 12 } else { 16 }
     };
-    base += market_h + novel_h + custom_h;
+    base += market_h + novel_h + custom_h + work_h;
     if !text_only && token_h > 0 {
         let min_h = if show_header {
             cfg.overlay.expanded_height.min(220)
@@ -288,7 +313,7 @@ pub fn estimate_tray_card_logical_height_with_content(
     snapshots: Option<&[QuotaSnapshot]>,
     info: &ContentLayoutInfo,
 ) -> i32 {
-    estimate_expanded_logical_height(cfg, snapshots, info, true, false)
+    estimate_expanded_logical_height(cfg, snapshots, info, true, false, false)
 }
 
 /// 根据当前数据源快照估算托盘 / 任务栏悬停卡片逻辑高度（兼容旧入口）
@@ -301,7 +326,7 @@ pub fn estimate_tray_card_logical_height(
         return cfg.overlay.expanded_height;
     };
     let info = fallback_content_info(cfg, list);
-    estimate_expanded_logical_height(cfg, snapshots, &info, true, false)
+    estimate_expanded_logical_height(cfg, snapshots, &info, true, false, false)
 }
 
 /// 主展板固定透明画布内的对齐方式与目标逻辑尺寸
@@ -967,6 +992,26 @@ impl UiRuntimeState {
         }
         cfg.alerts = clamped;
         let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result
+    }
+
+    pub fn update_work_config(
+        &self,
+        work: crate::core::work::WorkConfig,
+        persist: bool,
+    ) -> Result<(), String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.work == work && !persist {
+            return Ok(());
+        }
+        cfg.work = work;
+        let save_result = if persist {
+            cfg.save().map_err(|err| err.to_string())
+        } else {
+            Ok(())
+        };
         drop(cfg);
         self.bump();
         save_result

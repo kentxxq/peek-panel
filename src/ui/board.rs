@@ -108,6 +108,45 @@ impl BoardView {
         })
         .detach();
 
+        // 分钟/秒级局部重绘：仅在展板可见且打工人组件显示时唤醒，隐藏时停止无用重绘
+        let tick_store = Arc::clone(&store);
+        let tick_ui = Arc::clone(&ui_state);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            loop {
+                let panel_visible = tick_ui.is_overlay_enabled()
+                    && tick_ui.display_state() != BoardDisplayState::DockedEdge;
+                let cfg = tick_store.work.borrow().clone();
+                let countdown_visible = cfg.show_in_panel;
+                let earn_visible = cfg.earned_visible_on_panel();
+                let visible = panel_visible && (countdown_visible || earn_visible);
+                let delay_ms = if visible {
+                    let now_ms = chrono::Local::now().timestamp_millis();
+                    if earn_visible {
+                        (1000 - now_ms.rem_euclid(1000)).clamp(50, 1000)
+                    } else {
+                        (60_000 - now_ms.rem_euclid(60_000)).clamp(50, 60_000)
+                    }
+                } else {
+                    1000
+                };
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(delay_ms as u64))
+                    .await;
+                if tick_ui.is_quit_requested() {
+                    break;
+                }
+                let cfg = tick_store.work.borrow().clone();
+                let panel_visible = tick_ui.is_overlay_enabled()
+                    && tick_ui.display_state() != BoardDisplayState::DockedEdge;
+                let visible =
+                    panel_visible && (cfg.show_in_panel || cfg.earned_visible_on_panel());
+                if visible && this.update(cx, |_view, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         let last_store_ver = store.version();
         let last_ui_ver = ui_state.ui_version();
         let initial_mode = ui_state.display_state();
@@ -168,6 +207,7 @@ impl Render for BoardView {
         let peak = self.cached_peak;
         let content_info = self.store.content_layout(ContentScope::Panel);
         let custom_snapshots = self.store.custom_snapshots();
+        let work_cfg = self.store.work.borrow().clone();
 
         let viewport = window.viewport_size();
         let vp_w = f32::from(viewport.width);
@@ -533,7 +573,10 @@ impl Render for BoardView {
 
             match content_mode {
                 BoardDisplayState::Expanded => {
-                    if content_info.is_empty() {
+                    if content_info.is_empty()
+                        && !content_info.work_panel
+                        && !content_info.work_earned
+                    {
                         content = content.child(theme::empty_state(palette));
                     } else {
                         for snap in &self.cached_snapshots {
@@ -552,6 +595,24 @@ impl Render for BoardView {
                             .children(super::novel::panel_items(&self.store, palette, text_only, bg_opacity));
                         content = content
                             .children(super::custom::panel_items(&self.store, palette, text_only, bg_opacity));
+                        if content_info.work_panel || content_info.work_earned {
+                            let work_snapshot = content_info
+                                .work_panel
+                                .then(|| self.store.work_snapshot_now());
+                            let today_earned = if work_cfg.earned_visible_on_panel() {
+                                self.store.today_earned_now()
+                            } else {
+                                None
+                            };
+                            content = content.child(super::work::panel_card(
+                                &work_cfg,
+                                work_snapshot.as_ref(),
+                                today_earned,
+                                palette,
+                                text_only,
+                                bg_opacity,
+                            ));
+                        }
                     }
                 }
                 BoardDisplayState::DockedEdge => {}
