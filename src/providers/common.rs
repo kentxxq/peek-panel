@@ -4,7 +4,7 @@ use reqwest::StatusCode;
 use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
-use crate::providers::{format_error_chain, parse_timestamp, sort_quota_windows};
+use crate::providers::{QuotaProvider, format_http_error, parse_timestamp, sort_quota_windows};
 
 pub(crate) const DEFAULT_USER_AGENT: &str = concat!("peek-panel/", env!("CARGO_PKG_VERSION"));
 
@@ -29,30 +29,42 @@ pub(crate) fn classify_status(status: StatusCode) -> Result<(), ProviderStatus> 
     }
 }
 
-pub(crate) async fn request_json(
-    response: Result<reqwest::Response, reqwest::Error>,
-) -> Result<Value, ProviderStatus> {
-    let response = response.map_err(|err| {
-        ProviderStatus::Error(
-            crate::tr!(
-                "provider.request_failed",
-                error = format_error_chain(&err)
-            )
-            .into_owned(),
-        )
-    })?;
-    if let Err(status) = classify_status(response.status()) {
-        return Err(status);
-    }
-    response.json::<Value>().await.map_err(|err| {
-        ProviderStatus::Error(
-            crate::tr!(
-                "provider.response_json_failed",
-                error = format_error_chain(&err)
-            )
-            .into_owned(),
-        )
+pub(crate) fn error_snapshot(provider: &dyn QuotaProvider, status: ProviderStatus) -> QuotaSnapshot {
+    QuotaSnapshot::error(provider.id(), provider.display_name(), status)
+}
+
+pub(crate) fn bearer_get(client: &reqwest::Client, url: &str, token: &str) -> reqwest::RequestBuilder {
+    client.get(url).bearer_auth(token).header("Accept", "application/json")
+}
+
+pub(crate) fn request_error(err: reqwest::Error) -> String {
+    crate::tr!("provider.request_failed", error = format_http_error(err)).into_owned()
+}
+
+pub(crate) async fn decode_json(response: reqwest::Response) -> Result<Value, String> {
+    response.json().await.map_err(|err| {
+        crate::tr!("provider.response_json_failed", error = format_http_error(err)).into_owned()
     })
+}
+
+pub(crate) async fn request_json(
+    response: Result<reqwest::Response, String>,
+) -> Result<Value, ProviderStatus> {
+    let response = response.map_err(ProviderStatus::Error)?;
+    classify_status(response.status())?;
+    decode_json(response).await.map_err(ProviderStatus::Error)
+}
+
+pub(crate) async fn fetch_usage(
+    provider: &dyn QuotaProvider,
+    request: reqwest::RequestBuilder,
+    parse: fn(&str, &str, &Value) -> QuotaSnapshot,
+) -> QuotaSnapshot {
+    let response = request.send().await.map_err(request_error);
+    match request_json(response).await {
+        Ok(body) => parse(provider.id(), provider.display_name(), &body),
+        Err(status) => error_snapshot(provider, status),
+    }
 }
 
 pub(crate) fn no_quota_data_status() -> ProviderStatus {

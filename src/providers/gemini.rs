@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
 use crate::providers::common::{
-    build_client, finalize_snapshot, get_first_f64, get_first_str, get_first_timestamp,
-    request_json, value_as_f64,
+    build_client, error_snapshot, fetch_usage,
+    finalize_snapshot, get_first_f64, get_first_str, get_first_timestamp, value_as_f64,
 };
 use crate::providers::{BoxFuture, QuotaProvider, resolve_secret_value};
 
@@ -144,26 +144,16 @@ impl GeminiProvider {
 
     async fn fetch_inner(&self) -> QuotaSnapshot {
         let Some(token) = self.resolve_token().await else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::AuthMissing,
-            );
+            return error_snapshot(self, ProviderStatus::AuthMissing);
         };
-        let response = self
+        let request = self
             .client
             .post(&self.usage_url)
             .bearer_auth(token)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .body("{}")
-            .send()
-            .await;
-        let body = match request_json(response).await {
-            Ok(body) => body,
-            Err(status) => return QuotaSnapshot::error(&self.id, &self.display_name, status),
-        };
-        parse_gemini_usage(&self.id, &self.display_name, &body)
+            .body("{}");
+        fetch_usage(self, request, parse_gemini_usage).await
     }
 }
 

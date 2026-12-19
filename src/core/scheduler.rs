@@ -13,7 +13,7 @@ use super::work::{self, WorkCalendar, WorkConfig, WorkSnapshot};
 use crate::core::config::{AppConfig, BossKeyConfig};
 use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
-use crate::providers::{QuotaProvider, build_providers};
+use crate::providers::{QuotaProvider, build_providers, redact_sensitive_text};
 
 /// 内容布局统计范围（面板/悬停卡片 vs Windows 任务栏）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,7 +386,7 @@ impl SnapshotStore {
     }
 
     pub fn novel_view(&self) -> NovelView {
-        let cfg = self.novel.borrow().clone();
+        let cfg = self.novel.borrow();
         self.novel_reader
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -533,77 +533,64 @@ impl SnapshotStore {
 
     /// 统计当前范围下数据源与打工人组件的可展示项（空态、布局指纹与高度估算共用）
     pub fn content_layout(&self, scope: ContentScope) -> ContentLayoutInfo {
-        let snapshots = self.list();
-        let tokens_rows = if self.tokens_enabled() {
-            if scope == ContentScope::Taskbar {
-                snapshots.len()
-            } else {
-                snapshots.len()
+        let mut info = ContentLayoutInfo::default();
+        let mut latest = None;
+        let taskbar = scope == ContentScope::Taskbar;
+        if let Ok(order) = self.order.read()
+            && let Ok(snapshots) = self.snapshots.read()
+        {
+            for snapshot in order.iter().filter_map(|id| snapshots.get(id)) {
+                info.tokens_rows += 1;
+                latest = latest.max(Some(snapshot.updated_at));
             }
-        } else {
-            0
-        };
-        let market_cfg = self.market.borrow().clone();
-        let market_rows = if market_cfg.enabled {
-            match scope {
-                ContentScope::Panel => market_cfg.watchlist.len(),
-                ContentScope::Taskbar => market_cfg.watchlist.iter().filter(|s| s.taskbar).count(),
-            }
-        } else {
-            0
-        };
-        let custom_cfg = self.custom.borrow().clone();
-        let custom_srcs: Vec<&custom::CustomSourceConfig> = if custom_cfg.enabled {
-            custom_cfg
-                .sources
-                .iter()
-                .filter(|s| s.enabled && (scope == ContentScope::Panel || s.taskbar))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let custom_rows = custom_srcs.len();
-        let custom_snaps = self.custom_snapshots();
-        let custom_chars = custom_srcs
-            .iter()
-            .map(|source| {
-                let value_chars = custom_snaps
-                    .iter()
-                    .find(|snap| snap.source_id == source.id)
-                    .and_then(|snap| snap.value.as_deref())
-                    .map(|v| v.chars().count())
-                    .unwrap_or(1);
-                value_chars + source.prefix.chars().count() + source.suffix.chars().count()
-            })
-            .sum();
-        let novel_cfg = self.novel.borrow().clone();
-        let reader = self
-            .novel_reader
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let view = reader.view(&novel_cfg);
-        let novel_chars = view
-            .visible_text(scope == ContentScope::Taskbar)
-            .map(|text| text.chars().count())
-            .unwrap_or(0);
-        let work_cfg = self.work.borrow().clone();
-        let latest_updated_at = snapshots
-            .iter()
-            .map(|s| s.updated_at)
-            .chain(custom_snaps.iter().map(|s| s.updated_at))
-            .max()
-            .unwrap_or(0);
-        ContentLayoutInfo {
-            tokens_rows,
-            market_rows,
-            novel_chars,
-            custom_rows,
-            custom_chars,
-            work_panel: scope == ContentScope::Panel && work_cfg.show_in_panel,
-            work_earned: scope == ContentScope::Panel && work_cfg.earned_visible_on_panel(),
-            work_taskbar: scope == ContentScope::Taskbar && work_cfg.show_in_taskbar,
-            latest_updated_at,
         }
+        if !self.tokens_enabled() {
+            info.tokens_rows = 0;
+        }
+
+        {
+            let market = self.market.borrow();
+            if market.enabled {
+                info.market_rows = match scope {
+                    ContentScope::Panel => market.watchlist.len(),
+                    ContentScope::Taskbar => market.watchlist.iter().filter(|s| s.taskbar).count(),
+                };
+            }
+        }
+
+        {
+            let custom = self.custom.borrow();
+            let guard = self.custom_snapshots.read().ok();
+            let snapshots = guard.as_deref().map(Vec::as_slice).unwrap_or_default();
+            // 更新时间覆盖全部快照，行数和字符数只统计当前范围可见的源。
+            let mut by_id = HashMap::new();
+            for snapshot in snapshots {
+                latest = latest.max(Some(snapshot.updated_at));
+                if custom.enabled {
+                    by_id.entry(snapshot.source_id.as_str()).or_insert(snapshot);
+                }
+            }
+            if custom.enabled {
+                for source in custom.sources.iter().filter(|s| s.enabled && (!taskbar || s.taskbar)) {
+                    let value = by_id.get(source.id.as_str()).and_then(|s| s.value.as_deref());
+                    info.custom_rows += 1;
+                    info.custom_chars += source.prefix.chars().count()
+                        + value.map_or(1, |v| v.chars().count())
+                        + source.suffix.chars().count();
+                }
+            }
+        }
+
+        info.novel_chars = self
+            .novel_view()
+            .visible_text(taskbar)
+            .map_or(0, |text| text.chars().count());
+        let work = self.work.borrow();
+        info.work_panel = !taskbar && work.show_in_panel;
+        info.work_earned = !taskbar && work.earned_visible_on_panel();
+        info.work_taskbar = taskbar && work.show_in_taskbar;
+        info.latest_updated_at = latest.unwrap_or(0);
+        info
     }
 
     #[allow(dead_code)]
@@ -1131,7 +1118,7 @@ async fn run_provider_loop(provider: Box<dyn QuotaProvider>, store: Arc<Snapshot
     }
 }
 
-/// 单行记录每次轮询结果：成功附主指标与窗口摘要，失败附完整错误原因
+/// 单行记录每次轮询结果：成功附主指标与窗口摘要，失败附脱敏错误原因
 fn log_poll_result(provider_id: &str, snapshot: &QuotaSnapshot, elapsed_ms: u128) {
     let status_label = match &snapshot.status {
         ProviderStatus::Ok => "ok",
@@ -1166,7 +1153,7 @@ fn log_poll_result(provider_id: &str, snapshot: &QuotaSnapshot, elapsed_ms: u128
         logging::info(line);
     } else {
         if let ProviderStatus::Error(reason) = &snapshot.status {
-            line.push_str(&format!(" error={reason}"));
+            line.push_str(&format!(" error={}", redact_sensitive_text(reason)));
         }
         logging::warn(line);
     }

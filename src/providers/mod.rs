@@ -31,206 +31,73 @@ pub trait QuotaProvider: Send + Sync {
 
 /// 根据单个配置构建数据源实例（忽略 enabled 标记，供设置页测试连接复用）
 pub fn build_provider(cfg: &ProviderConfig) -> Option<Box<dyn QuotaProvider>> {
-    match cfg {
-        ProviderConfig::Codex {
-            id,
-            display_name,
-            poll_interval_secs,
-            auth_path,
-            ..
-        } => Some(Box::new(codex::CodexProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            auth_path.clone(),
-        ))),
-        ProviderConfig::Agy {
-            id,
-            display_name,
-            poll_interval_secs,
-            binary,
-            show_claude_pool,
-            ..
-        } => Some(Box::new(agy::AgyProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            binary.clone(),
-            *show_claude_pool,
-        ))),
-        ProviderConfig::OpenCode {
-            id,
-            display_name,
-            poll_interval_secs,
-            db_path,
-            daily_budget_usd,
-            daily_token_budget,
-            ..
-        } => Some(Box::new(opencode::OpenCodeProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            db_path.clone(),
-            *daily_budget_usd,
-            *daily_token_budget,
-        ))),
-        ProviderConfig::Command {
-            id,
-            display_name,
-            poll_interval_secs,
-            program,
-            args,
-            ..
-        } => Some(Box::new(generic::CommandProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            program.clone(),
-            args.clone(),
-        ))),
-        ProviderConfig::Http {
-            id,
-            display_name,
-            poll_interval_secs,
-            url,
-            headers,
-            used_percent_path,
-            reset_at_path,
-            ..
-        } => Some(Box::new(generic::HttpProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            url.clone(),
-            headers.clone(),
-            used_percent_path.clone(),
-            reset_at_path.clone(),
-        ))),
-        ProviderConfig::Glm {
-            id,
-            display_name,
-            poll_interval_secs,
-            region,
-            api_key,
-            base_url,
-            ..
-        } => Some(Box::new(glm::GlmProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            *region,
-            api_key.clone(),
-            base_url.clone(),
-        ))),
-        ProviderConfig::Kimi {
-            id,
-            display_name,
-            poll_interval_secs,
-            api_key,
-            base_url,
-            ..
-        } => Some(Box::new(kimi::KimiProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            api_key.clone(),
-            base_url.clone(),
-        ))),
-        ProviderConfig::Minimax {
-            id,
-            display_name,
-            poll_interval_secs,
-            region,
-            api_key,
-            base_url,
-            ..
-        } => Some(Box::new(minimax::MinimaxProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            *region,
-            api_key.clone(),
-            base_url.clone(),
-        ))),
-        ProviderConfig::OpenKodo {
-            id,
-            display_name,
-            poll_interval_secs,
-            api_key,
-            base_url,
-            ..
-        } => Some(Box::new(openkodo::OpenKodoProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            api_key.clone(),
-            base_url.clone(),
-        ))),
-        ProviderConfig::CommandGo {
-            id,
-            display_name,
-            poll_interval_secs,
-            api_key,
-            base_url,
-            ..
-        } => Some(Box::new(commandgo::CommandGoProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            api_key.clone(),
-            base_url.clone(),
-        ))),
-        ProviderConfig::ClaudeCode {
-            id,
-            display_name,
-            poll_interval_secs,
-            api_key,
-            ..
-        } => Some(Box::new(claude_code::ClaudeCodeProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            api_key.clone(),
-        ))),
-        ProviderConfig::Copilot {
-            id,
-            display_name,
-            poll_interval_secs,
-            api_key,
-            ..
-        } => Some(Box::new(copilot::CopilotProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            api_key.clone(),
-        ))),
-        ProviderConfig::Gemini {
-            id,
-            display_name,
-            poll_interval_secs,
-            api_key,
-            ..
-        } => Some(Box::new(gemini::GeminiProvider::new(
-            id.clone(),
-            display_name.clone(),
-            *poll_interval_secs,
-            api_key.clone(),
-        ))),
-    }
+    let id = cfg.id().to_owned();
+    let display_name = cfg.display_name().to_owned();
+    let interval = cfg.poll_interval_secs();
+    Some(match cfg {
+        ProviderConfig::Codex { auth_path, .. } => Box::new(codex::CodexProvider::new(
+            id, display_name, interval, auth_path.clone(),
+        )),
+        ProviderConfig::Agy { binary, show_claude_pool, .. } => Box::new(agy::AgyProvider::new(
+            id, display_name, interval, binary.clone(), *show_claude_pool,
+        )),
+        ProviderConfig::OpenCode { db_path, daily_budget_usd, daily_token_budget, .. } => {
+            Box::new(opencode::OpenCodeProvider::new(
+                id, display_name, interval, db_path.clone(), *daily_budget_usd, *daily_token_budget,
+            ))
+        }
+        ProviderConfig::Command { program, args, .. } => Box::new(generic::CommandProvider::new(
+            id, display_name, interval, program.clone(), args.clone(),
+        )),
+        ProviderConfig::Http { url, headers, used_percent_path, reset_at_path, .. } => {
+            Box::new(generic::HttpProvider::new(
+                id,
+                display_name,
+                interval,
+                url.clone(),
+                headers.clone(),
+                used_percent_path.clone(),
+                reset_at_path.clone(),
+            ))
+        }
+        ProviderConfig::Glm { region, api_key, base_url, .. } => Box::new(glm::GlmProvider::new(
+            id, display_name, interval, *region, api_key.clone(), base_url.clone(),
+        )),
+        ProviderConfig::Kimi { api_key, base_url, .. } => Box::new(kimi::KimiProvider::new(
+            id, display_name, interval, api_key.clone(), base_url.clone(),
+        )),
+        ProviderConfig::Minimax { region, api_key, base_url, .. } => {
+            Box::new(minimax::MinimaxProvider::new(
+                id, display_name, interval, *region, api_key.clone(), base_url.clone(),
+            ))
+        }
+        ProviderConfig::OpenKodo { api_key, base_url, .. } => Box::new(openkodo::OpenKodoProvider::new(
+            id, display_name, interval, api_key.clone(), base_url.clone(),
+        )),
+        ProviderConfig::CommandGo { api_key, base_url, .. } => {
+            Box::new(commandgo::CommandGoProvider::new(
+                id, display_name, interval, api_key.clone(), base_url.clone(),
+            ))
+        }
+        ProviderConfig::ClaudeCode { api_key, .. } => Box::new(claude_code::ClaudeCodeProvider::new(
+            id, display_name, interval, api_key.clone(),
+        )),
+        ProviderConfig::Copilot { api_key, .. } => Box::new(copilot::CopilotProvider::new(
+            id, display_name, interval, api_key.clone(),
+        )),
+        ProviderConfig::Gemini { api_key, .. } => Box::new(gemini::GeminiProvider::new(
+            id, display_name, interval, api_key.clone(),
+        )),
+    })
 }
 
 /// 根据配置构建已启用的数据源实例
 pub fn build_providers(configs: &[ProviderConfig]) -> Vec<Box<dyn QuotaProvider>> {
-    let mut out: Vec<Box<dyn QuotaProvider>> = Vec::new();
-    for cfg in configs {
-        if !cfg.enabled() {
-            continue;
-        }
-        if let Some(provider) = build_provider(cfg) {
-            out.push(provider);
-        }
-    }
-    out
+    configs
+        .iter()
+        .filter(|cfg| cfg.enabled())
+        .filter_map(build_provider)
+        .collect()
 }
 
 /// 展开错误及其 source 链为单行可读文本，便于日志定位 DNS/连接/TLS/代理/超时等底层原因
@@ -245,6 +112,11 @@ pub(crate) fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> Str
         source = cause.source();
     }
     parts.join(" <- ")
+}
+
+/// 去除请求地址后再展开错误链，避免泄露 URL 中的凭据。
+pub(crate) fn format_http_error(err: reqwest::Error) -> String {
+    redact_sensitive_text(&format_error_chain(&err.without_url()))
 }
 
 /// 将 stderr 压缩为单行摘要（折叠空白、截断并做基础凭据脱敏），用于错误文本与日志
@@ -313,13 +185,15 @@ pub fn redact_sensitive_text(text: &str) -> String {
             redact_next = false;
             continue;
         }
+        if token.contains("://") {
+            out.push("[REDACTED_URL]".to_string());
+            continue;
+        }
         let trimmed = token.trim_matches(|c: char| {
             matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
         });
-        if trimmed.eq_ignore_ascii_case("bearer")
-            || trimmed
-                .strip_suffix(':')
-                .is_some_and(|s| s.eq_ignore_ascii_case("bearer"))
+        if trimmed.trim_end_matches(':').rsplit([':', '=']).next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("bearer"))
         {
             out.push(token.to_string());
             redact_next = true;

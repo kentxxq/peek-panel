@@ -8,9 +8,8 @@ use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::command::{self, CommandError};
-use crate::providers::{
-    BoxFuture, QuotaProvider, format_error_chain, parse_timestamp, summarize_stderr,
-};
+use crate::providers::common::{bearer_get, build_client, decode_json, error_snapshot, request_error};
+use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp, summarize_stderr};
 
 const DEFAULT_ORIGIN: &str = "https://opencode.ai";
 
@@ -50,12 +49,6 @@ impl OpenCodeProvider {
         daily_budget_usd: Option<f64>,
         daily_token_budget: Option<u64>,
     ) -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(12))
-            .user_agent(format!("peek-panel/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| Client::new());
-
         Self {
             id,
             display_name,
@@ -63,7 +56,7 @@ impl OpenCodeProvider {
             db_path,
             daily_budget_usd: daily_budget_usd.unwrap_or(20.0).max(0.01),
             daily_token_budget: daily_token_budget.unwrap_or(5_000_000).max(100_000),
-            client,
+            client: build_client(),
         }
     }
 
@@ -93,11 +86,7 @@ impl OpenCodeProvider {
                 match self.fetch_go_direct(&c).await {
                     GoFetchResult::Ok(snap) => return snap,
                     GoFetchResult::RateLimited => {
-                        return QuotaSnapshot::error(
-                            &self.id,
-                            &self.display_name,
-                            ProviderStatus::RateLimited,
-                        );
+                        return error_snapshot(self, ProviderStatus::RateLimited);
                     }
                     GoFetchResult::Unauthorized => {}
                     GoFetchResult::NotSubscribed => {
@@ -114,11 +103,11 @@ impl OpenCodeProvider {
         match self.fetch_go_via_cli().await {
             GoFetchResult::Ok(snap) => snap,
             GoFetchResult::RateLimited => {
-                QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::RateLimited)
+                error_snapshot(self, ProviderStatus::RateLimited)
             }
             GoFetchResult::NotSubscribed => self.fetch_local_sqlite_fallback(db_path).await,
             GoFetchResult::Unauthorized => {
-                QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::AuthMissing)
+                error_snapshot(self, ProviderStatus::AuthMissing)
             }
             GoFetchResult::Error(cli_err) => {
                 if let Some(direct_err) = last_err {
@@ -162,26 +151,14 @@ impl OpenCodeProvider {
 
     async fn fetch_go_direct(&self, cred: &OpenCodeCredential) -> GoFetchResult {
         let url = format!("{}/zen/go/v1/usage", cred.origin);
-        let mut req = self
-            .client
-            .get(&url)
-            .bearer_auth(&cred.token)
-            .header("Accept", "application/json");
+        let mut req = bearer_get(&self.client, &url, &cred.token);
         if let Some(org) = &cred.org_id {
             req = req.header("x-opencode-org-id", org);
         }
 
         let resp = match req.send().await {
-            Ok(r) => r,
-            Err(err) => {
-                return GoFetchResult::Error(
-                    crate::tr!(
-                        "provider.request_failed",
-                        error = format_error_chain(&err)
-                    )
-                    .into_owned(),
-                );
-            }
+            Ok(response) => response,
+            Err(err) => return GoFetchResult::Error(request_error(err)),
         };
 
         match resp.status() {
@@ -194,17 +171,9 @@ impl OpenCodeProvider {
             _ => {}
         }
 
-        let body = match resp.json::<Value>().await {
+        let body = match decode_json(resp).await {
             Ok(body) => body,
-            Err(err) => {
-                return GoFetchResult::Error(
-                    crate::tr!(
-                        "provider.response_json_failed",
-                        error = format_error_chain(&err)
-                    )
-                    .into_owned(),
-                );
-            }
+            Err(reason) => return GoFetchResult::Error(reason),
         };
 
         let Some(usage) = body.get("usage") else {
@@ -280,7 +249,7 @@ impl OpenCodeProvider {
 
     async fn fetch_local_sqlite_fallback(&self, db_path: Option<PathBuf>) -> QuotaSnapshot {
         let Some(path) = db_path else {
-            return QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::AuthMissing);
+            return error_snapshot(self, ProviderStatus::AuthMissing);
         };
         let id = self.id.clone();
         let display_name = self.display_name.clone();

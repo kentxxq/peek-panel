@@ -711,7 +711,7 @@ pub async fn execute_source(source: &CustomSourceConfig) -> CustomTestResult {
                 error: Some(
                     crate::tr!(
                         "custom.error.request_failed",
-                        error = crate::providers::format_error_chain(&err)
+                        error = crate::providers::format_http_error(err)
                     )
                     .into_owned(),
                 ),
@@ -741,7 +741,7 @@ pub async fn execute_source(source: &CustomSourceConfig) -> CustomTestResult {
                     error: Some(
                         crate::tr!(
                             "custom.error.read_failed",
-                            error = crate::providers::format_error_chain(&err)
+                            error = crate::providers::format_http_error(err)
                         )
                         .into_owned(),
                     ),

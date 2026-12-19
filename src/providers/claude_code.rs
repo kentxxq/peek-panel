@@ -7,9 +7,10 @@ use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
 use crate::providers::common::{
-    build_client, classify_status, finalize_snapshot, get_first_f64, get_first_timestamp,
+    bearer_get, build_client, error_snapshot, finalize_snapshot, get_first_f64, get_first_timestamp,
+    request_error, request_json,
 };
-use crate::providers::{BoxFuture, QuotaProvider, format_error_chain, resolve_secret_value};
+use crate::providers::{BoxFuture, QuotaProvider, resolve_secret_value};
 
 const DEFAULT_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const MIN_COOLDOWN_SECS: i64 = 300;
@@ -114,77 +115,32 @@ impl ClaudeCodeProvider {
                 if let Some(snapshot) = state.last_ok.clone() {
                     return snapshot;
                 }
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::RateLimited,
-                );
+                return error_snapshot(self, ProviderStatus::RateLimited);
             }
         }
         let Some(token) = self.resolve_token().await else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::AuthMissing,
-            );
+            return error_snapshot(self, ProviderStatus::AuthMissing);
         };
-        let response = self
-            .client
-            .get(&self.usage_url)
-            .bearer_auth(token)
-            .header("Accept", "application/json")
+        let response = bearer_get(&self.client, &self.usage_url, &token)
             .header("anthropic-beta", "oauth-2025-04-20")
             .header("User-Agent", "claude-cli/2.1.0 (external, cli)")
             .send()
-            .await;
-        let response = match response {
-            Ok(response) => response,
-            Err(err) => {
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::Error(
-                        crate::tr!(
-                            "provider.request_failed",
-                            error = format_error_chain(&err)
-                        )
-                        .into_owned(),
-                    ),
-                );
-            }
-        };
-        let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS {
+            .await
+            .map_err(request_error);
+        if let Ok(response) = &response
+            && response.status() == StatusCode::TOO_MANY_REQUESTS
+        {
             let retry_after = parse_retry_after_header(response.headers(), now);
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.gate.record_rate_limit(now, retry_after);
             if let Some(snapshot) = state.last_ok.clone() {
                 return snapshot;
             }
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::RateLimited,
-            );
+            return error_snapshot(self, ProviderStatus::RateLimited);
         }
-        if let Err(status) = classify_status(status) {
-            return QuotaSnapshot::error(&self.id, &self.display_name, status);
-        }
-        let body = match response.json::<Value>().await {
+        let body = match request_json(response).await {
             Ok(body) => body,
-            Err(err) => {
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::Error(
-                        crate::tr!(
-                            "provider.response_json_failed",
-                            error = format_error_chain(&err)
-                        )
-                        .into_owned(),
-                    ),
-                );
-            }
+            Err(status) => return error_snapshot(self, status),
         };
         let snapshot = parse_claude_usage(&self.id, &self.display_name, &body);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

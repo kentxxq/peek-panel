@@ -5,8 +5,9 @@ use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::command::{self, CommandError};
+use crate::providers::common::{error_snapshot, finalize_snapshot, request_json};
 use crate::providers::{
-    BoxFuture, QuotaProvider, format_error_chain, parse_timestamp, summarize_stderr,
+    BoxFuture, QuotaProvider, format_http_error, parse_timestamp, summarize_stderr,
 };
 
 /// 通用命令行脚本数据源（支持零代码接入自定义指标）
@@ -36,6 +37,7 @@ impl CommandProvider {
     }
 
     async fn fetch_inner(&self) -> QuotaSnapshot {
+        let error = |reason| error_snapshot(self, ProviderStatus::Error(reason));
         let arg_refs: Vec<&str> = self.args.iter().map(String::as_str).collect();
         let output = match command::run_silent_command(
             &self.program,
@@ -46,22 +48,10 @@ impl CommandProvider {
         {
             Ok(o) => o,
             Err(CommandError::Spawn(err)) => {
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::Error(
-                        crate::tr!("provider.command.spawn_failed", error = err).into_owned(),
-                    ),
-                );
+                return error(crate::tr!("provider.command.spawn_failed", error = err).into_owned());
             }
             Err(CommandError::Timeout) => {
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::Error(
-                        crate::tr!("provider.command.timeout").into_owned(),
-                    ),
-                );
+                return error(crate::tr!("provider.command.timeout").into_owned());
             }
         };
 
@@ -81,11 +71,7 @@ impl CommandProvider {
                 )
                 .into_owned()
             };
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::Error(reason),
-            );
+            return error(reason);
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -100,13 +86,7 @@ impl CommandProvider {
 
         // 回退支持简版 JSON: { "used_percent": 42.5, "label": "...", "reset_at": ..., "subtitle": "..." }
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::Error(
-                    crate::tr!("provider.command.invalid_json").into_owned(),
-                ),
-            );
+            return error(crate::tr!("provider.command.invalid_json").into_owned());
         };
 
         let used = v
@@ -130,15 +110,7 @@ impl CommandProvider {
             .and_then(format_plan_tag);
 
         let win = QuotaWindow::from_used_percent("main", label, used, reset_at, subtitle);
-        QuotaSnapshot {
-            provider_id: self.id.clone(),
-            display_name: self.display_name.clone(),
-            status: ProviderStatus::Ok,
-            primary: Some(win.clone()),
-            windows: vec![win],
-            plan,
-            updated_at: chrono::Utc::now().timestamp(),
-        }
+        finalize_snapshot(&self.id, &self.display_name, vec![win], plan)
     }
 }
 
@@ -204,53 +176,18 @@ impl HttpProvider {
             req = req.header(k, v);
         }
 
-        let resp = match req.send().await {
-            Ok(r) => r,
-            Err(err) => {
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::Error(
-                        crate::tr!(
-                            "provider.http.failed",
-                            error = format_error_chain(&err)
-                        )
-                        .into_owned(),
-                    ),
-                );
-            }
-        };
-
-        let body = match resp.json::<Value>().await {
+        let response = req.send().await.map_err(|err| {
+            crate::tr!("provider.http.failed", error = format_http_error(err)).into_owned()
+        });
+        let body = match request_json(response).await {
             Ok(body) => body,
-            Err(err) => {
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::Error(
-                        crate::tr!(
-                            "provider.response_json_failed",
-                            error = format_error_chain(&err)
-                        )
-                        .into_owned(),
-                    ),
-                );
-            }
+            Err(status) => return error_snapshot(self, status),
         };
 
         let Some(used) = lookup_dot_path(&body, &self.used_percent_path).and_then(Value::as_f64)
         else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::Error(
-                    crate::tr!(
-                        "provider.http.field_missing",
-                        path = self.used_percent_path.clone()
-                    )
-                    .into_owned(),
-                ),
-            );
+            let reason = crate::tr!("provider.http.field_missing", path = self.used_percent_path.clone());
+            return error_snapshot(self, ProviderStatus::Error(reason.into_owned()));
         };
 
         let reset_at = self
@@ -260,15 +197,7 @@ impl HttpProvider {
             .and_then(parse_timestamp);
 
         let win = QuotaWindow::from_used_percent("http", &self.display_name, used as f32, reset_at, None);
-        QuotaSnapshot {
-            provider_id: self.id.clone(),
-            display_name: self.display_name.clone(),
-            status: ProviderStatus::Ok,
-            primary: Some(win.clone()),
-            windows: vec![win],
-            plan: None,
-            updated_at: chrono::Utc::now().timestamp(),
-        }
+        finalize_snapshot(&self.id, &self.display_name, vec![win], None)
     }
 }
 

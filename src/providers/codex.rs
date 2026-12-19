@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use reqwest::StatusCode;
 use serde_json::Value;
 
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
-use crate::providers::{BoxFuture, QuotaProvider, format_error_chain, parse_timestamp};
+use crate::providers::common::{error_snapshot, fetch_usage};
+use crate::providers::{BoxFuture, QuotaProvider, parse_timestamp};
 
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 
@@ -48,10 +48,10 @@ impl CodexProvider {
 
     async fn fetch_inner(&self) -> QuotaSnapshot {
         let Some(path) = self.resolve_auth_path() else {
-            return QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::AuthMissing);
+            return error_snapshot(self, ProviderStatus::AuthMissing);
         };
         let Ok(raw) = tokio::fs::read_to_string(&path).await else {
-            return QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::AuthMissing);
+            return error_snapshot(self, ProviderStatus::AuthMissing);
         };
         let json = match serde_json::from_str::<Value>(&raw) {
             Ok(json) => json,
@@ -101,7 +101,7 @@ impl CodexProvider {
                     updated_at: chrono::Utc::now().timestamp(),
                 };
             }
-            return QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::AuthMissing);
+            return error_snapshot(self, ProviderStatus::AuthMissing);
         };
 
         let mut req = self.client.get(CODEX_USAGE_URL).bearer_auth(token);
@@ -109,55 +109,7 @@ impl CodexProvider {
             req = req.header("ChatGPT-Account-Id", acc);
         }
 
-        let resp = match req.send().await {
-            Ok(r) => r,
-            Err(err) => {
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::Error(
-                        crate::tr!(
-                            "provider.request_failed",
-                            error = format_error_chain(&err)
-                        )
-                        .into_owned(),
-                    ),
-                );
-            }
-        };
-
-        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
-            return QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::RateLimited);
-        }
-        if resp.status() == StatusCode::UNAUTHORIZED || resp.status() == StatusCode::FORBIDDEN {
-            return QuotaSnapshot::error(&self.id, &self.display_name, ProviderStatus::AuthMissing);
-        }
-        if !resp.status().is_success() {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::Error(format!("HTTP {}", resp.status().as_u16())),
-            );
-        }
-
-        let body = match resp.json::<Value>().await {
-            Ok(body) => body,
-            Err(err) => {
-                return QuotaSnapshot::error(
-                    &self.id,
-                    &self.display_name,
-                    ProviderStatus::Error(
-                        crate::tr!(
-                            "provider.response_json_failed",
-                            error = format_error_chain(&err)
-                        )
-                        .into_owned(),
-                    ),
-                );
-            }
-        };
-
-        parse_codex_usage(&self.id, &self.display_name, &body)
+        fetch_usage(self, req, parse_codex_usage).await
     }
 }
 

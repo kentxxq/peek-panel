@@ -3,8 +3,8 @@ use serde_json::Value;
 use crate::core::config::ProviderRegion;
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::common::{
-    build_client, finalize_snapshot, get_first_f64, get_first_str, get_first_timestamp,
-    percent_from_counts, request_json, value_as_f64,
+    bearer_get, build_client, error_snapshot, fetch_usage,
+    finalize_snapshot, get_first_f64, get_first_str, get_first_timestamp, percent_from_counts, value_as_f64,
 };
 use crate::providers::{BoxFuture, QuotaProvider, resolve_secret_value};
 
@@ -67,24 +67,10 @@ impl MinimaxProvider {
 
     async fn fetch_inner(&self) -> QuotaSnapshot {
         let Some(api_key) = resolve_secret_value(&self.api_key) else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::AuthMissing,
-            );
+            return error_snapshot(self, ProviderStatus::AuthMissing);
         };
-        let response = self
-            .client
-            .get(self.endpoint())
-            .bearer_auth(api_key)
-            .header("Accept", "application/json")
-            .send()
-            .await;
-        let body = match request_json(response).await {
-            Ok(body) => body,
-            Err(status) => return QuotaSnapshot::error(&self.id, &self.display_name, status),
-        };
-        parse_minimax_usage(&self.id, &self.display_name, &body)
+        let request = bearer_get(&self.client, &self.endpoint(), &api_key);
+        fetch_usage(self, request, parse_minimax_usage).await
     }
 }
 

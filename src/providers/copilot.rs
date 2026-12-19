@@ -6,8 +6,8 @@ use serde_json::Value;
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow, format_plan_tag};
 use crate::providers::command::{self, CommandError};
 use crate::providers::common::{
-    build_client, finalize_snapshot, get_first_f64, get_first_str, get_first_timestamp,
-    request_json,
+    bearer_get, build_client, error_snapshot, fetch_usage,
+    finalize_snapshot, get_first_f64, get_first_str, get_first_timestamp,
 };
 use crate::providers::{BoxFuture, QuotaProvider, resolve_secret_value};
 
@@ -67,26 +67,12 @@ impl CopilotProvider {
 
     async fn fetch_inner(&self) -> QuotaSnapshot {
         let Some(token) = self.resolve_token().await else {
-            return QuotaSnapshot::error(
-                &self.id,
-                &self.display_name,
-                ProviderStatus::AuthMissing,
-            );
+            return error_snapshot(self, ProviderStatus::AuthMissing);
         };
-        let response = self
-            .client
-            .get(&self.usage_url)
-            .bearer_auth(token)
-            .header("Accept", "application/json")
+        let request = bearer_get(&self.client, &self.usage_url, &token)
             .header("Editor-Version", "vscode/1.100.0")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .send()
-            .await;
-        let body = match request_json(response).await {
-            Ok(body) => body,
-            Err(status) => return QuotaSnapshot::error(&self.id, &self.display_name, status),
-        };
-        parse_copilot_usage(&self.id, &self.display_name, &body)
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        fetch_usage(self, request, parse_copilot_usage).await
     }
 }
 
