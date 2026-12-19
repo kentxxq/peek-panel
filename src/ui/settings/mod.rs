@@ -49,6 +49,7 @@ const POLL_PRESETS: &[u64] = &[30, 60, 120, 180, 300, 600];
 const DELAY_SLIDER_MAX_MS: [u64; 3] = [300, 500, 300];
 
 mod about;
+mod alerts;
 mod components;
 mod custom;
 mod general;

@@ -154,7 +154,7 @@ impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.ui_state.display_state();
         let layout = self.ui_state.board_layout();
-        let anim_style = if self.ui_state.is_overlay_enabled() && window.is_visible()
+        let anim_style = if self.ui_state.is_overlay_effectively_enabled() && window.is_visible()
             && !self.ui_state.is_quit_requested() {
             self.ui_state.animation_style()
         } else {
@@ -480,7 +480,7 @@ impl Render for BoardView {
                                         .text_size(px(12.0))
                                         .text_color(rgb(palette.text.text_primary))
                                         .whitespace_nowrap()
-                                        .child(app_identity::app_name()),
+                                        .child(app_identity::app_name_base()),
                                 )
                                 .when(app_identity::IS_DEV, |el| {
                                     el.child(theme::dev_badge(&palette.text))

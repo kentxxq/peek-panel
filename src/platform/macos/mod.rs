@@ -84,7 +84,7 @@ pub fn attach_board_window(window: &Window, ui_state: Arc<UiRuntimeState>) -> Op
     win.setHasShadow(false);
     win.setIgnoresMouseEvents(ui_state.is_click_through());
     win.setAlphaValue(ui_state.opacity_ratio() as f64);
-    if !ui_state.is_overlay_enabled() {
+    if !ui_state.is_overlay_effectively_enabled() {
         win.orderOut(None);
     }
 
@@ -177,7 +177,7 @@ pub fn start_macos_host(
 
             let board = unsafe { &*(board_ptr as *const NSWindow) };
             let card = unsafe { &*(card_ptr as *const NSWindow) };
-            let overlay_enabled = state_arc.is_overlay_enabled();
+            let overlay_enabled = state_arc.is_overlay_effectively_enabled();
 
             // 1. 桌面展板显隐同步与交互（关闭时隐藏并跳过展板悬停逻辑）
             if overlay_enabled {
@@ -301,8 +301,16 @@ pub fn start_macos_host(
                 menu_leave = None;
             }
 
-            // 4. 菜单栏图标 Hover 弹出毛玻璃 GPUI 卡片（独立于桌面展板开关）
-            if !hide_tray_card {
+            // 4. 菜单栏图标 Hover 弹出毛玻璃 GPUI 卡片（独立于桌面展板开关；一键隐匿态统一收起）
+            if state_arc.is_all_hidden() {
+                if state_arc.is_tray_card_visible() {
+                    card.orderOut(None);
+                    state_arc.set_tray_card_visible(false);
+                }
+                last_menu_anchor = None;
+                menu_enter = None;
+                menu_leave = None;
+            } else if !hide_tray_card {
                 let status_rect = status_item_screen_rect(status_item_raw);
                 let over_icon = status_rect.is_some_and(|r| point_in_nsrect(cursor, r, 4.0));
                 let over_card = state_arc.is_tray_card_visible()

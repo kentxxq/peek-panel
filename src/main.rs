@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 // rust-i18n 宏展开生成的多语言查找代码会触发该 lint 且 span 无效，统一在 crate 级忽略
 #![allow(clippy::unnecessary_to_owned)]
 
@@ -83,6 +83,7 @@ fn main() {
     let market_ui = ui_state.clone();
     let novel_ui = ui_state.clone();
     let custom_ui = ui_state.clone();
+    let boss_ui = ui_state.clone();
     let store = start_scheduler(
         config.clone(),
         move |market| {
@@ -93,6 +94,9 @@ fn main() {
         },
         move |custom| {
             let _ = custom_ui.update_custom_config(custom, false);
+        },
+        move |boss_key| {
+            boss_ui.sync_boss_key_config(boss_key);
         },
     );
     let update_manager = Arc::new(UpdateManager::new());
@@ -252,6 +256,7 @@ fn main() {
                         host_handle,
                         Arc::clone(&update_all),
                         Arc::clone(&ui_all),
+                        Arc::clone(&store_all),
                         cx,
                     );
                 }
@@ -302,6 +307,7 @@ fn spawn_update_notification_watcher(
     host: WindowHandle<Root>,
     update_manager: Arc<UpdateManager>,
     ui_state: Arc<UiRuntimeState>,
+    store: Arc<SnapshotStore>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -313,6 +319,30 @@ fn spawn_update_notification_watcher(
             if ui_state.is_quit_requested() {
                 break;
             }
+
+            // 后台告警引擎产生的主动提醒事件 -> 跨平台系统通知
+            for event in store.take_alert_events() {
+                if ui_state.is_quit_requested() {
+                    break;
+                }
+                let (title, body) = event.format();
+                let click_ui = Arc::clone(&ui_state);
+                let delivered = host.update(cx, |_root, window, cx| {
+                    notifications::push_system_alert(
+                        window,
+                        cx,
+                        title,
+                        body,
+                        move |_, _, _| {
+                            click_ui.request_open_settings();
+                        },
+                    );
+                });
+                if delivered.is_err() {
+                    break;
+                }
+            }
+
             if !update_manager.has_pending_ready_notification() {
                 continue;
             }

@@ -1,14 +1,15 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, watch};
+use super::alerts::{self, AlertConfig, AlertEvent};
 use super::custom::{self, CustomConfig, CustomSnapshot};
 use super::market::{self, MarketConfig, Quote};
 use super::novel::{NovelConfig, NovelReader, NovelView, use_taskbar_fit};
 
-use crate::core::config::AppConfig;
+use crate::core::config::{AppConfig, BossKeyConfig};
 use crate::core::logging;
 use crate::core::model::{PrimaryMetricMode, ProviderStatus, QuotaSnapshot};
 use crate::providers::{QuotaProvider, build_providers};
@@ -173,6 +174,9 @@ pub struct SnapshotStore {
     quotes: RwLock<HashMap<String, Quote>>,
     pub custom: watch::Sender<CustomConfig>,
     custom_snapshots: RwLock<Vec<CustomSnapshot>>,
+    pub alerts: watch::Sender<AlertConfig>,
+    alert_events: Mutex<VecDeque<AlertEvent>>,
+    pub boss_key: watch::Sender<BossKeyConfig>,
     pub novel: watch::Sender<NovelConfig>,
     novel_reader: Mutex<NovelReader>,
     novel_turn_epoch: AtomicU64,
@@ -206,6 +210,9 @@ impl SnapshotStore {
             quotes: Default::default(),
             custom: watch::channel(CustomConfig::default()).0,
             custom_snapshots: RwLock::new(Vec::new()),
+            alerts: watch::channel(AlertConfig::default()).0,
+            alert_events: Mutex::new(VecDeque::new()),
+            boss_key: watch::channel(BossKeyConfig::default()).0,
             novel: watch::channel(NovelConfig::default()).0,
             novel_reader: Mutex::new(NovelReader::new(novel_progress_path)),
             novel_turn_epoch: AtomicU64::new(0),
@@ -292,6 +299,24 @@ impl SnapshotStore {
         if self.tokens_enabled.swap(enabled, Ordering::AcqRel) != enabled {
             self.version.fetch_add(1, Ordering::Release);
         }
+    }
+
+    /// 后台告警引擎产生的事件入队，由常驻通知宿主消费并投递系统通知
+    pub fn push_alert_event(&self, event: AlertEvent) {
+        if let Ok(mut queue) = self.alert_events.lock() {
+            if queue.len() >= 32 {
+                queue.pop_front();
+            }
+            queue.push_back(event);
+        }
+    }
+
+    /// 取出并清空待投递的告警事件（先进先出）
+    pub fn take_alert_events(&self) -> Vec<AlertEvent> {
+        self.alert_events
+            .lock()
+            .map(|mut queue| queue.drain(..).collect())
+            .unwrap_or_default()
     }
 
     pub fn custom_snapshots(&self) -> Vec<CustomSnapshot> {
@@ -863,6 +888,7 @@ pub fn start_scheduler(
     on_market_reload: impl Fn(MarketConfig) + Send + 'static,
     on_novel_reload: impl Fn(NovelConfig) + Send + 'static,
     on_custom_reload: impl Fn(CustomConfig) + Send + 'static,
+    on_boss_key_reload: impl Fn(BossKeyConfig) + Send + 'static,
 ) -> Arc<SnapshotStore> {
     let initial = if config.tokens.enabled {
         build_providers(&config.providers)
@@ -871,8 +897,10 @@ pub fn start_scheduler(
     };
     let store = SnapshotStore::new(&initial);
     store.set_tokens_enabled(config.tokens.enabled);
-    store.market.send_replace(config.market);
-    store.custom.send_replace(config.custom);
+    store.market.send_replace(config.market.clone());
+    store.custom.send_replace(config.custom.clone());
+    store.alerts.send_replace(config.alerts.clone());
+    store.boss_key.send_replace(config.boss_key.clone());
     store.apply_novel_config(config.novel.clone());
     let store_bg = Arc::clone(&store);
 
@@ -891,6 +919,7 @@ pub fn start_scheduler(
                 let _ = store_bg.runtime.set(tokio::runtime::Handle::current());
                 tokio::spawn(market::run(store_bg.clone(), store_bg.market.subscribe()));
                 tokio::spawn(custom::run(store_bg.clone(), store_bg.custom.subscribe()));
+                tokio::spawn(alerts::run(store_bg.clone(), store_bg.alerts.subscribe()));
                 tokio::spawn(run_novel_auto_loop(store_bg.clone()));
                 let mut provider_config = config.providers;
                 let config_path = AppConfig::config_path();
@@ -929,6 +958,15 @@ pub fn start_scheduler(
                     if current_custom != reloaded.custom {
                         on_custom_reload(reloaded.custom.clone());
                         store_bg.custom.send_replace(reloaded.custom);
+                    }
+                    let current_alerts = store_bg.alerts.borrow().clone();
+                    if current_alerts != reloaded.alerts {
+                        store_bg.alerts.send_replace(reloaded.alerts);
+                    }
+                    let current_boss = store_bg.boss_key.borrow().clone();
+                    if current_boss != reloaded.boss_key {
+                        on_boss_key_reload(reloaded.boss_key.clone());
+                        store_bg.boss_key.send_replace(reloaded.boss_key);
                     }
                     let tokens_was = store_bg.tokens_enabled();
                     if provider_config == reloaded.providers && tokens_was == reloaded.tokens.enabled {

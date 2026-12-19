@@ -54,6 +54,7 @@ const WM_TRAY_SYNC_HOTKEYS: u32 = WM_APP + 14;
 
 const HOTKEY_ID_PREV_BASE: i32 = 0x100;
 const HOTKEY_ID_NEXT_BASE: i32 = 0x200;
+const HOTKEY_ID_BOSS_BASE: i32 = 0x300;
 
 const CMD_REFRESH: u32 = 1001;
 const CMD_TOGGLE_DOCK: u32 = 1002;
@@ -63,6 +64,7 @@ const CMD_TOGGLE_AUTOSTART: u32 = 1005;
 const CMD_OPEN_UPDATE: u32 = 1006;
 const CMD_TOGGLE_OVERLAY: u32 = 1007;
 const CMD_OPEN_SETTINGS: u32 = 1008;
+const CMD_TOGGLE_HIDE_ALL: u32 = 1009;
 const CMD_QUIT: u32 = 1099;
 
 /// 托盘右键菜单条目的纯数据描述，便于单元测试覆盖分组、顺序与文案
@@ -260,7 +262,7 @@ unsafe fn run_tray_loop(host_hwnd_slot: Arc<AtomicIsize>) {
         }
     }
 
-    sync_novel_hotkeys(hwnd);
+    sync_hotkeys(hwnd);
 
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
@@ -335,19 +337,18 @@ fn unregister_all_hotkeys(hwnd: HWND) {
     }
 }
 
-fn sync_novel_hotkeys(hwnd: HWND) {
+fn sync_hotkeys(hwnd: HWND) {
     let Some(ctx) = TRAY_CTX.get() else {
         return;
     };
     unregister_all_hotkeys(hwnd);
-    let novel = ctx.ui_state.config_snapshot().novel;
-    if !novel.enabled {
-        ctx.ui_state.set_hotkey_status(HotkeyStatus::default());
-        return;
-    }
-    let mut warnings: Vec<String> = Vec::new();
-    let mut registered_any = false;
-    let mut register_binding = |spec: &str, base_id: i32| -> bool {
+    let cfg = ctx.ui_state.config_snapshot();
+    let novel = cfg.novel;
+    let boss = cfg.boss_key;
+    let mut novel_warnings: Vec<String> = Vec::new();
+    let mut boss_warnings: Vec<String> = Vec::new();
+    let mut novel_registered_any = false;
+    let register_binding = |spec: &str, base_id: i32, warnings: &mut Vec<String>, conflict_key: &str| -> bool {
         match parse_hotkey(spec) {
             Ok(def) => {
                 let modifiers = hotkey_modifiers(&def);
@@ -361,15 +362,22 @@ fn sync_novel_hotkeys(hwnd: HWND) {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .push(id);
-                            registered_any = true;
                         }
                         Err(_) => {
                             ok_all = false;
-                            let message = crate::tr!(
-                                "settings.novel.hotkey_conflict",
-                                hotkey = spec.to_string()
-                            )
-                            .into_owned();
+                            let message = if conflict_key == "boss" {
+                                crate::tr!(
+                                    "settings.boss_key.hotkey_conflict",
+                                    hotkey = spec.to_string()
+                                )
+                                .into_owned()
+                            } else {
+                                crate::tr!(
+                                    "settings.novel.hotkey_conflict",
+                                    hotkey = spec.to_string()
+                                )
+                                .into_owned()
+                            };
                             if !warnings.contains(&message) {
                                 warnings.push(message);
                             }
@@ -386,11 +394,33 @@ fn sync_novel_hotkeys(hwnd: HWND) {
             }
         }
     };
-    register_binding(&novel.prev_hotkey, HOTKEY_ID_PREV_BASE);
-    register_binding(&novel.next_hotkey, HOTKEY_ID_NEXT_BASE);
+    if novel.enabled {
+        let prev_ok = register_binding(
+            &novel.prev_hotkey,
+            HOTKEY_ID_PREV_BASE,
+            &mut novel_warnings,
+            "novel",
+        );
+        let next_ok = register_binding(
+            &novel.next_hotkey,
+            HOTKEY_ID_NEXT_BASE,
+            &mut novel_warnings,
+            "novel",
+        );
+        novel_registered_any = prev_ok || next_ok;
+    }
+    if boss.enabled {
+        register_binding(
+            &boss.hotkey,
+            HOTKEY_ID_BOSS_BASE,
+            &mut boss_warnings,
+            "boss",
+        );
+    }
     ctx.ui_state.set_hotkey_status(HotkeyStatus {
-        registered: registered_any,
-        warnings,
+        registered: novel_registered_any,
+        warnings: novel_warnings,
+        boss_warnings,
     });
 }
 
@@ -442,7 +472,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     let _ = KillTimer(Some(hwnd), TIMER_SINGLE_CLICK);
                 }
                 if let Some(ctx) = TRAY_CTX.get()
-                    && ctx.ui_state.is_overlay_enabled()
+                    && ctx.ui_state.is_overlay_effectively_enabled()
                     && ctx.ui_state.dock_edge() != DockEdge::None
                 {
                     // 仅在贴边态左键单击切换 贴边收起 / 展开
@@ -483,7 +513,7 @@ unsafe extern "system" fn tray_wnd_proc(
             return LRESULT(0);
         }
         WM_TRAY_SYNC_HOTKEYS => {
-            sync_novel_hotkeys(hwnd);
+            sync_hotkeys(hwnd);
             return LRESULT(0);
         }
         WM_HOTKEY => {
@@ -493,6 +523,8 @@ unsafe extern "system" fn tray_wnd_proc(
                     let _ = ctx.store.novel_prev_page();
                 } else if (HOTKEY_ID_NEXT_BASE..HOTKEY_ID_NEXT_BASE + 16).contains(&id) {
                     let _ = ctx.store.novel_next_page();
+                } else if (HOTKEY_ID_BOSS_BASE..HOTKEY_ID_BOSS_BASE + 16).contains(&id) {
+                    ctx.ui_state.toggle_all_hidden();
                 }
             }
             return LRESULT(0);
@@ -587,11 +619,13 @@ fn format_tray_tooltip(
     tip
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_tray_menu_entries(
     overlay_enabled: bool,
     dock_enabled: bool,
     click_through: bool,
     taskbar_enabled: bool,
+    hide_all_panels: bool,
     autostart_available: bool,
     autostart_enabled: bool,
     update_status: &UpdateStatus,
@@ -626,6 +660,11 @@ fn build_tray_menu_entries(
     } else {
         crate::tr!("tray.autostart").into_owned()
     };
+    let hide_all_label = if hide_all_panels {
+        crate::tr!("tray.restore_all_panels").into_owned()
+    } else {
+        crate::tr!("tray.hide_all_panels").into_owned()
+    };
 
     vec![
         // 快捷操作组
@@ -636,6 +675,7 @@ fn build_tray_menu_entries(
         item(CMD_TOGGLE_DOCK, dock_label, true),
         item(CMD_TOGGLE_PASS, pass_label, true),
         item(CMD_TOGGLE_TASKBAR, taskbar_label, true),
+        item(CMD_TOGGLE_HIDE_ALL, hide_all_label, true),
         TrayMenuEntry::Separator,
         // 功能设置组
         item(
@@ -673,6 +713,7 @@ fn show_context_menu(hwnd: HWND) {
             ctx.ui_state.is_dock_enabled(),
             ctx.ui_state.is_click_through(),
             ctx.ui_state.is_taskbar_enabled(),
+            ctx.ui_state.is_all_hidden(),
             crate::platform::is_autostart_available(),
             autostart::is_autostart_enabled(),
             &update_status,
@@ -749,6 +790,9 @@ fn show_context_menu(hwnd: HWND) {
             CMD_TOGGLE_TASKBAR => {
                 let next = !ctx.ui_state.is_taskbar_enabled();
                 let _ = ctx.ui_state.set_taskbar_enabled(next);
+            }
+            CMD_TOGGLE_HIDE_ALL => {
+                ctx.ui_state.toggle_all_hidden();
             }
             CMD_TOGGLE_AUTOSTART => {
                 if crate::platform::is_autostart_available() {
@@ -865,6 +909,7 @@ mod tests {
             true,
             false,
             false,
+            false,
             &status,
         );
 
@@ -895,6 +940,11 @@ mod tests {
                 TrayMenuEntry::Item {
                     cmd: CMD_TOGGLE_TASKBAR,
                     label: "隐藏任务栏状态条".to_string(),
+                    enabled: true,
+                },
+                TrayMenuEntry::Item {
+                    cmd: CMD_TOGGLE_HIDE_ALL,
+                    label: "隐藏全部面板".to_string(),
                     enabled: true,
                 },
                 TrayMenuEntry::Separator,
@@ -939,6 +989,7 @@ mod tests {
             false,
             true,
             true,
+            true,
             &status,
         );
         assert_eq!(
@@ -949,6 +1000,7 @@ mod tests {
                 "靠边自动隐藏",
                 "临时关闭点击穿透",
                 "显示任务栏状态条",
+                "恢复全部面板",
                 "开机自启 ✓",
                 "打开设置",
                 "检查更新",
@@ -956,7 +1008,7 @@ mod tests {
             ]
         );
         assert!(matches!(
-            &toggled[7],
+            &toggled[8],
             TrayMenuEntry::Item {
                 cmd: CMD_TOGGLE_AUTOSTART,
                 enabled: true,

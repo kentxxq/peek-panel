@@ -462,6 +462,8 @@ impl SettingsView {
             page = page.group(SettingGroup::new().item(watchlist_item));
         }
 
+        // 主动提醒分组卡片固定位于页面最底部（搜索与自选列表之后）
+        page = page.group(self.market_alerts_group(cx));
         page
     }
 }

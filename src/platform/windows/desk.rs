@@ -90,7 +90,7 @@ fn make_borderless_popup(hwnd: HWND, visible: bool) {
 /// 初始化主展板窗口样式、关闭系统阴影圆角（改由 GPUI 绘制）并安装子类化钩子
 pub fn install_board_window(hwnd: HWND, ui_state: Arc<UiRuntimeState>) {
     let _ = BOARD_UI_STATE.set(Arc::clone(&ui_state));
-    let visible = ui_state.is_overlay_enabled();
+    let visible = ui_state.is_overlay_effectively_enabled();
     make_borderless_popup(hwnd, visible);
     disable_dwm_round_corners(hwnd);
 
@@ -374,7 +374,7 @@ unsafe extern "system" fn board_subclass_proc(
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN => {
             if let Some(state) = BOARD_UI_STATE.get()
-                && state.is_overlay_enabled()
+                && state.is_overlay_effectively_enabled()
                 && (state.is_drag_unlocked() || !state.is_click_through())
             {
                 let mut cursor = POINT::default();

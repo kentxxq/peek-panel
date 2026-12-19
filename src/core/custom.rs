@@ -114,6 +114,166 @@ impl Default for CustomExtractor {
     }
 }
 
+/// 内置预设提取规则定义
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PresetExtractor {
+    JsonPath(&'static str),
+    Regex { pattern: &'static str, group: u32 },
+}
+
+impl PresetExtractor {
+    pub fn to_extractor(self) -> CustomExtractor {
+        match self {
+            Self::JsonPath(expression) => CustomExtractor::JsonPath {
+                expression: expression.to_string(),
+            },
+            Self::Regex { pattern, group } => CustomExtractor::Regex {
+                pattern: pattern.to_string(),
+                group,
+            },
+        }
+    }
+}
+
+/// 内置预设的可选接口地址：每个地址自带默认提取规则，切换地址时自动匹配
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresetEndpoint {
+    pub id: &'static str,
+    pub label_key: &'static str,
+    pub url: &'static str,
+    pub extractor: PresetExtractor,
+}
+
+impl PresetEndpoint {
+    pub fn label(&self) -> String {
+        match self.id {
+            "uni_kentxxq" => crate::tr!("custom.preset.public_ip.endpoint.uni").into_owned(),
+            "ipify" => "api.ipify.org".to_string(),
+            "ip_sb" => "ip.sb".to_string(),
+            "ifconfig_me" => "ifconfig.me".to_string(),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// 内置自定义源预设定义（集中注册，新增预设只需追加定义与文案）
+#[derive(Clone, Copy, Debug)]
+pub struct CustomPreset {
+    pub id: &'static str,
+    /// 默认写入 `sources[].id` 的稳定标识（与用户自定义源冲突时自动追加后缀）
+    pub source_id: &'static str,
+    pub name_key: &'static str,
+    pub description_key: &'static str,
+    pub poll_interval_secs: u64,
+    pub endpoints: &'static [PresetEndpoint],
+}
+
+impl CustomPreset {
+    pub fn display_name(&self) -> String {
+        match self.id {
+            PUBLIC_IP_PRESET_ID => crate::tr!("custom.preset.public_ip.name").into_owned(),
+            _ => self.name_key.to_string(),
+        }
+    }
+
+    pub fn description(&self) -> String {
+        match self.id {
+            PUBLIC_IP_PRESET_ID => crate::tr!("custom.preset.public_ip.description").into_owned(),
+            _ => self.description_key.to_string(),
+        }
+    }
+
+    pub fn default_endpoint(&self) -> Option<&'static PresetEndpoint> {
+        self.endpoints.first()
+    }
+
+    pub fn endpoint(&self, endpoint_id: &str) -> Option<&'static PresetEndpoint> {
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.id == endpoint_id)
+    }
+}
+
+pub const PUBLIC_IP_PRESET_ID: &str = "public_ip";
+pub const PUBLIC_IP_SOURCE_ID: &str = "preset-public-ip";
+
+const PUBLIC_IP_ENDPOINTS: &[PresetEndpoint] = &[
+    PresetEndpoint {
+        id: "uni_kentxxq",
+        label_key: "custom.preset.public_ip.endpoint.uni",
+        url: "https://uni.kentxxq.com/tools/ip",
+        // 默认接口以 text/plain 返回 JSON，JSONPath 直接解析响应体而不依赖 Content-Type
+        extractor: PresetExtractor::JsonPath("$.ip"),
+    },
+    PresetEndpoint {
+        id: "ipify",
+        label_key: "custom.preset.public_ip.endpoint.ipify",
+        url: "https://api.ipify.org?format=json",
+        extractor: PresetExtractor::JsonPath("$.ip"),
+    },
+    PresetEndpoint {
+        id: "ip_sb",
+        label_key: "custom.preset.public_ip.endpoint.ip_sb",
+        url: "https://ip.sb",
+        extractor: PresetExtractor::Regex {
+            pattern: r"([0-9A-Fa-f:.]+)",
+            group: 1,
+        },
+    },
+    PresetEndpoint {
+        id: "ifconfig_me",
+        label_key: "custom.preset.public_ip.endpoint.ifconfig_me",
+        url: "https://ifconfig.me/ip",
+        extractor: PresetExtractor::Regex {
+            pattern: r"([0-9A-Fa-f:.]+)",
+            group: 1,
+        },
+    },
+];
+
+pub const PUBLIC_IP_PRESET: CustomPreset = CustomPreset {
+    id: PUBLIC_IP_PRESET_ID,
+    source_id: PUBLIC_IP_SOURCE_ID,
+    name_key: "custom.preset.public_ip.name",
+    description_key: "custom.preset.public_ip.description",
+    poll_interval_secs: CUSTOM_POLL_DEFAULT_SECS,
+    endpoints: PUBLIC_IP_ENDPOINTS,
+};
+
+/// 全部内置预设注册表
+pub const CUSTOM_PRESETS: &[CustomPreset] = &[PUBLIC_IP_PRESET];
+
+pub fn preset_by_id(id: &str) -> Option<&'static CustomPreset> {
+    CUSTOM_PRESETS.iter().find(|preset| preset.id == id)
+}
+
+/// 基于预设定义构造默认源配置（`enabled` 由调用方按需设置，默认关闭由配置缺省保证）
+pub fn build_preset_source(
+    preset: &CustomPreset,
+    endpoint: Option<&'static PresetEndpoint>,
+) -> CustomSourceConfig {
+    let endpoint = endpoint
+        .or_else(|| preset.default_endpoint())
+        .expect("preset requires at least one endpoint");
+    CustomSourceConfig {
+        id: preset.source_id.to_string(),
+        name: preset.display_name(),
+        enabled: true,
+        taskbar: false,
+        url: endpoint.url.to_string(),
+        method: CustomMethod::Get,
+        auth: CustomAuth::None,
+        headers: Vec::new(),
+        body: String::new(),
+        extractor: endpoint.extractor.to_extractor(),
+        prefix: String::new(),
+        suffix: String::new(),
+        poll_interval_secs: preset.poll_interval_secs.max(CUSTOM_POLL_MIN_SECS),
+        preset: Some(preset.id.to_string()),
+        preset_endpoint: Some(endpoint.id.to_string()),
+    }
+}
+
 /// 单条自定义 HTTP 源配置
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -132,6 +292,12 @@ pub struct CustomSourceConfig {
     pub prefix: String,
     pub suffix: String,
     pub poll_interval_secs: u64,
+    /// 内置预设来源 ID（用户自定义源为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// 内置预设当前选择的接口地址 ID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_endpoint: Option<String>,
 }
 
 impl Default for CustomSourceConfig {
@@ -150,6 +316,8 @@ impl Default for CustomSourceConfig {
             prefix: String::new(),
             suffix: String::new(),
             poll_interval_secs: CUSTOM_POLL_DEFAULT_SECS,
+            preset: None,
+            preset_endpoint: None,
         }
     }
 }
@@ -184,6 +352,116 @@ impl CustomSourceConfig {
 pub struct CustomConfig {
     pub enabled: bool,
     pub sources: Vec<CustomSourceConfig>,
+}
+
+impl CustomConfig {
+    pub fn preset_source(&self, preset_id: &str) -> Option<&CustomSourceConfig> {
+        self.sources
+            .iter()
+            .find(|source| source.preset.as_deref() == Some(preset_id))
+    }
+
+    pub fn preset_source_mut(&mut self, preset_id: &str) -> Option<&mut CustomSourceConfig> {
+        self.sources
+            .iter_mut()
+            .find(|source| source.preset.as_deref() == Some(preset_id))
+    }
+
+    /// 预设是否生效（总开关开启且预设源启用）；缺省配置下内置预设默认关闭
+    pub fn is_preset_enabled(&self, preset_id: &str) -> bool {
+        self.enabled
+            && self
+                .preset_source(preset_id)
+                .is_some_and(|source| source.enabled)
+    }
+
+    pub fn preset_endpoint_id(&self, preset_id: &str) -> Option<String> {
+        let preset = preset_by_id(preset_id)?;
+        let source = self.preset_source(preset_id)?;
+        if let Some(id) = source.preset_endpoint.as_deref()
+            && preset.endpoint(id).is_some()
+        {
+            return Some(id.to_string());
+        }
+        preset
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.url == source.url)
+            .map(|endpoint| endpoint.id.to_string())
+            .or_else(|| preset.default_endpoint().map(|endpoint| endpoint.id.to_string()))
+    }
+
+    /// 开启/关闭内置预设；首次开启自动补全预设源并打开自定义源总开关，关闭仅停用源不删配置
+    pub fn set_preset_enabled(&mut self, preset_id: &str, enabled: bool) -> bool {
+        let Some(preset) = preset_by_id(preset_id) else {
+            return false;
+        };
+        if enabled {
+            self.enabled = true;
+            if let Some(source) = self.preset_source_mut(preset_id) {
+                source.enabled = true;
+                if source.preset_endpoint.is_none() {
+                    let endpoint = preset
+                        .endpoints
+                        .iter()
+                        .find(|endpoint| endpoint.url == source.url)
+                        .or_else(|| preset.default_endpoint());
+                    if let Some(endpoint) = endpoint {
+                        source.url = endpoint.url.to_string();
+                        source.extractor = endpoint.extractor.to_extractor();
+                        source.preset_endpoint = Some(endpoint.id.to_string());
+                    }
+                }
+            } else {
+                let mut source = build_preset_source(&preset, None);
+                let base_id = source.id.clone();
+                let mut index = 2;
+                while self.sources.iter().any(|existing| existing.id == source.id) {
+                    source.id = format!("{base_id}-{index}");
+                    index += 1;
+                }
+                self.sources.push(source);
+            }
+        } else if let Some(source) = self.preset_source_mut(preset_id) {
+            source.enabled = false;
+        }
+        true
+    }
+
+    /// 切换预设接口地址，同时更新 URL 与提取规则（JSONPath/正则自动匹配）
+    pub fn set_preset_endpoint(&mut self, preset_id: &str, endpoint_id: &str) -> bool {
+        let Some(preset) = preset_by_id(preset_id) else {
+            return false;
+        };
+        let Some(endpoint) = preset.endpoint(endpoint_id) else {
+            return false;
+        };
+        if let Some(source) = self.preset_source_mut(preset_id) {
+            source.preset_endpoint = Some(endpoint.id.to_string());
+            source.url = endpoint.url.to_string();
+            source.extractor = endpoint.extractor.to_extractor();
+            return true;
+        }
+        // 尚未启用时也允许预选接口地址：创建默认关闭的预设源并更新地址/提取规则
+        let mut source = build_preset_source(&preset, Some(endpoint));
+        source.enabled = false;
+        let base_id = source.id.clone();
+        let mut index = 2;
+        while self.sources.iter().any(|existing| existing.id == source.id) {
+            source.id = format!("{base_id}-{index}");
+            index += 1;
+        }
+        self.sources.push(source);
+        true
+    }
+
+    pub fn set_preset_taskbar(&mut self, preset_id: &str, taskbar: bool) -> bool {
+        if let Some(source) = self.preset_source_mut(preset_id) {
+            source.taskbar = taskbar;
+            return true;
+        }
+        false
+    }
 }
 
 /// 自定义源运行快照（按源 id 独立保留旧值）
@@ -741,5 +1019,133 @@ mod tests {
             .unwrap(),
             "remaining"
         );
+    }
+
+    #[test]
+    fn public_ip_preset_registry_defaults_off_and_enables_with_default_endpoint() {
+        let preset = preset_by_id(PUBLIC_IP_PRESET_ID).unwrap();
+        assert_eq!(preset.source_id, PUBLIC_IP_SOURCE_ID);
+        assert!(preset.endpoints.len() >= 3 && preset.endpoints.len() <= 5);
+        assert_eq!(
+            preset.default_endpoint().unwrap().url,
+            "https://uni.kentxxq.com/tools/ip"
+        );
+        // 旧配置/缺省配置不包含启用的预设源，预设默认关闭
+        let mut cfg = CustomConfig::default();
+        assert!(!cfg.enabled);
+        assert!(cfg.preset_source(PUBLIC_IP_PRESET_ID).is_none());
+        assert!(!cfg.is_preset_enabled(PUBLIC_IP_PRESET_ID));
+        // 开启预设自动补全源并打开自定义源总开关
+        assert!(cfg.set_preset_enabled(PUBLIC_IP_PRESET_ID, true));
+        assert!(cfg.enabled);
+        assert!(cfg.is_preset_enabled(PUBLIC_IP_PRESET_ID));
+        let source = cfg.preset_source(PUBLIC_IP_PRESET_ID).unwrap();
+        assert_eq!(source.url, "https://uni.kentxxq.com/tools/ip");
+        assert_eq!(source.extractor, CustomExtractor::JsonPath { expression: "$.ip".to_string() });
+        assert_eq!(source.preset_endpoint.as_deref(), Some("uni_kentxxq"));
+        assert_eq!(source.name, preset.display_name());
+        // 关闭预设仅停用源，不删除配置
+        assert!(cfg.set_preset_enabled(PUBLIC_IP_PRESET_ID, false));
+        assert!(!cfg.is_preset_enabled(PUBLIC_IP_PRESET_ID));
+        assert!(cfg.preset_source(PUBLIC_IP_PRESET_ID).is_some());
+    }
+
+    #[test]
+    fn public_ip_preset_switches_endpoint_and_extractor_auto_matches() {
+        // 尚未启用时预选接口地址：仅创建关闭态预设源，不打开总开关
+        let mut fresh = CustomConfig::default();
+        assert!(fresh.set_preset_endpoint(PUBLIC_IP_PRESET_ID, "ip_sb"));
+        assert!(!fresh.enabled);
+        assert!(!fresh.is_preset_enabled(PUBLIC_IP_PRESET_ID));
+        let source = fresh.preset_source(PUBLIC_IP_PRESET_ID).unwrap();
+        assert!(!source.enabled);
+        assert_eq!(source.url, "https://ip.sb");
+        assert!(matches!(source.extractor, CustomExtractor::Regex { .. }));
+
+        let mut cfg = CustomConfig::default();
+        assert!(cfg.set_preset_enabled(PUBLIC_IP_PRESET_ID, true));
+        let preset = preset_by_id(PUBLIC_IP_PRESET_ID).unwrap();
+        for endpoint in preset.endpoints {
+            assert!(cfg.set_preset_endpoint(PUBLIC_IP_PRESET_ID, endpoint.id));
+            let source = cfg.preset_source(PUBLIC_IP_PRESET_ID).unwrap();
+            assert_eq!(source.url, endpoint.url);
+            assert_eq!(source.extractor, endpoint.extractor.to_extractor());
+            assert_eq!(source.preset_endpoint.as_deref(), Some(endpoint.id));
+        }
+        assert!(cfg.set_preset_taskbar(PUBLIC_IP_PRESET_ID, true));
+        assert!(cfg.preset_source(PUBLIC_IP_PRESET_ID).unwrap().taskbar);
+        assert!(!cfg.set_preset_endpoint(PUBLIC_IP_PRESET_ID, "missing"));
+    }
+
+    #[test]
+    fn public_ip_preset_endpoint_extractors_parse_json_text_plain_and_plain_text() {
+        let preset = preset_by_id(PUBLIC_IP_PRESET_ID).unwrap();
+        // 默认接口响应头虽是 text/plain，但 body 为 JSON，直接按 JSON 解析 JSONPath
+        let uni_body = r#"{"status":0,"ip":"175.0.136.33","country":"中国","regionName":"湖南","city":"长沙","isp":"Chinanet"}"#;
+        assert_eq!(
+            extract_value(&preset.endpoint("uni_kentxxq").unwrap().extractor.to_extractor(), uni_body).unwrap(),
+            "175.0.136.33"
+        );
+        let ipify_body = r#"{"ip":"188.253.127.229"}"#;
+        assert_eq!(
+            extract_value(&preset.endpoint("ipify").unwrap().extractor.to_extractor(), ipify_body).unwrap(),
+            "188.253.127.229"
+        );
+        for id in ["ip_sb", "ifconfig_me"] {
+            let extractor = preset.endpoint(id).unwrap().extractor.to_extractor();
+            assert_eq!(extract_value(&extractor, "188.253.127.229\n").unwrap(), "188.253.127.229");
+            assert_eq!(extract_value(&extractor, "2001:da8:1::1\n").unwrap(), "2001:da8:1::1");
+        }
+    }
+
+    #[test]
+    fn custom_source_config_serialization_supports_preset_fields_and_legacy_configs() {
+        let legacy = r#"
+id = "mine"
+name = "Mine"
+url = "https://example.com"
+"#;
+        let parsed: CustomSourceConfig = toml::from_str(legacy).unwrap();
+        assert!(parsed.preset.is_none());
+        assert!(parsed.preset_endpoint.is_none());
+
+        let mut cfg = CustomConfig::default();
+        cfg.set_preset_enabled(PUBLIC_IP_PRESET_ID, true);
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: CustomConfig = toml::from_str(&raw).unwrap();
+        assert_eq!(decoded, cfg);
+        assert_eq!(
+            decoded.preset_source(PUBLIC_IP_PRESET_ID).unwrap().preset.as_deref(),
+            Some(PUBLIC_IP_PRESET_ID)
+        );
+    }
+
+    /// 集成测试：逐个真实请求公网 IP 预设地址，验证地址可达且各自提取规则可解析出合法 IP
+    #[test]
+    #[ignore = "requires network: public IP preset endpoints"]
+    fn live_public_ip_preset_endpoints_extract_valid_ip() {
+        let preset = preset_by_id(PUBLIC_IP_PRESET_ID).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for endpoint in preset.endpoints {
+                let source = build_preset_source(preset, Some(endpoint));
+                let result = execute_source(&source).await;
+                assert!(
+                    result.error.is_none(),
+                    "endpoint {} failed: {:?}",
+                    endpoint.url,
+                    result.error
+                );
+                let extracted = result.extracted.expect("extracted value missing");
+                assert!(
+                    extracted.parse::<std::net::IpAddr>().is_ok(),
+                    "endpoint {} returned invalid ip: {extracted}",
+                    endpoint.url
+                );
+            }
+        });
     }
 }

@@ -56,6 +56,8 @@
   - API Key 原生模式（默认轮询 180s）：GLM / Z.ai（`glm`，`region = cn/global` 默认 `https://open.bigmodel.cn` / `https://api.z.ai`，`data.limits[]` 按 `unit=3/6/5` 等映射 5h/周/月并读取 `percentage` 或计数比例）；Kimi Code（`kimi`，默认 `https://api.kimi.com/coding/v1/usages`，兼容 `limits[].window.duration == 300` + `detail`、`usage` 周窗口与 `usages` 比值池，`user.membership.level` 去除 `LEVEL_` 前缀规范化套餐）；MiniMax（`minimax`，`region` 国内 `https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains` / 海外 `https://api.minimax.io/v1/token_plan/remains`，自定义地址含完整路径时直接使用，兼容 `current_interval_*_remaining_percent`、`used_percent`、`remaining`/`used` 与计数形态，旧计数 `current_interval_usage_count` 按实际剩余量语义换算）；OpenKodo（`openkodo`，默认 `https://openkodo.ai/api/plugin/usage`，读取 `window_5h_used_pct`、`window_7d_used_pct`、`plan_used_pct` 及对应重置时间与 `plan`/`tier`）；Command Go（`commandgo`，默认 `https://api.commandcode.ai/alpha/billing/credits`，解析 `windowLimits.fiveHour/weekly` 的 `used`/`cap`/`resetAt` 并兼容 0..1 比例，若 `credits.monthlyCredits` 存在则在窗口 `subtitle` 展示剩余 Credits）。
   - 双模式凭据（手填优先，留空读取本地只读凭据）：Claude Code（`claude_code`，默认 600s，`GET https://api.anthropic.com/api/oauth/usage`，读取 `~/.claude/.credentials.json` 的 `claudeAiOauth.accessToken` / `access_token`，macOS 文件缺失时只读执行 `security find-generic-password -s "Claude Code-credentials" -w`，绝不写回上游凭据；401/403 归类 `AuthMissing`；429 解析 `Retry-After` 并至少冷却 300 秒，冷却期间跳过 HTTP 请求，若已有上次成功快照则继续返回上次快照避免界面闪红）；GitHub Copilot（`copilot`，默认 300s，`GET https://api.github.com/copilot_internal/user`，留空优先经静默命令层执行 `gh auth token`，不可用时回退读取本地 Copilot `hosts.json` / `apps.json`，解析 `quota_snapshots.premium_interactions` 与 `copilot_plan`）；Gemini CLI（`gemini`，默认 300s，`POST https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota`，留空读取 `~/.gemini/oauth_creds.json`，`expiry_date` 过期且有 `refresh_token` 时在内存中尝试刷新，兼容 `groups[].buckets[]` 与顶层 `buckets[]` 的 Pro / Flash / 5h / 7d 等桶）。
   - 设置页 Token 卡片支持标题行（名称、平台 Tag、Plan Tag、状态 Tag、轮询间隔、启用开关、展开/收起、移除）与展开配置区（显示名称、掩码 API Key / Token 输入与 `$ENV_VAR` 提示、GLM/MiniMax 区域选择、可选自定义地址、独立异步「测试连接」并即时回显成功/状态/错误）；所有控件带无障碍标签。
+- **主动告警配置与引擎规则**：`[alerts]` 缺省字段全部按默认值兼容旧配置，除两类总开关 `token_alerts_enabled` / `market_alerts_enabled` 外四类告警子条件默认全部关闭（总开关默认 `false`；`token_threshold_enabled` 阈值默认 `85%`、`token_delta_enabled` 默认 `10%` / `60s` 窗口、`market_change_enabled` 默认 `5%`、`market_move_enabled` 默认 `2%` / `60s` 窗口，`cooldown_secs` 默认 `300s`）。旧配置兼容：缺失 `token_alerts_enabled` 时若 `token_threshold_enabled || token_delta_enabled` 为真则推断开启，缺失 `market_alerts_enabled` 时若 `market_change_enabled || market_move_enabled` 为真则推断开启；显式写入的总开关值始终优先（显式 `false` 会抑制对应类别子项），序列化往返保留显式值。总开关关闭时引擎跳过对应类别评估并清空其基线/冷却，即使子项此前开启也不触发告警，同时保留子项配置，重新开启总开关后经热重载重置基线并按子项配置恢复生效。读取与持久化前统一规范化（阈值 `1..=100%` / 行情 `0.1..=100%`、窗口 `10..=3600s`、冷却 `10..=86400s`）。`core::alerts::AlertEngine` 以纯状态机按当前有效快照与行情评估：每个 Token 数据源窗口与自选标的首次观测只建立基线不告警；数据源非 `Ok`、快照 `updated_at <= 0`、报价过期/无昨收/缺少可靠时间或更新时间倒退时清空对应跟踪并重建基线；同一 `updated_at` / 报价时间重复 tick 去重不重复评估。Token 阈值告警在回落到阈值以下后再次越过时触发（持续高位不重复刷屏），Token 短时变化以观察窗口内最低使用率为基准计算增长幅度并受冷却约束；行情涨跌阈值按相对昨收的绝对涨跌幅判定并区分上涨/下跌方向，短时变化以窗口内最低/最高价为基准捕捉急涨/急跌，两者均受冷却约束；同一标的同一类告警共用冷却表避免轮询刷屏。后台调度器每秒在独立 Tokio 任务评估，配置热重载清空全部基线与冷却；产生的事件以日志单行摘要落盘并写入 `SnapshotStore` 待投递队列（上限 32 条，先进先出），由常驻 GPUI 通知宿主经 `Notification::system()` 跨平台投递本地化标题/正文，点击直达设置窗口，全部文案由 `locales/` 提供。设置页不提供独立主动提醒一级页面：Token 额度页与股票行情页最底部各自渲染「主动提醒」分组卡片（无标题 `SettingGroup`，不生成侧栏二级菜单），首行为该类别的「主动提醒」总开关，关闭时仅显示该行，开启后才在下方展开对应详细告警字段并共享同一 `cooldown_secs` 字段，任一处修改即时持久化并触发热重载；告警条目同时带分组名与条目标题搜索关键字，可通过设置页内置搜索检索。
+- **老板键配置**：`[boss_key]` 缺省 `enabled = false`、`hotkey = "Ctrl+Alt+H"`，旧配置缺省兼容；运行时状态机与托盘/热键行为见 [desktop-overlay-and-platform.md](desktop-overlay-and-platform.md)。
 - **轮询周期约束**：通过 `ProviderConfig::poll_interval_secs()` / 设置界面修改时强制下限为 15 秒（注：当前 `build_providers` 直接透传配置原始值，手改 TOML 时需遵循 `>= 15` 约定）；自定义源 `poll_interval_secs` 默认 60 秒、下限 15 秒。
 - **Token 额度总开关与旧扩展兼容**：`AppConfig.tokens` 为 `TokensConfig { enabled }`，缺省 `enabled = true` 以无损兼容旧 `config.toml`。关闭时立即中止全部 Token Provider 轮询并清空 `SnapshotStore` 中 Token 快照、顺序列表与刷新目标，但保留 `providers` 列表中每个子源的 `enabled` 记忆，重新开启后按原配置恢复。旧 `ProviderConfig::Command` / `ProviderConfig::Http` 配置继续反序列化并参与额度采集。
 - **小说阅读配置与规则**：`[novel]` 缺省 `enabled = false`，包含 `path`、`show_in_panel`（默认 `true`）、`show_in_taskbar`（默认 `true`）、`page_chars`（默认 `24`，范围 `8..=200`）、`auto_turn`（默认 `false`）、`auto_turn_secs`（默认 `10`，范围 `2..=120`）、`prev_hotkey`（默认 `"Alt+-"`）、`next_hotkey`（默认 `"Alt++"`）以及任务栏排版字段 `taskbar_width_mode`（默认 `remaining` 占满剩余安全空间，可设 `custom` 自定义宽度）、`taskbar_width_px`（默认 `260`，范围 `120..=800` 逻辑像素）、`taskbar_lines`（默认 `2`，可选 `1/2/3`）与 `taskbar_font_size`（默认 `12`，下限 `8`，上限按行数 `1/2/3` 分别为 `22/16/11`）；全部字段缺省兼容旧配置。切换行数导致字号超限时自动向下钳制并持久化。导入本地 `.txt`：通过 GPUI 原生 `prompt_for_paths` 选文件，也展示路径并支持打开所在目录；使用 `encoding_rs` 按 UTF-8 BOM / 严格 UTF-8 / UTF-16 LE/BE BOM / GB18030(兼容 GBK/GB2312) 顺序自动识别，文件大小上限 50MB，读取后规范连续空白为单个空格。
@@ -64,18 +66,21 @@
   - **进度持久化**：阅读进度按规范化文件路径保存在与 `config.toml` 同级的 `novel-progress.json`（多本书独立记忆，记录 `char_offset` 与 `history`）；翻页后 2 秒防抖写盘，切换文件、关闭/退出时强制刷盘，避免高频翻页改写 `config.toml`。
   - **翻页机制**：全局快捷键默认 `Alt+-`（上一页）与 `Alt++`（下一页）；解析层将 `-` 同时映射到主键盘 `VK_OEM_MINUS` 与小键盘 `VK_SUBTRACT`，将 `+` 同时映射到 `VK_OEM_PLUS` 与 `VK_ADD`，并附 `MOD_ALT | MOD_NOREPEAT`；设置页提供 `Alt+- / Alt++`、`Alt+[ / Alt+]`、`Alt+, / Alt+.`、`Ctrl+Alt+Left / Ctrl+Alt+Right` 常用无冲突预设，不提供额外老板键。`auto_turn = true` 时按 `auto_turn_secs` 自动翻页，每次手动热键/设置页按钮翻页或配置变化重置计时器，到达书末自动停止。
 - **自定义 HTTP 源配置与规则**：`[custom]` 缺省 `enabled = false`，包含 `sources: Vec<CustomSourceConfig>`，每条字段包括 `id`、`name`、`enabled`、`taskbar`（Windows 任务栏置顶，默认 `false`；启用后默认仍在桌面面板与悬停卡片展示）、`url`（仅允许 `http://` / `https://` 且需有效主机名）、`method`（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`）、`auth`（`None` / `Bearer { token }` / `ApiKey { header_name, value }`）、`headers`（Key/Value 列表）、`body`（仅 `POST`/`PUT`/`PATCH` 发送；未显式设置 `Content-Type` 且文本以 `{`/`[` 开头时自动补 `application/json`）、`extractor`（`JsonPath { expression }` 使用 `serde_json_path`；`Regex { pattern, group }` 使用 `regex`，默认 `group = 1`，无对应捕获组时自动回退完整匹配组 `0`）、`prefix`、`suffix`、`poll_interval_secs`（默认 60，下限 15）。
+  - **内置预设注册表（`CUSTOM_PRESETS`）**：自定义源预设集中注册为静态定义 `CustomPreset` / `PresetEndpoint`，包含预设 ID、源 ID、名称/说明文案键、默认轮询间隔、默认配置与可选接口地址列表（每个地址绑定自身提取规则）。首个内置预设 `public_ip`（`preset-public-ip`，名称「本机公网 IP / Public IP」）默认关闭，仅存在用户自定义源，不写入默认配置；地址覆盖默认 `https://uni.kentxxq.com/tools/ip`（`$.ip` JSONPath，响应 `Content-Type: text/plain` 但直接解析 JSON body）、`https://api.ipify.org?format=json`（`$.ip`）、`https://ip.sb` 与 `https://ifconfig.me/ip`（IP 正则）；预设配置通过可选字段 `preset` 与 `preset_endpoint` 持久化并向后兼容旧源配置。`CustomConfig::set_preset_enabled` 首次开启自动补全预设源（重名自动追加后缀）并打开 `[custom].enabled`，关闭仅停用源不删除配置；`set_preset_endpoint` 切换地址时自动同步 URL 与提取规则；`set_preset_taskbar` 同步任务栏置顶。预设源由预设卡片独立管理（开启/关闭、地址下拉选择、任务栏置顶、测试请求与结果回显），不出现在通用自定义源编辑列表中；用户源排序/上移/下移/删除在同列表中按可见源索引执行。
+  - **提取与响应解析**：JSONPath 提取直接尝试解析响应体，不因响应头 `Content-Type` 不是 `application/json` 而拒绝（兼容以 `text/plain` 返回 JSON 的接口）。
   - 请求超时 12 秒，响应体读取上限 2MB；HTTP 401/403 归类为 `AuthMissing` 鉴权错误，其他非 2xx 或提取失败归类为 `Error`。失败时按源 `id` 保留旧提取值与 `updated_at` 并仅更新失败状态，UI 以黄色警示三角标识（与 Token 保留旧值规则一致）；首次失败无旧值则显示错误状态。
   - **日志严格脱敏**：日志绝不打印 Bearer Token、请求头值、URL 敏感查询参数（写入前剥离 query/fragment 与用户信息）或原始响应体；错误原因同样经基础脱敏后记录。设置页「测试请求」在后台真实发送一次请求，即时展示状态码、耗时、提取值/具体报错及响应前 300 字符预览（仅 UI 展示，不写日志）。
 - **热重载范围**：后台调度器响应显式重载及每 5 秒一次的配置文件修改时间检查。四源配置分别经独立 watch 通道同步：Token 开关或 Provider 配置改变时重建额度任务（总开关关闭时仅中止任务并清空快照）；行情、小说、自定义源配置变化分别取消旧任务/应用新配置，并回调界面状态同步磁盘配置。其余界面参数仍由 UI 或托盘操作生效。热重载遇到不完整配置时保留当前状态。
 
 ### 股票行情
 
-- `[market]` 缺省关闭，关闭时停止报价、搜索及分时请求。自选列表按配置顺序存储市场前缀代码、名称和 Windows 任务栏置顶标记。搜索使用腾讯 Smartbox，输入稳定 300 毫秒后查询，保留支持的沪深 A 股、ETF 和美股，按规范代码去重，完整代码在格式校验后可直接通过报价接口验证。
-- 报价按市场交易时段批量获取，默认间隔 10 秒，可选 5、10、15、30、60 秒。请求超时 5 秒，支持 GBK 响应。指定腾讯或新浪时只从指定源获取报价，分时源独立选择。自动模式先查腾讯，缺项由新浪补齐，连续两轮缺项后优先使用新浪 5 分钟。报价时间按交易所本地日期、常规交易时段与分钟精度归一化后再比较：盘前与午休并入相邻交易时点，同日收盘后统一归一到收盘时点，跨源秒级/分钟级精度差异不造成误判；盘中分钟倒退、跨日旧值及缺少可靠时间仍视为缺项，自动模式继续补查，仍无有效报价则保留最近有效价格并标记过期，首次失败显示双横线。
+- `[market]` 缺省关闭，关闭时停止报价、搜索及分时请求。自选列表按配置顺序存储市场前缀代码、名称和 Windows 任务栏置顶标记，支持沪深 A 股/ETF（`SH:`/`SZ:` 6 位代码）、美股（`US:`）、港股（`HK:` 5 位补零代码，如 `HK:00700`）与加密货币（`CRYPTO:` + 主流币种大写代码，如 `CRYPTO:BTC`）。搜索使用腾讯 Smartbox（保留 `sh`/`sz`/`us`/`hk` 的 `GP`/`ETF` 标的）并叠加本地加密货币目录（BTC/ETH/SOL/BNB/DOGE/XRP 等主流币种的代码、中文名与英文别名，代码精确匹配优先），按规范代码去重；输入港股纯数字代码（可省略前导零或 `HK:` 前缀）与显式 `CRYPTO:` 代码时在格式校验后可直接通过报价接口验证，输入稳定 300 毫秒后异步查询。
+- 报价按市场交易时段批量获取，默认间隔 10 秒，可选 5、10、15、30、60 秒。请求超时 5 秒，支持 GBK 响应。指定腾讯或新浪时只从指定源获取报价，分时源独立选择。自动模式先查腾讯，缺项由新浪补齐，连续两轮缺项后优先使用新浪 5 分钟；港股复用同一 `hk` 代码口径（`hk00700`）与腾讯/新浪报价解析（腾讯字段 `1/3/4/30`，新浪字段 `1/6/3/17/18`）。加密货币不经过腾讯/新浪：7×24 小时由独立会话按配置间隔轮询，主源为 Binance 批量 24h 行情（`lastPrice`/`prevClosePrice`/`closeTime`，缺昨收时回退 `openPrice` 或 `priceChangePercent`），批量失败、缺项或单币种不可用时逐币种回退 OKX `ticker`（`last`/`open24h`/`ts`）公开接口，均无需 API Key；时间戳按本地时区归一化到秒并取本地日期/分钟。报价时间按交易所本地日期、常规交易时段与分钟精度归一化后再比较：盘前与午休并入相邻交易时点（A 股午休并入 11:30，港股 12:00–13:00 并入 12:00），同日收盘后统一归一到收盘时点（A 股 15:00、美股 16:00、港股 16:00），加密货币保留原始本地时间；跨源秒级/分钟级精度差异不造成误判；盘中分钟倒退、跨日旧值及缺少可靠时间仍视为缺项，自动模式继续补查，仍无有效报价则保留最近有效价格并标记过期，首次失败显示双横线。
+- 价格统一经 `format_price` 自适应小数位格式化：`>= 1000` 保留 2 位、`>= 10` 保留 3 位、`>= 1` 保留 4 位、`>= 0.01` 保留 5 位、`>= 0.0001` 保留 6 位、更小低价币保留 8 位，并去除尾部零，确保高价币与低价币精度清晰；涨跌幅仍为带符号两位小数百分比。港股与加密货币自动兼容展板、悬停卡片、Windows 任务栏 6 套股票样式、自选排序、任务栏置顶与行情告警。
 - 手动立即刷新行情按轮次跟踪：以当前启用行情配置下的有效且去重自选标的为本轮目标（行情关闭、空列表或全无效时为无可刷新项），强制拉取全部目标报价并等待本轮批次结束后一次性按标的成功/失败结算；进行中的定时批次不并发打断也不计入本轮，待其结束后再执行本轮抓取；进行中的重复触发复用同一轮次；配置变化重载时按新自选列表同步增删目标并重置被中止的在途标的，本轮超时 15 秒将未结束标的计为失败；定时刷新与托盘触发的刷新不产生界面通知。
-- 交易时钟按工作日和交易所时区运行，上海 09:30–11:30、13:00–15:00，纽约 09:30–16:00 随夏令时调整。开盘、休市切换、启动、长时间休眠恢复及手动刷新触发同步。交易日由返回数据确认，分时按最新交易日隔离，不拼接不同日期的数据。未维护节假日日历。
-- 任务栏展示保留涨跌配色方案、两位小数精度、过期 `*` 标记、`--` 无数据与已保留的历史有效行情；极简涨跌以方向箭头配合省略百分号的带符号数值展示，不改变底层行情请求节奏。
-- 开图时启动拉取当日分时，交易中每 60 秒同步，快照只临时更新末端。美股仅使用新浪一分钟 K 线，沪深优先腾讯分钟数据，缺失、单点、日期不符或末端倒退时再查新浪。两者均过滤非交易时段。仅合并最新请求返回的同交易日、末端未倒退的序列，保留本次缺失的历史分钟。禁图时清空序列并停止分时请求。搜索、行情和额度分别受控。
+- 交易时钟按工作日和交易所时区运行，上海 09:30–11:30、13:00–15:00，香港 09:30–12:00、13:00–16:00（Asia/Hong_Kong），纽约 09:30–16:00 随夏令时调整；加密货币 7×24 小时常开不受股市开闭市限制。开盘、休市切换、启动、长时间休眠恢复及手动刷新触发同步。交易日由返回数据确认，分时按最新交易日隔离，不拼接不同日期的数据。未维护节假日日历。
+- 任务栏展示保留涨跌配色方案、两位小数涨跌幅精度、自适应价格精度、过期 `*` 标记、`--` 无数据与已保留的历史有效行情；极简涨跌以方向箭头配合省略百分号的带符号数值展示，不改变底层行情请求节奏。
+- 开图时启动拉取当日分时，交易中每 60 秒同步，快照只临时更新末端。港股复用 `hk` 分钟数据（腾讯主源，缺失时回退新浪），午休压缩为 12:00 与 13:00 两个相邻采样点（`last_minute = 331`）。加密货币使用 Binance 1 分钟 K 线（最多 1500 根覆盖完整 24 小时，不压缩午休，`last_minute = 1439`、时间轴 00:00–23:59），失败时回退 OKX 1 分钟 K 线（最多 300 根）。美股仅使用新浪一分钟 K 线，沪深优先腾讯分钟数据，缺失、单点、日期不符或末端倒退时再查新浪。所有市场均过滤非交易时段。仅合并最新请求返回的同交易日、末端未倒退的序列，保留本次缺失的历史分钟。禁图时清空序列并停止分时请求。搜索、行情和额度分别受控。
 
 ### 调度与退避规则
 
@@ -116,15 +121,16 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `core::app_identity` | 统一应用身份：以 `IS_DEV` 区分 Debug/Release 构建，提供按当前语言返回显示名的 `app_name()`（中文 `桌贴` / `桌贴 DEV`，英文 `Peek Panel` / `Peek Panel DEV`）、`APP_SLUG`、`APP_USER_MODEL_ID`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离、系统通知身份隔离及全端 DEV 标识的唯一来源 |
+| `core::app_identity` | 统一应用身份：以 `IS_DEV` 区分 Debug/Release 构建，提供按当前语言与构建类型返回显示名的 `app_name()`（中文 `桌贴` / `桌贴 DEV`，英文 `Peek Panel` / `Peek Panel DEV`，仅用于无独立徽标的纯文本位置）、不含 DEV 后缀的基础名 `app_name_base()`（中文 `桌贴` / 英文 `Peek Panel`，供旁边有独立 `DEV` 徽标的主展板与悬停卡片顶栏使用）、`APP_SLUG`、`APP_USER_MODEL_ID`、设置窗口标题与托盘菜单文案，作为配置/缓存目录隔离、系统通知身份隔离及全端 DEV 标识的唯一来源 |
 | `core::model` | 定义 `ProviderStatus`、`PrimaryMetricMode`、`QuotaWindow`（含周期时长与 5h/每周识别）、`QuotaSnapshot`（含策略化主指标与任务栏单/双指标选取、可选 `plan` 标签）、`DockEdge`、`BoardDisplayState`（`DockedEdge` / `Expanded` 两态）、`format_plan_tag` 及倒计时文本格式化 |
 | `core::taskbar` | 为 Windows 任务栏状态条与设置样式预览提供共享的 Token/股票展示数据与几何规则：Token 单指标按 5h → 周 → 最高选取、双指标同时保留 5h 与周并在缺一时简化为单层、均无周期回退最高，双进度条复用周期标签与各周期用量数据，双环角度及尺寸常量由状态条与设置预览共用；股票提供现价、保留精度与过期标记的涨跌幅、极简方向文案、已有分时点位及浅色任务栏高对比涨跌色映射，不发起额外请求 |
-| `core::config` | 定义 `AppConfig` 及 `[language]`/`[theme]`/`[tokens]`（`TokensConfig`）/`[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`（含 `token_style`、`stock_style`、`text_size` 及缺省兼容默认值；旧 `rounded_capsule`/`signal_bars` Token 样式反序列化兼容映射为 `rings`，旧股票 `rounded_capsule` 兼容映射为 `compact_single`）/`[update]`/`[market]`/`[novel]`/`[custom]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool` 与旧 `Command`/`Http` 变体）配置结构与 TOML 读写 |
+| `core::config` | 定义 `AppConfig` 及 `[language]`/`[theme]`/`[tokens]`（`TokensConfig`）/`[alerts]`/`[boss_key]`（`BossKeyConfig` 与 `BOSS_HOTKEY_PRESETS`）/`[overlay]`（含 `primary_metric`）/`[dock]`/`[hover]`（仅 `animation_style`）/`[tray]`/`[taskbar]`（含 `token_style`、`stock_style`、`text_size` 及缺省兼容默认值；旧 `rounded_capsule`/`signal_bars` Token 样式反序列化兼容映射为 `rings`，旧股票 `rounded_capsule` 兼容映射为 `compact_single`）/`[update]`/`[market]`/`[novel]`/`[custom]`/`[[providers]]`（含 `Agy` 的 `show_claude_pool` 与旧 `Command`/`Http` 变体）配置结构与 TOML 读写 |
+| `core::alerts` | 定义 `AlertConfig`（`[alerts]` 默认全关闭与规范化）、结构化 `AlertEvent`（本地化通知标题/正文与日志摘要）与纯状态机 `AlertEngine`（首次/异常/过期基线与跨源去重、Token 阈值锁存、Token 窗口最小增长率、行情绝对涨跌方向与窗口极值急拉急跌、按目标与类型冷却去重）及每秒评估后台循环（配置热重载重置基线与冷却、事件入队 `SnapshotStore`） |
 | `core::logging` | 轻量线程安全文件日志：定位并确保日志目录、按本地日期滚动写入带毫秒时区与级别的单行日志、启动/跨天清理 7 天前旧日志，目录不可用或写盘失败时静默降级 |
-| `core::market` | 管理自选行情配置、交易时钟、报价及分时调度，`feed` 负责搜索和行情源协议适配；手动刷新按可刷新标的轮次收集本轮批次成败、复用进行中轮次并响应配置变化与超时 |
+| `core::market` | 管理自选行情配置、交易时钟、报价及分时调度，覆盖 A 股/美股/港股/加密货币四类市场与自适应价格格式化；`feed` 负责 Smartbox + 加密货币目录搜索、腾讯/新浪港股与美股/A 股报价解析、Binance/OKX 加密货币报价与分时及各自兜底；手动刷新按可刷新标的轮次收集本轮批次成败、复用进行中轮次并响应配置变化与超时 |
 | `core::novel` | 定义 `NovelConfig`（含任务栏宽度模式/宽度/行数/字号与行数上限钳制）、文件编码自动识别与 50MB 校验、空白规范化、自然断句分页与历史栈阅读器（Windows 任务栏开启时按上报的 `fitted_chars` 切片与步进、支持候选切片与重复上报去噪）、`novel-progress.json` 多书持久化、2 秒防抖刷盘，以及快捷键字符串解析（主机/小键盘映射）与常用预设列表 |
-| `core::custom` | 定义 `CustomConfig`/`CustomSourceConfig`/`CustomSnapshot`、URL 校验、鉴权与请求头拼装（Bearer/API Key/自动 JSON Content-Type）、JSONPath/正则提取、12 秒超时与 2MB 响应上限、401/403 归类、测试请求结果、日志脱敏与自定义源后台轮询驱动 |
-| `core::scheduler` | 维护 `SnapshotStore`（Token 快照字典/顺序/递增版本号/按主指标策略计算可选全局峰值与失败保留旧值；自定义源快照顺序与失败保留旧值；小说阅读器视图、候选切片 `novel_candidate_slice`、任务栏适配上报 `report_novel_taskbar_fit` 与自动翻页 epoch；四源 `ContentLayoutInfo` 统计；初始占位快照 `plan` 为 `None`，以及额度/行情手动刷新轮次状态与一次性结果）并托管独立后台 Tokio 轮询（Token、行情、自定义源）、小说自动翻页与进度防抖落盘循环、带轮次标识抓取、轮询日志记录与配置重载循环 |
+| `core::custom` | 定义 `CustomConfig`/`CustomSourceConfig`/`CustomSnapshot` 与 `CUSTOM_PRESETS` 预设注册表（`CustomPreset`/`PresetEndpoint`、公网 IP 预设与 4 个地址提取规则、预设启停/地址切换/任务栏置顶辅助方法）、URL 校验、鉴权与请求头拼装（Bearer/API Key/自动 JSON Content-Type）、JSONPath/正则提取（不依赖响应 Content-Type）、12 秒超时与 2MB 响应上限、401/403 归类、测试请求结果、日志脱敏与自定义源后台轮询驱动 |
+| `core::scheduler` | 维护 `SnapshotStore`（Token 快照字典/顺序/递增版本号/按主指标策略计算可选全局峰值与失败保留旧值；自定义源快照顺序与失败保留旧值；小说阅读器视图、候选切片 `novel_candidate_slice`、任务栏适配上报 `report_novel_taskbar_fit` 与自动翻页 epoch；四源 `ContentLayoutInfo` 统计；初始占位快照 `plan` 为 `None`；额度/行情手动刷新轮次状态与一次性结果；告警事件待投递队列与 `take_alert_events`；告警与老板键配置 watch 通道）并托管独立后台 Tokio 轮询（Token、行情、自定义源、主动告警）、小说自动翻页与进度防抖落盘循环、带轮次标识抓取、轮询日志记录与配置热重载循环（含告警/老板键配置同步） |
 | `core::updater` | 常驻 `UpdateManager`：校验并解析 `latest.json`、SemVer 对比、HTTPS/重定向与 SHA256 校验、流式下载与安全暂存/解包、状态机互斥与缓存保护，提供后台自动下载校验就绪后的按版本去重入队与一次性消费接口（含静默手动入口与带完成回调的设置页入口），并启动 Release 后台每 1 小时自动检查/下载线程 |
 | `providers::mod` | 定义 `QuotaProvider` Trait、根据配置构建实例的 `build_providers` 工厂与单源 `build_provider`（供测试连接忽略 `enabled`）、`resolve_secret_value` 环境变量占位展开、扩展凭据脱敏、`sort_quota_windows` 小时 → 周 → 月排序、通用时间戳解析、错误 `source()` 链展开与 stderr 单行脱敏摘要辅助 |
 | `providers::common` | 提供内置 HTTP 数据源共享能力：统一 12 秒超时客户端、2xx/401/403/429 状态分类、JSON 响应读取与请求错误翻译、常见百分比/计数字段提取与快照收尾排序 |
@@ -175,6 +181,17 @@ flowchart TD
 
 `SnapshotStore::content_layout(scope)` 汇总四个顶层数据源在指定入口（`Panel` / `Taskbar`）的可展示项：Token 总开关开启且存在 Token 快照行数、行情启用且存在自选数（任务栏仅计入 `taskbar = true`）、小说启用且对应入口显示开关开启且当前页文本非空、自定义源启用且存在启用的源数。统计结果为空时 `BoardView`、`TrayCardView` 显示「暂无内容」，任务栏状态条生成仅占一格的紧凑「暂无内容」文本并保留悬停/右键交互；该统计同时参与布局结构指纹与高度估算。
 
+### 主动告警触发与投递流程
+
+```mermaid
+flowchart LR
+    Store["SnapshotStore (Token 快照 / 行情报价 / market 配置)"] --> Engine["core::alerts::AlertEngine (每秒评估)"]
+    Cfg["[alerts] watch (热重载重置基线)"] --> Engine
+    Engine -->|有效新数据 + 阈值/短时变化 + 冷却通过| Queue["SnapshotStore.alert_events 队列 + 日志摘要"]
+    Queue --> Host["GPUI 常驻通知宿主 (Notification::system())"]
+    Host --> Click["点击打开设置窗口"]
+```
+
 ### OpenCode 三级降级采集流程
 
 ```mermaid
@@ -208,7 +225,7 @@ flowchart TD
 3. **更新检查采用常驻 `UpdateManager` 与清单直链**
    - 更新状态需在设置窗口关闭重开后保留下载进度与待安装包，且托盘菜单与 tooltip 需轻量读取发现新版本/已就绪状态，因此使用跨 `core`/`ui`/`platform` 共享的常驻 `Arc<UpdateManager>` 与递增 `revision` 快照；Release 后台检查每 1 小时自动检查并下载暂存新版本，仅后台自动下载校验就绪后按版本去重入队通知；通知由常驻隐藏 GPUI Root 宿主以 `gpui_kit::component::Notification::system()` 跨平台投递（启动早期 `set_app_identity` 按 `APP_USER_MODEL_ID` 区分 DEV/正式），点击直达设置窗「关于与更新」；下载与校验操作在独立线程运行时执行，不阻塞调度器或 GPUI 渲染线程。
 4. **保留 `--probe-providers` 无 GUI 诊断入口**
-   - 桌面常驻程序在 Windows Release 下无控制台窗口，提供独立 CLI 探针模式可直接验证各数据源的凭据、网络与 JSON 标准化输出，便于排障而不依赖图形界面。
+   - 桌面常驻程序在 Windows 下（Debug/DEV 与 Release 非测试构建）均链接为 GUI 子系统、无控制台窗口（`all(target_os = "windows", not(test))` 启用 `windows_subsystem = "windows"`，`cargo test` 仍保留控制台输出），提供独立 CLI 探针模式可直接验证各数据源的凭据、网络与 JSON 标准化输出，便于排障而不依赖图形界面。
 5. **发布采用 Draft 上传后逐件核验再公开**
    - 正式发布先以 Draft Release 上传产物、校验和与清单，通过 GitHub API 核对全部附件的数量、字节数与 SHA256 digest 后才取消草稿并同步 `latest` 标记，避免不完整或损坏的资产短暂暴露给客户端更新器。
 6. **内置 Token 数据源采用按需添加与手填/本地只读凭据双模式**

@@ -291,7 +291,7 @@ unsafe fn run_taskbar_loop(
     let mut last_ver: u64 = 0;
     let mut last_ui_ver: u64 = 0;
     let mut last_taskbar_cfg = None;
-    let mut last_enabled = !ui_state.is_taskbar_enabled();
+    let mut last_enabled = !ui_state.is_taskbar_effectively_enabled();
     let mut tick_count: u32 = 0;
 
     loop {
@@ -325,7 +325,7 @@ unsafe fn run_taskbar_loop(
             }
         }
 
-        let enabled = ui_state.is_taskbar_enabled();
+        let enabled = ui_state.is_taskbar_effectively_enabled();
         if !enabled {
             if let Some(h) = strip {
                 unsafe {
@@ -478,7 +478,7 @@ unsafe extern "system" fn taskbar_wnd_proc(
         }
         WM_LBUTTONUP => {
             if let Some(ctx) = TB_CTX.get()
-                && ctx.ui_state.is_overlay_enabled()
+                && ctx.ui_state.is_overlay_effectively_enabled()
                 && ctx.ui_state.dock_edge() != DockEdge::None
             {
                 // 仅在贴边态左键单击切换 贴边收起 / 展开

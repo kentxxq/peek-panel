@@ -508,11 +508,12 @@ impl SettingsView {
             provider_items.push(self.provider_item(idx, provider, snapshot, expanded, cx));
         }
         let providers_group = SettingGroup::new().items(provider_items);
+        let alerts_group = self.token_alerts_group(cx);
 
         SettingPage::new(crate::tr!("settings.nav.providers").into_owned())
             .icon(Icon::new(IconName::ChartPie).with_size(px(16.0)))
             .resettable(false)
-            .groups([controls_group, providers_group])
+            .groups([controls_group, providers_group, alerts_group])
     }
 
     fn provider_item(

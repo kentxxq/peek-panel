@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod app_identity;
 pub mod config;
 pub mod custom;

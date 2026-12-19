@@ -1,6 +1,22 @@
 use super::*;
+use crate::core::config::{BOSS_HOTKEY_PRESETS, BossKeyConfig};
+use gpui_kit::component::alert::{Alert, AlertVariant};
 
 impl SettingsView {
+    fn change_boss_key(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut BossKeyConfig),
+    ) {
+        let mut cfg = self.ui_state.config_snapshot().boss_key;
+        change(&mut cfg);
+        if let Err(error) = self.ui_state.update_boss_key_config(cfg.clone()) {
+            self.toast_config_error(error);
+        }
+        self.store.boss_key.send_replace(cfg);
+        cx.notify();
+    }
+
     pub(super) fn general_page(&self, cx: &mut Context<Self>) -> SettingPage {
         let autostart = self.autostart_enabled;
         let autostart_available = platform::is_autostart_available();
@@ -154,12 +170,94 @@ impl SettingsView {
             ),
         );
 
-        // 短页面使用无标题分组保持侧栏一级直达
-        SettingPage::new(crate::tr!("settings.nav.general").into_owned())
+        // 一键隐匿（老板键）：运行时隐藏全部面板且不修改持久化配置
+        let boss_cfg = self.ui_state.config_snapshot().boss_key;
+        let boss_enabled = boss_cfg.enabled;
+        let boss_weak = cx.weak_entity();
+        let boss_enabled_item = SettingItem::new(
+            crate::tr!("settings.boss_key.enabled").into_owned(),
+            SettingField::switch(
+                move |_| boss_enabled,
+                move |checked, cx| {
+                    let weak = boss_weak.clone();
+                    let _ = weak.update(cx, |view, cx| {
+                        view.change_boss_key(cx, |cfg| cfg.enabled = checked);
+                    });
+                },
+            ),
+        );
+
+        let presets: Vec<String> = BOSS_HOTKEY_PRESETS
+            .iter()
+            .map(|spec| (*spec).to_string())
+            .collect();
+        let selected_preset = BOSS_HOTKEY_PRESETS
+            .iter()
+            .position(|spec| *spec == boss_cfg.hotkey);
+        let is_custom_hotkey = selected_preset.is_none();
+        let boss_hotkey_title = crate::tr!("settings.boss_key.hotkey").into_owned();
+        let boss_hotkey_weak = cx.weak_entity();
+        let boss_hotkey_item = SettingItem::new(
+            boss_hotkey_title.clone(),
+            SettingField::render({
+                let group_label = boss_hotkey_title.clone();
+                move |_, _, _| {
+                    let weak = boss_hotkey_weak.clone();
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(option_button_group(
+                            "boss-key-hotkey",
+                            group_label.clone(),
+                            &presets,
+                            selected_preset,
+                            move |ix, cx| {
+                                if let Some(spec) = BOSS_HOTKEY_PRESETS.get(ix) {
+                                    let weak = weak.clone();
+                                    let _ = weak.update(cx, |view, cx| {
+                                        view.change_boss_key(cx, |cfg| {
+                                            cfg.hotkey = (*spec).to_string();
+                                        });
+                                    });
+                                }
+                            },
+                        ))
+                        .when(is_custom_hotkey, |el| {
+                            el.child(
+                                Tag::secondary()
+                                    .xsmall()
+                                    .child(crate::tr!("common.custom").into_owned()),
+                            )
+                        })
+                        .into_any_element()
+                }
+            }),
+        );
+
+        let mut page = SettingPage::new(crate::tr!("settings.nav.general").into_owned())
             .icon(Icon::new(IconName::Settings2).with_size(px(16.0)))
             .resettable(false)
             .group(SettingGroup::new().items([language_item, theme_item]))
             .group(SettingGroup::new().item(autostart_item))
             .group(SettingGroup::new().items([overlay_item, tray_item]))
+            .group(SettingGroup::new().items([boss_enabled_item, boss_hotkey_item]));
+
+        let boss_warnings = self.ui_state.hotkey_status().boss_warnings;
+        if !boss_warnings.is_empty() {
+            let message = boss_warnings.join("; ");
+            page = page.group(
+                SettingGroup::new().item(SettingItem::new(
+                    crate::tr!("settings.boss_key.status").into_owned(),
+                    SettingField::render(move |_, _, _| {
+                        Alert::new("boss-key-warning", message.clone())
+                            .with_variant(AlertVariant::Warning)
+                            .icon(IconName::TriangleAlert)
+                            .into_any_element()
+                    }),
+                )),
+            );
+        }
+        page
     }
 }

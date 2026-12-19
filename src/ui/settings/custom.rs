@@ -1,8 +1,15 @@
 use super::*;
 use crate::core::custom::{
-    self, CustomAuth, CustomConfig, CustomExtractor, CustomHeader, CustomMethod,
-    CustomSourceConfig, CustomTestResult,
+    self, CUSTOM_PRESETS, CustomAuth, CustomConfig, CustomExtractor, CustomHeader, CustomMethod,
+    CustomPreset, CustomSourceConfig, CustomTestResult,
 };
+use gpui_kit::component::IndexPath;
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+
+struct CustomPresetSelect {
+    state: Entity<SelectState<SearchableVec<SharedString>>>,
+    _subscription: gpui::Subscription,
+}
 
 struct CustomInputBinding {
     state: Entity<InputState>,
@@ -286,11 +293,53 @@ impl SettingsView {
             }),
         );
 
-        let mut items = vec![enabled_item, add_item];
-        for (index, source) in cfg.sources.iter().cloned().enumerate() {
+        let mut items = vec![enabled_item];
+        // 内置预设卡片（集中注册表驱动；预设源与用户自定义源分开管理）
+        for preset in CUSTOM_PRESETS {
+            let preset_on = cfg.is_preset_enabled(preset.id);
+            let existing = cfg.preset_source(preset.id);
+            let has_source = existing.is_some();
+            let taskbar = existing.is_some_and(|source| source.taskbar);
+            let endpoint_id = cfg
+                .preset_endpoint_id(preset.id)
+                .or_else(|| preset.default_endpoint().map(|endpoint| endpoint.id.to_string()))
+                .unwrap_or_default();
+            let source_id = existing
+                .map(|source| source.id.clone())
+                .unwrap_or_else(|| preset.source_id.to_string());
+            let endpoints: Vec<(&'static str, String)> = preset
+                .endpoints
+                .iter()
+                .map(|endpoint| (endpoint.id, endpoint.label()))
+                .collect();
+            items.push(self.custom_preset_item(
+                preset,
+                preset_on,
+                has_source,
+                taskbar,
+                endpoint_id,
+                source_id,
+                endpoints,
+                weak.clone(),
+            ));
+        }
+        items.push(add_item);
+        let custom_entries: Vec<(usize, CustomSourceConfig)> = cfg
+            .sources
+            .iter()
+            .cloned()
+            .enumerate()
+            .filter(|(_, source)| source.preset.is_none())
+            .collect();
+        let indices: Vec<usize> = custom_entries.iter().map(|(index, _)| *index).collect();
+        for (pos, (index, source)) in custom_entries.into_iter().enumerate() {
+            let prev_index = pos.checked_sub(1).and_then(|p| indices.get(p).copied());
+            let next_index = indices.get(pos + 1).copied();
             items.push(self.custom_source_item(
                 cfg.clone(),
                 index,
+                prev_index,
+                next_index,
                 source,
                 weak.clone(),
                 cx,
@@ -303,10 +352,350 @@ impl SettingsView {
             .group(SettingGroup::new().items(items))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn custom_preset_item(
+        &self,
+        preset: &'static CustomPreset,
+        preset_on: bool,
+        has_source: bool,
+        taskbar: bool,
+        endpoint_id: String,
+        source_id: String,
+        endpoints: Vec<(&'static str, String)>,
+        weak: WeakEntity<SettingsView>,
+    ) -> SettingItem {
+        let item_name = preset.display_name();
+        let item_desc = preset.description();
+        let keywords = [item_name.clone(), item_desc.clone()];
+        let results = Arc::clone(&self.custom_test_results);
+        let pending = Arc::clone(&self.custom_test_pending);
+        let preset_id = preset.id.to_string();
+        SettingItem::render(move |_, window, cx| {
+            let name = item_name.clone();
+            let desc = item_desc.clone();
+            let muted = cx.theme().muted_foreground;
+            let preset_id_enable = preset_id.clone();
+            let preset_id_taskbar = preset_id.clone();
+            let enable_label = crate::tr!(
+                "a11y.custom.preset_enable",
+                name = name.clone()
+            )
+            .into_owned();
+            let taskbar_label = crate::tr!(
+                "a11y.custom.taskbar",
+                name = name.clone()
+            )
+            .into_owned();
+            let endpoint_label = crate::tr!(
+                "a11y.custom.preset_endpoint",
+                name = name.clone()
+            )
+            .into_owned();
+            let test_label = crate::tr!(
+                "a11y.custom.preset_test",
+                name = name.clone()
+            )
+            .into_owned();
+            let enable_weak = weak.clone();
+            let enable_switch = Switch::new(ElementId::from(SharedString::from(format!(
+                "custom-preset-enabled-{preset_id}"
+            ))))
+            .checked(preset_on)
+            .accessibility_label(enable_label)
+            .on_click(move |checked: &bool, _, cx: &mut App| {
+                let pid = preset_id_enable.clone();
+                let _ = enable_weak.update(cx, |view, cx| {
+                    view.change_custom(cx, |cfg| {
+                        cfg.set_preset_enabled(&pid, *checked);
+                    });
+                });
+            });
+            let taskbar_weak = weak.clone();
+            let taskbar_switch = Switch::new(ElementId::from(SharedString::from(format!(
+                "custom-preset-taskbar-{preset_id}"
+            ))))
+            .checked(taskbar)
+            .accessibility_label(taskbar_label)
+            .disabled(!has_source)
+            .on_click(move |checked: &bool, _, cx: &mut App| {
+                let pid = preset_id_taskbar.clone();
+                let _ = taskbar_weak.update(cx, |view, cx| {
+                    view.change_custom(cx, |cfg| {
+                        cfg.set_preset_taskbar(&pid, *checked);
+                    });
+                });
+            });
+
+            // 接口地址下拉选择：切换时按预设定义自动更新 URL 与提取规则
+            let labels: Vec<SharedString> = endpoints
+                .iter()
+                .map(|(_, label)| SharedString::from(label.clone()))
+                .collect();
+            let labels_init = labels.clone();
+            let endpoints_init = endpoints.clone();
+            let endpoint_init = endpoint_id.clone();
+            let preset_id_select = preset_id.clone();
+            let weak_select = weak.clone();
+            let select_entity = window.use_keyed_state(
+                SharedString::from(format!("custom-preset-endpoint-select-{}", preset.id)),
+                cx,
+                move |window, cx| {
+                    let selected_ix = endpoints_init
+                        .iter()
+                        .position(|(id, _)| *id == endpoint_init.as_str())
+                        .map(IndexPath::new);
+                    let state = cx.new(|cx| {
+                        SelectState::new(
+                            SearchableVec::new(labels_init.clone()),
+                            selected_ix,
+                            window,
+                            cx,
+                        )
+                    });
+                    let endpoints_cb = endpoints_init;
+                    let preset_id_cb = preset_id_select;
+                    let weak_cb = weak_select;
+                    let subscription = cx.subscribe(
+                        &state,
+                        move |_this,
+                              _select,
+                              event: &SelectEvent<SearchableVec<SharedString>>,
+                              cx| {
+                            if let SelectEvent::Confirm(Some(value)) = event {
+                                let label = value.to_string();
+                                if let Some((endpoint_id, _)) =
+                                    endpoints_cb.iter().find(|(_, label_text)| *label_text == label)
+                                {
+                                    let endpoint_id = (*endpoint_id).to_string();
+                                    let preset_id = preset_id_cb.clone();
+                                    let _ = weak_cb.update(cx, |view, cx| {
+                                        view.change_custom(cx, |cfg| {
+                                            cfg.set_preset_endpoint(&preset_id, &endpoint_id);
+                                        });
+                                    });
+                                }
+                            }
+                        },
+                    );
+                    CustomPresetSelect {
+                        state,
+                        _subscription: subscription,
+                    }
+                },
+            );
+            let select_state = select_entity.read(cx).state.clone();
+            let desired_label = endpoints
+                .iter()
+                .find(|(id, _)| *id == endpoint_id.as_str())
+                .map(|(_, label)| SharedString::from(label.clone()));
+            let current_label = select_state
+                .read(cx)
+                .selected_value()
+                .map(|value| SharedString::from(value.to_string()));
+            if current_label != desired_label {
+                select_state.update(cx, |state, cx| match &desired_label {
+                    Some(label) => state.set_selected_value(label, window, cx),
+                    None => state.set_selected_index(None, window, cx),
+                });
+            }
+            let select_el = Select::new(&select_state)
+                .small()
+                .w(px(220.0))
+                .accessibility_label(endpoint_label)
+                .into_any_element();
+
+            let header = h_flex()
+                .w_full()
+                .min_w(px(0.0))
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .flex_wrap()
+                .child(
+                    v_flex()
+                        .min_w(px(0.0))
+                        .gap(px(2.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_sm().font_medium().child(name.clone()))
+                                .child(
+                                    Tag::secondary()
+                                        .xsmall()
+                                        .child(crate::tr!("settings.custom.preset_tag").into_owned()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(muted)
+                                .child(desc.clone()),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .child(crate::tr!("settings.custom.source_enabled").into_owned()),
+                                )
+                                .child(enable_switch),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .child(crate::tr!("settings.custom.taskbar").into_owned()),
+                                )
+                                .child(taskbar_switch),
+                        ),
+                );
+
+            let mut card = v_flex()
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(8.0))
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(header)
+                .child(labeled_row(
+                    crate::tr!("settings.custom.preset_endpoint").into_owned(),
+                    select_el,
+                ));
+
+            let is_pending = pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&source_id);
+            let test_weak = weak.clone();
+            let test_sid = source_id.clone();
+            let test_button = Button::new(ElementId::from(SharedString::from(format!(
+                "custom-preset-test-{source_id}"
+            ))))
+            .small()
+            .primary()
+            .label(if is_pending {
+                crate::tr!("settings.custom.testing").into_owned()
+            } else {
+                crate::tr!("settings.custom.test_request").into_owned()
+            })
+            .disabled(is_pending || !has_source)
+            .accessibility_label(test_label)
+            .on_click(move |_, _, cx| {
+                let sid = test_sid.clone();
+                let _ = test_weak.update(cx, |view, cx| {
+                    view.start_custom_test(&sid, cx);
+                });
+            });
+            card = card.child(h_flex().w_full().justify_end().child(test_button));
+
+            if has_source {
+                if is_pending {
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(crate::tr!("settings.custom.testing").into_owned()),
+                    );
+                } else if let Some(result) = results
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&source_id)
+                    .cloned()
+                {
+                    let status_text = match result.status_code {
+                        Some(code) => crate::tr!(
+                            "settings.custom.test_status",
+                            status = code.to_string(),
+                            elapsed = result.elapsed_ms.to_string()
+                        )
+                        .into_owned(),
+                        None => crate::tr!(
+                            "settings.custom.test_status_none",
+                            elapsed = result.elapsed_ms.to_string()
+                        )
+                        .into_owned(),
+                    };
+                    let mut result_block = v_flex()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .gap(px(4.0))
+                        .child(div().text_sm().child(status_text));
+                    if let Some(extracted) = result.extracted.as_deref() {
+                        result_block = result_block.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().success)
+                                .child(
+                                    crate::tr!(
+                                        "settings.custom.test_extracted",
+                                        value = extracted.to_string()
+                                    )
+                                    .into_owned(),
+                                ),
+                        );
+                    }
+                    if let Some(error) = result.error.as_deref() {
+                        result_block = result_block.child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .whitespace_normal()
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(
+                                    crate::tr!(
+                                        "settings.custom.test_error",
+                                        error = error.to_string()
+                                    )
+                                    .into_owned(),
+                                ),
+                        );
+                    }
+                    if !result.preview.is_empty() {
+                        result_block = result_block.child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .whitespace_normal()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(
+                                    crate::tr!(
+                                        "settings.custom.test_preview",
+                                        preview = result.preview.clone()
+                                    )
+                                    .into_owned(),
+                                ),
+                        );
+                    }
+                    card = card.child(result_block);
+                }
+            }
+            card.into_any_element()
+        })
+        .keywords(keywords)
+    }
+
     fn custom_source_item(
         &self,
         cfg: CustomConfig,
         index: usize,
+        prev_index: Option<usize>,
+        next_index: Option<usize>,
         source: CustomSourceConfig,
         weak: WeakEntity<SettingsView>,
         _cx: &mut Context<SettingsView>,
@@ -315,7 +704,7 @@ impl SettingsView {
         let keyword = item_name.clone();
         let results = Arc::clone(&self.custom_test_results);
         let pending = Arc::clone(&self.custom_test_pending);
-        let total = cfg.sources.len();
+        let _ = cfg;
         SettingItem::render(move |_, window, cx| {
             let source_id = source.id.clone();
             let display_name = source.display_name();
@@ -920,13 +1309,16 @@ impl SettingsView {
                             .xsmall()
                             .ghost()
                             .icon(IconName::ChevronUp)
-                            .disabled(index == 0)
+                            .disabled(prev_index.is_none())
                             .accessibility_label(move_up_label)
                             .on_click(move |_, _, cx| {
                                 let _ = up_weak.update(cx, |view, cx| {
                                     view.change_custom(cx, |cfg| {
-                                        if index > 0 && index < cfg.sources.len() {
-                                            cfg.sources.swap(index - 1, index);
+                                        if let Some(prev) = prev_index
+                                            && prev < cfg.sources.len()
+                                            && index < cfg.sources.len()
+                                        {
+                                            cfg.sources.swap(prev, index);
                                         }
                                     });
                                 });
@@ -939,13 +1331,16 @@ impl SettingsView {
                             .xsmall()
                             .ghost()
                             .icon(IconName::ChevronDown)
-                            .disabled(index + 1 >= total)
+                            .disabled(next_index.is_none())
                             .accessibility_label(move_down_label)
                             .on_click(move |_, _, cx| {
                                 let _ = down_weak.update(cx, |view, cx| {
                                     view.change_custom(cx, |cfg| {
-                                        if index + 1 < cfg.sources.len() {
-                                            cfg.sources.swap(index, index + 1);
+                                        if let Some(next) = next_index
+                                            && next < cfg.sources.len()
+                                            && index < cfg.sources.len()
+                                        {
+                                            cfg.sources.swap(index, next);
                                         }
                                     });
                                 });

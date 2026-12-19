@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
+use crate::core::alerts::AlertConfig;
 use crate::core::config::{
-    AnimationStyle, AppConfig, AppLanguage, AppTheme, DragModifier, ProviderConfig,
+    AnimationStyle, AppConfig, AppLanguage, AppTheme, BossKeyConfig, DragModifier, ProviderConfig,
     TaskbarBoundsMode, TaskbarConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
 use crate::core::custom::CustomConfig;
@@ -349,6 +350,8 @@ impl BoardLayoutMetrics {
 pub struct HotkeyStatus {
     pub registered: bool,
     pub warnings: Vec<String>,
+    /// 一键隐匿（老板键）注册冲突警告
+    pub boss_warnings: Vec<String>,
 }
 
 /// 主展板与托盘卡片之间的共享交互状态（跨 Win32 观察线程与 GPUI 渲染线程）
@@ -359,6 +362,8 @@ pub struct UiRuntimeState {
     drag_unlocked: AtomicBool,
     /// 是否显示桌面悬浮展板总开关
     overlay_enabled: AtomicBool,
+    /// 一键隐匿（老板键）运行时状态：仅隐藏展示，不修改任何持久化配置
+    all_hidden: AtomicBool,
     /// 是否启用靠边自动隐藏（总开关，与当前停靠边正交）
     dock_enabled: AtomicBool,
     /// 当前贴边方向
@@ -458,6 +463,7 @@ impl UiRuntimeState {
             display_state: Mutex::new(initial_display),
             drag_unlocked: AtomicBool::new(false),
             overlay_enabled: AtomicBool::new(overlay_enabled),
+            all_hidden: AtomicBool::new(false),
             dock_enabled: AtomicBool::new(dock_enabled),
             dock_edge: Mutex::new(initial_edge),
             click_through: AtomicBool::new(click_through),
@@ -693,7 +699,7 @@ impl UiRuntimeState {
     }
 
     pub fn settings_button_rect(&self) -> Option<LogicalRect> {
-        if !self.is_overlay_enabled()
+        if !self.is_overlay_effectively_enabled()
             || !self.show_header()
             || self.display_state() == BoardDisplayState::DockedEdge
         {
@@ -728,6 +734,40 @@ impl UiRuntimeState {
 
     pub fn is_overlay_enabled(&self) -> bool {
         self.overlay_enabled.load(Ordering::Acquire)
+    }
+
+    /// 一键隐匿运行时状态（不落盘，不覆盖用户持久化的展板/任务栏开关）
+    pub fn is_all_hidden(&self) -> bool {
+        self.all_hidden.load(Ordering::Acquire)
+    }
+
+    /// 切换一键隐匿：隐藏时立即收起悬停卡片，恢复后按原持久化开关与形态重新展示
+    pub fn toggle_all_hidden(&self) -> bool {
+        let next = !self.is_all_hidden();
+        self.set_all_hidden(next);
+        next
+    }
+
+    pub fn set_all_hidden(&self, hidden: bool) {
+        if self.all_hidden.swap(hidden, Ordering::AcqRel) == hidden {
+            return;
+        }
+        if hidden {
+            self.set_settings_button_rect(None);
+            self.drag_unlocked.store(false, Ordering::Release);
+            self.request_hide_tray_card();
+        }
+        self.bump();
+    }
+
+    /// 桌面展板实际是否应显示（用户总开关开启且不处于一键隐匿态）
+    pub fn is_overlay_effectively_enabled(&self) -> bool {
+        self.is_overlay_enabled() && !self.is_all_hidden()
+    }
+
+    /// 任务栏状态条实际是否应显示（用户总开关开启且不处于一键隐匿态）
+    pub fn is_taskbar_effectively_enabled(&self) -> bool {
+        self.is_taskbar_enabled() && !self.is_all_hidden()
     }
 
     pub fn set_overlay_enabled(&self, enabled: bool) -> Result<(), String> {
@@ -916,6 +956,44 @@ impl UiRuntimeState {
         drop(cfg);
         self.bump();
         save_result
+    }
+
+    /// 持久化告警配置（设置页修改后立即写盘并发出运行时热重载信号）
+    pub fn update_alerts_config(&self, alerts: AlertConfig) -> Result<(), String> {
+        let clamped = alerts.clamped();
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.alerts == clamped {
+            return Ok(());
+        }
+        cfg.alerts = clamped;
+        let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result
+    }
+
+    /// 持久化老板键配置并触发快捷键热重载（设置页修改）
+    pub fn update_boss_key_config(&self, boss_key: BossKeyConfig) -> Result<(), String> {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.boss_key == boss_key {
+            return Ok(());
+        }
+        cfg.boss_key = boss_key;
+        let save_result = cfg.save().map_err(|err| err.to_string());
+        drop(cfg);
+        self.bump();
+        save_result
+    }
+
+    /// 外部热重载时同步老板键配置到内存（不写盘，递增版本通知托盘重新注册热键）
+    pub fn sync_boss_key_config(&self, boss_key: BossKeyConfig) {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.boss_key == boss_key {
+            return;
+        }
+        cfg.boss_key = boss_key;
+        drop(cfg);
+        self.bump();
     }
 
     pub fn hotkey_status(&self) -> HotkeyStatus {
@@ -1903,5 +1981,44 @@ mod tests {
         assert!(novel_h > base_h);
         assert!(custom_h > base_h);
         assert_eq!(custom_h - base_h, 2 * 54 + 24);
+    }
+
+    #[test]
+    fn boss_key_hide_all_preserves_persisted_toggles_and_restores_state() {
+        // 场景一：展板与任务栏原本均开启
+        let mut cfg = AppConfig::default();
+        cfg.overlay.enabled = true;
+        cfg.taskbar.enabled = true;
+        let state = UiRuntimeState::new(cfg);
+        assert!(state.is_overlay_effectively_enabled());
+        assert!(state.is_taskbar_effectively_enabled());
+        let hidden = state.toggle_all_hidden();
+        assert!(hidden);
+        assert!(state.is_all_hidden());
+        assert!(!state.is_overlay_effectively_enabled());
+        assert!(!state.is_taskbar_effectively_enabled());
+        // 运行时隐藏不覆盖持久化总开关
+        assert!(state.is_overlay_enabled());
+        assert!(state.is_taskbar_enabled());
+        let snap = state.config_snapshot();
+        assert!(snap.overlay.enabled);
+        assert!(snap.taskbar.enabled);
+        let restored = state.toggle_all_hidden();
+        assert!(!restored);
+        assert!(state.is_overlay_effectively_enabled());
+        assert!(state.is_taskbar_effectively_enabled());
+
+        // 场景二：只开任务栏、未开启桌面展板，恢复后仍保持原状态
+        let mut cfg = AppConfig::default();
+        cfg.overlay.enabled = false;
+        cfg.taskbar.enabled = true;
+        let state = UiRuntimeState::new(cfg);
+        state.set_all_hidden(true);
+        assert!(!state.is_overlay_effectively_enabled());
+        assert!(!state.is_taskbar_effectively_enabled());
+        state.set_all_hidden(false);
+        assert!(!state.is_overlay_effectively_enabled());
+        assert!(state.is_taskbar_effectively_enabled());
+        assert!(!state.is_overlay_enabled());
     }
 }

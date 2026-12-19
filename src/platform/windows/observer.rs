@@ -176,8 +176,8 @@ fn run_observer_loop(
             tray_handle.request_icon_refresh(peak);
         }
 
-        // 2. 桌面展板总开关显隐同步
-        let overlay_enabled = ui_state.is_overlay_enabled();
+        // 2. 桌面展板总开关显隐同步（一键隐匿态优先隐藏，但不修改用户总开关）
+        let overlay_enabled = ui_state.is_overlay_effectively_enabled();
         if overlay_enabled {
             if !last_overlay_visible {
                 board_enter_since = None;
@@ -418,7 +418,7 @@ fn run_observer_loop(
                 TRAY_ICON_HOVER_PAD,
             );
 
-            if cfg.tray.enabled || ui_state.is_taskbar_enabled() {
+            if !ui_state.is_all_hidden() && (cfg.tray.enabled || ui_state.is_taskbar_enabled()) {
                 let over_taskbar_strip = taskbar_handle
                     .screen_rect()
                     .and_then(|r| point_in_rect(cursor, inflate_rect(r, 2)).then_some(r));

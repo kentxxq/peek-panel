@@ -108,7 +108,7 @@ impl Render for TrayCardView {
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(rgb(palette.text.text_primary))
-                                    .child(app_identity::app_name()),
+                                    .child(app_identity::app_name_base()),
                             )
                             .when(app_identity::IS_DEV, |el| {
                                 el.child(theme::dev_badge(&palette.text))

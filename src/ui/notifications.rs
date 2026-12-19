@@ -18,6 +18,26 @@ impl Render for NotificationHostView {
 /// 更新就绪系统通知的固定标识类型（同类型重复推送会替换旧系统通知）
 struct UpdateReadySystemNotification;
 
+/// 主动提醒（告警）系统通知标识：同类型重复推送会替换旧系统通知
+struct AlertSystemNotification;
+
+/// 投递主动提醒系统通知（Windows/macOS 通用，点击后触发回调）
+pub(crate) fn push_system_alert(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) {
+    let note = Notification::new()
+        .id::<AlertSystemNotification>()
+        .title(title)
+        .message(body)
+        .system()
+        .on_click(on_click);
+    window.push_notification(note, cx);
+}
+
 /// 投递“更新已就绪”系统通知（Windows/macOS 通用，点击后触发回调）
 pub(crate) fn push_system_update_ready(
     window: &mut Window,

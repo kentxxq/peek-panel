@@ -1113,6 +1113,28 @@ impl ProviderConfig {
     }
 }
 
+/// 默认一键隐匿（老板键）组合
+pub const DEFAULT_BOSS_HOTKEY: &str = "Ctrl+Alt+H";
+/// 常用一键隐匿快捷键预设
+pub const BOSS_HOTKEY_PRESETS: [&str; 4] = ["Ctrl+Alt+H", "Ctrl+Shift+H", "Alt+H", "Ctrl+Alt+B"];
+
+/// 一键隐匿（老板键）配置（`[boss_key]`），默认关闭
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BossKeyConfig {
+    pub enabled: bool,
+    pub hotkey: String,
+}
+
+impl Default for BossKeyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hotkey: DEFAULT_BOSS_HOTKEY.to_string(),
+        }
+    }
+}
+
 /// 应用总配置
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -1122,6 +1144,10 @@ pub struct AppConfig {
     pub theme: AppTheme,
     #[serde(default)]
     pub tokens: TokensConfig,
+    #[serde(default)]
+    pub alerts: super::alerts::AlertConfig,
+    #[serde(default)]
+    pub boss_key: BossKeyConfig,
     #[serde(default)]
     pub market: super::market::MarketConfig,
     #[serde(default)]
@@ -1145,6 +1171,8 @@ impl Default for AppConfig {
             language: AppLanguage::Auto,
             theme: AppTheme::Auto,
             tokens: Default::default(),
+            alerts: Default::default(),
+            boss_key: Default::default(),
             market: Default::default(),
             novel: Default::default(),
             custom: Default::default(),
@@ -1301,6 +1329,12 @@ used_percent_path = "used"
         );
         let cfg: AppConfig = toml::from_str(&legacy).unwrap();
         assert!(cfg.tokens.enabled);
+        // 新增配置节缺省兼容：告警与老板键默认关闭，旧配置无损解析
+        assert_eq!(cfg.alerts, super::super::alerts::AlertConfig::default());
+        assert!(!cfg.alerts.any_enabled());
+        assert_eq!(cfg.boss_key, BossKeyConfig::default());
+        assert!(!cfg.boss_key.enabled);
+        assert_eq!(cfg.boss_key.hotkey, DEFAULT_BOSS_HOTKEY);
         assert!(!cfg.novel.enabled);
         assert!(cfg.novel.show_in_panel);
         assert!(cfg.novel.show_in_taskbar);
@@ -1346,6 +1380,8 @@ used_percent_path = "used"
             prefix: "温度 ".to_string(),
             suffix: "℃".to_string(),
             poll_interval_secs: 30,
+            preset: None,
+            preset_endpoint: None,
         });
         let raw = toml::to_string_pretty(&cfg).unwrap();
         let parsed: AppConfig = toml::from_str(&raw).unwrap();
@@ -1354,6 +1390,27 @@ used_percent_path = "used"
         assert_eq!(parsed.custom, cfg.custom);
         assert_eq!(parsed.providers, cfg.providers);
         assert_eq!(parsed.market.watchlist, cfg.market.watchlist);
+    }
+
+    #[test]
+    fn alerts_and_boss_key_config_roundtrip_and_clamp() {
+        let mut cfg = AppConfig::default();
+        cfg.alerts.token_threshold_enabled = true;
+        cfg.alerts.token_threshold_percent = 200.0;
+        cfg.alerts.market_move_enabled = true;
+        cfg.alerts.market_move_percent = 0.0;
+        cfg.alerts.cooldown_secs = 0;
+        cfg.boss_key.enabled = true;
+        cfg.boss_key.hotkey = "Ctrl+Shift+H".to_string();
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&raw).unwrap();
+        assert!(parsed.alerts.token_threshold_enabled);
+        assert!(parsed.alerts.market_move_enabled);
+        assert_eq!(parsed.boss_key, cfg.boss_key);
+        let clamped = parsed.alerts.clamped();
+        assert_eq!(clamped.token_threshold_percent, 100.0);
+        assert_eq!(clamped.market_move_percent, 0.1);
+        assert_eq!(clamped.cooldown_secs, 10);
     }
 
     #[test]
