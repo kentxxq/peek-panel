@@ -55,6 +55,10 @@ watchlist = [
 ]
 ```
 
+## 决策
+
+- 暂不做宠物功能，dsh-pet 等工具这方面很强了。专注于做信息展示，或者考虑和宠物工具做联动
+
 ## 技术说明
 
 使用 Rust（Edition 2024）编写，界面基于 GPUI，后台调度使用 Tokio，网络和数据读取用到 reqwest、rusqlite 等。Windows 平台壳层通过 `windows` crate 调用 Win32 API，macOS 通过 `objc2` / `objc2-app-kit` 接入菜单栏与窗口。当前 Windows 功能完整，macOS 为基础支持。
