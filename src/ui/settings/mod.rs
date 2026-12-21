@@ -28,7 +28,7 @@ use gpui_kit::component::{
 use crate::core::app_identity;
 use crate::core::config::{
     AnimationStyle, AppLanguage, AppTheme, DragModifier, ProviderConfig, TASKBAR_OFFSET_X_MAX,
-    TASKBAR_OFFSET_X_MIN, TaskbarBoundsMode,
+    TASKBAR_OFFSET_X_MIN,
 };
 use crate::core::custom::CustomTestResult;
 use crate::core::logging;
@@ -56,6 +56,7 @@ mod general;
 mod market;
 mod novel;
 mod overlay;
+#[cfg(target_os = "windows")]
 mod taskbar;
 mod tokens;
 mod work;
@@ -216,6 +217,7 @@ pub struct SettingsView {
     opacity_slider: Entity<SliderState>,
     background_slider: Entity<SliderState>,
     delay_sliders: [Entity<SliderState>; 3],
+    #[cfg(target_os = "windows")]
     taskbar_offset_slider: Entity<SliderState>,
     novel_page_chars_slider: Entity<SliderState>,
     novel_taskbar_width_slider: Entity<SliderState>,
@@ -549,6 +551,7 @@ impl SettingsView {
             opacity_slider,
             background_slider,
             delay_sliders,
+            #[cfg(target_os = "windows")]
             taskbar_offset_slider,
             novel_page_chars_slider,
             novel_taskbar_width_slider,
@@ -731,13 +734,11 @@ impl Render for SettingsView {
         let custom_page = self.custom_page(window, cx);
         let about_page = self.about_page(cx);
 
-        let mut general_section = SettingSection::new(crate::tr!("settings.section.general").into_owned())
+        let general_section = SettingSection::new(crate::tr!("settings.section.general").into_owned())
             .page(general_page)
             .page(overlay_page);
         #[cfg(target_os = "windows")]
-        {
-            general_section = general_section.page(taskbar_page);
-        }
+        let general_section = general_section.page(taskbar_page);
         let data_section = SettingSection::new(crate::tr!("settings.section.data").into_owned())
             .pages([providers_page, market_page, novel_page, custom_page, work_page]);
         let system_section = SettingSection::new(crate::tr!("settings.section.system").into_owned())

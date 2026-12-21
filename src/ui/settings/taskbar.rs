@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{Bounds, FontWeight, Pixels, relative, rgb, rgba};
 use crate::core::config::{
-    ProviderConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
+    ProviderConfig, TaskbarBoundsMode, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
 use crate::core::model::{ProviderStatus, QuotaSnapshot, QuotaWindow};
 use crate::core::taskbar::{

@@ -9,7 +9,11 @@ use tokio::sync::Notify;
 use crate::core::alerts::AlertConfig;
 use crate::core::config::{
     AnimationStyle, AppConfig, AppLanguage, AppTheme, BossKeyConfig, DragModifier, ProviderConfig,
-    TaskbarBoundsMode, TaskbarConfig, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
+    TaskbarConfig,
+};
+#[cfg(target_os = "windows")]
+use crate::core::config::{
+    TaskbarBoundsMode, TaskbarStockStyle, TaskbarTextSize, TaskbarTokenStyle,
 };
 use crate::core::custom::CustomConfig;
 use crate::core::model::{
@@ -418,10 +422,13 @@ pub struct UiRuntimeState {
     /// 请求立即收起托盘/任务栏悬停卡片（一次性消费）
     tray_card_hide_requested: AtomicBool,
     /// 任务栏内联状态条开关
+    #[cfg(any(target_os = "windows", test))]
     taskbar_enabled: AtomicBool,
     /// 任务栏状态条是否自动避让其他任务栏插件
+    #[cfg(target_os = "windows")]
     taskbar_avoid_overlap: AtomicBool,
     /// 任务栏应用图标区左边界探测模式（0=Lightweight, 1=Uia）
+    #[cfg(target_os = "windows")]
     taskbar_bounds_mode: AtomicU8,
     /// 任务栏状态条手动水平偏移（逻辑像素）
     taskbar_offset_x: AtomicI32,
@@ -476,8 +483,11 @@ impl UiRuntimeState {
         let app_theme_raw = app_theme_to_u8(config.theme);
         let system_light = is_system_light_theme();
         let click_through = config.overlay.click_through;
+        #[cfg(any(target_os = "windows", test))]
         let taskbar_enabled = config.taskbar.enabled;
+        #[cfg(target_os = "windows")]
         let taskbar_avoid_overlap = config.taskbar.avoid_overlap;
+        #[cfg(target_os = "windows")]
         let taskbar_bounds_mode_raw = taskbar_bounds_mode_to_u8(config.taskbar.bounds_mode);
         let taskbar_offset_x = TaskbarConfig::clamp_offset_x(config.taskbar.offset_x);
         let anim_style_raw = animation_style_to_u8(config.hover.animation_style);
@@ -503,8 +513,11 @@ impl UiRuntimeState {
             app_theme: AtomicU8::new(app_theme_raw),
             tray_card_visible: AtomicBool::new(false),
             tray_card_hide_requested: AtomicBool::new(false),
+            #[cfg(any(target_os = "windows", test))]
             taskbar_enabled: AtomicBool::new(taskbar_enabled),
+            #[cfg(target_os = "windows")]
             taskbar_avoid_overlap: AtomicBool::new(taskbar_avoid_overlap),
+            #[cfg(target_os = "windows")]
             taskbar_bounds_mode: AtomicU8::new(taskbar_bounds_mode_raw),
             taskbar_offset_x: AtomicI32::new(taskbar_offset_x),
             animation_style: AtomicU8::new(anim_style_raw),
@@ -767,12 +780,14 @@ impl UiRuntimeState {
     }
 
     /// 切换一键隐匿：隐藏时立即收起悬停卡片，恢复后按原持久化开关与形态重新展示
+    #[cfg(any(target_os = "windows", test))]
     pub fn toggle_all_hidden(&self) -> bool {
         let next = !self.is_all_hidden();
         self.set_all_hidden(next);
         next
     }
 
+    #[cfg(any(target_os = "windows", test))]
     pub fn set_all_hidden(&self, hidden: bool) {
         if self.all_hidden.swap(hidden, Ordering::AcqRel) == hidden {
             return;
@@ -791,6 +806,7 @@ impl UiRuntimeState {
     }
 
     /// 任务栏状态条实际是否应显示（用户总开关开启且不处于一键隐匿态）
+    #[cfg(any(target_os = "windows", test))]
     pub fn is_taskbar_effectively_enabled(&self) -> bool {
         self.is_taskbar_enabled() && !self.is_all_hidden()
     }
@@ -1048,6 +1064,7 @@ impl UiRuntimeState {
             .clone()
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_hotkey_status(&self, status: HotkeyStatus) {
         let mut guard = self
             .hotkey_status
@@ -1129,10 +1146,12 @@ impl UiRuntimeState {
         self.tray_card_hide_requested.swap(false, Ordering::AcqRel)
     }
 
+    #[cfg(any(target_os = "windows", test))]
     pub fn is_taskbar_enabled(&self) -> bool {
         self.taskbar_enabled.load(Ordering::Acquire)
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_taskbar_enabled(&self, enabled: bool) -> Result<(), String> {
         if self.taskbar_enabled.swap(enabled, Ordering::AcqRel) == enabled {
             return Ok(());
@@ -1146,10 +1165,12 @@ impl UiRuntimeState {
         save_result
     }
 
+    #[cfg(target_os = "windows")]
     pub fn is_taskbar_avoid_overlap(&self) -> bool {
         self.taskbar_avoid_overlap.load(Ordering::Acquire)
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_taskbar_avoid_overlap(&self, enabled: bool) -> Result<(), String> {
         if self.taskbar_avoid_overlap.swap(enabled, Ordering::AcqRel) == enabled {
             return Ok(());
@@ -1163,10 +1184,12 @@ impl UiRuntimeState {
         save_result
     }
 
+    #[cfg(target_os = "windows")]
     pub fn taskbar_bounds_mode(&self) -> TaskbarBoundsMode {
         taskbar_bounds_mode_from_u8(self.taskbar_bounds_mode.load(Ordering::Acquire))
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_taskbar_bounds_mode(&self, mode: TaskbarBoundsMode) {
         let raw = taskbar_bounds_mode_to_u8(mode);
         if self.taskbar_bounds_mode.swap(raw, Ordering::AcqRel) != raw {
@@ -1178,6 +1201,7 @@ impl UiRuntimeState {
         }
     }
 
+    #[cfg(target_os = "windows")]
     pub fn taskbar_offset_x(&self) -> i32 {
         self.taskbar_offset_x.load(Ordering::Acquire)
     }
@@ -1193,6 +1217,7 @@ impl UiRuntimeState {
         }
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_taskbar_token_style(&self, style: TaskbarTokenStyle) {
         if let Ok(mut cfg) = self.config.lock()
             && cfg.taskbar.token_style != style
@@ -1204,6 +1229,7 @@ impl UiRuntimeState {
         }
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_taskbar_stock_style(&self, style: TaskbarStockStyle) {
         if let Ok(mut cfg) = self.config.lock()
             && cfg.taskbar.stock_style != style
@@ -1215,6 +1241,7 @@ impl UiRuntimeState {
         }
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_taskbar_text_size(&self, size: TaskbarTextSize) {
         if let Ok(mut cfg) = self.config.lock()
             && cfg.taskbar.text_size != size
@@ -1396,6 +1423,7 @@ impl UiRuntimeState {
         save_result
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_taskbar_max_items(&self, max_items: usize) {
         let clamped = max_items.clamp(1, 5);
         if let Ok(mut cfg) = self.config.lock()
@@ -1616,6 +1644,7 @@ fn app_theme_from_u8(raw: u8) -> AppTheme {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn taskbar_bounds_mode_to_u8(mode: TaskbarBoundsMode) -> u8 {
     match mode {
         TaskbarBoundsMode::Lightweight => 0,
@@ -1623,6 +1652,7 @@ fn taskbar_bounds_mode_to_u8(mode: TaskbarBoundsMode) -> u8 {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn taskbar_bounds_mode_from_u8(raw: u8) -> TaskbarBoundsMode {
     match raw {
         1 => TaskbarBoundsMode::Uia,

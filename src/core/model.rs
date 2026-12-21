@@ -101,6 +101,7 @@ impl QuotaWindow {
     }
 
     /// 判断是否为每周窗口（优先依据结构化时长，缺省按标识/标签兜底）
+    #[cfg(target_os = "windows")]
     pub fn is_weekly(&self) -> bool {
         if let Some(mins) = self.window_minutes {
             return mins == 10_080;
@@ -166,6 +167,7 @@ impl QuotaSnapshot {
     }
 
     /// 任务栏样式取值：单指标优先 5h，其次周，再最高；双指标需 5h 与周同时存在，缺一简化为单层
+    #[cfg(target_os = "windows")]
     pub fn select_taskbar_metrics(&self) -> TaskbarMetricSelection<'_> {
         fn pick(
             snap: &QuotaSnapshot,
@@ -196,6 +198,7 @@ impl QuotaSnapshot {
 }
 
 /// 任务栏 Token 指标选择结果
+#[cfg(target_os = "windows")]
 #[derive(Clone, Copy, Debug)]
 pub struct TaskbarMetricSelection<'a> {
     pub primary: Option<&'a QuotaWindow>,

@@ -1,7 +1,9 @@
 use std::time::Instant;
 
 use super::*;
-use gpui::{FontWeight, SharedString, rgb};
+#[cfg(target_os = "windows")]
+use gpui::{FontWeight, rgb};
+use gpui::SharedString;
 use super::work::WorkField;
 
 const VALIDATED_INPUT_DEBOUNCE: Duration = Duration::from_millis(350);
@@ -321,6 +323,7 @@ pub(super) fn option_button_group<S: AsRef<str>>(
 }
 
 /// 任务栏样式预览选择卡：基于 Button 保留原生可调用与按下/选中无障碍状态
+#[cfg(target_os = "windows")]
 pub(super) fn selectable_card(
     id: impl Into<ElementId>,
     title: String,

@@ -25,6 +25,7 @@ pub const TASKBAR_LINES_MAX: u8 = 3;
 pub const TASKBAR_LINES_DEFAULT: u8 = 2;
 pub const TASKBAR_FONT_MIN: u8 = 8;
 pub const TASKBAR_FONT_DEFAULT: u8 = 12;
+#[cfg(target_os = "windows")]
 pub const NOVEL_CANDIDATE_MAX_CHARS: usize = 512;
 
 /// 任务栏小说宽度模式
@@ -539,6 +540,7 @@ impl NovelReader {
     }
 
     /// 返回从当前 char_offset 起最多 max_chars 字的候选文本（内容已在加载时规范连续空白）
+    #[cfg(any(target_os = "windows", test))]
     pub fn candidate_slice(&self, max_chars: usize) -> Option<(usize, String)> {
         if max_chars == 0 || self.total_chars == 0 {
             return None;
@@ -561,6 +563,7 @@ impl NovelReader {
     }
 
     /// 任务栏上报当前页精确放下的字符数；仅当当前偏移对应的适配值变化时返回 true
+    #[cfg(any(target_os = "windows", test))]
     pub fn report_taskbar_fit(&mut self, char_offset: usize, fitted_chars: usize) -> bool {
         if fitted_chars == 0 || self.total_chars == 0 || char_offset >= self.total_chars {
             return false;
@@ -718,6 +721,7 @@ impl NovelReader {
 }
 
 /// 快捷键按键语义（跨平台解析结果）
+#[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HotkeyKey {
     OemMinus,
@@ -736,6 +740,7 @@ pub enum HotkeyKey {
 }
 
 /// 解析后的全局快捷键定义（一个组合可能映射到主键盘 + 小键盘多个按键）
+#[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HotkeyDefinition {
     pub alt: bool,
@@ -745,6 +750,7 @@ pub struct HotkeyDefinition {
     pub keys: Vec<HotkeyKey>,
 }
 
+#[cfg(any(target_os = "windows", test))]
 impl HotkeyDefinition {
     pub fn modifiers_bits(&self) -> u32 {
         let mut bits = 0u32;
@@ -765,6 +771,7 @@ impl HotkeyDefinition {
 }
 
 /// 解析 `Alt+-`、`Alt++`、`Ctrl+Alt+Left`、`Alt+[` 等快捷键字符串
+#[cfg(any(target_os = "windows", test))]
 pub fn parse_hotkey(spec: &str) -> Result<HotkeyDefinition, String> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {

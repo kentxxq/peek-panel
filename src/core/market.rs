@@ -202,10 +202,12 @@ impl Quote {
         if self.previous <= 0. { return "--".into() }
         format!("{:+.2}%{}", self.change(self.price), if self.stale { "*" } else { "" })
     }
+    #[cfg(target_os = "windows")]
     pub fn arrow(&self) -> &'static str {
         if self.previous <= 0. { return ""; }
         if self.price > self.previous { "↑" } else if self.price < self.previous { "↓" } else { "→" }
     }
+    #[cfg(target_os = "windows")]
     pub fn minimal_percent(&self) -> String {
         let raw = self.percent();
         if raw == "--" { return raw; }

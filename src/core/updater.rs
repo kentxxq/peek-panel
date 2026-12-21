@@ -1380,6 +1380,7 @@ where
 }
 
 /// 在后台线程中执行一次手动检查（静默调用入口）
+#[cfg(target_os = "windows")]
 pub fn spawn_check(manager: Arc<UpdateManager>, repo: String) {
     spawn_check_with_completion(manager, repo, |_| {});
 }

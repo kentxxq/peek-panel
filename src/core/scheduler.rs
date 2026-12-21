@@ -394,6 +394,7 @@ impl SnapshotStore {
     }
 
     /// 返回从当前 char_offset 起最多 max_chars 字的任务栏候选文本（规范连续空白）
+    #[cfg(target_os = "windows")]
     pub fn novel_candidate_slice(&self, max_chars: usize) -> Option<(usize, String)> {
         self.novel_reader
             .lock()
@@ -402,6 +403,7 @@ impl SnapshotStore {
     }
 
     /// 任务栏基于真实 DirectWrite 测量上报当前页精确字符数；值变化时递增版本刷新面板与任务栏
+    #[cfg(target_os = "windows")]
     pub fn report_novel_taskbar_fit(&self, char_offset: usize, fitted_chars: usize) -> bool {
         let changed = self
             .novel_reader
@@ -616,6 +618,7 @@ impl SnapshotStore {
     }
 
     /// 触发立即全量刷新（静默入口，如托盘菜单；仍按手动轮次表驱动全部启用数据源）
+    #[cfg(target_os = "windows")]
     pub fn trigger_refresh(&self) {
         let _ = self.start_provider_refresh();
     }
