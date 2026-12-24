@@ -214,6 +214,7 @@ fn run_observer_loop(
             desk::set_window_visible_no_activate(board, false);
             desk::apply_overlay_style(board, true);
             ui_state.set_drag_unlocked(false);
+            ui_state.set_board_hovered(false);
             board_enter_since = None;
             board_leave_since = None;
             last_canvas_rect = None;
@@ -321,8 +322,10 @@ fn run_observer_loop(
                 }
             }
 
+            let mut board_hovered = dragging;
             if cursor_ok {
                 let over_board = point_in_rect(cursor, inflate_rect(geom.visible_rect, 2));
+                board_hovered = over_board || dragging;
                 if cfg.market.enabled && cfg.market.show_chart && !cfg.overlay.text_only {
                     ui_state.set_chart_cursor((over_board && cur_display == BoardDisplayState::Expanded).then(|| {
                         let scale = dock::dpi_scale(board);
@@ -398,6 +401,7 @@ fn run_observer_loop(
                     }
                 }
             }
+            ui_state.set_board_hovered(board_hovered);
         }
 
         // 6. 托盘图标 & 任务栏内联状态条 Hover 探测（独立于桌面展板开关）

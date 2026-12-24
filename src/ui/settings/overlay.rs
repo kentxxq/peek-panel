@@ -120,10 +120,10 @@ impl SettingsView {
         );
 
         let modifier_labels = vec![
-            "Alt".to_string(),
-            "Ctrl".to_string(),
-            "Shift".to_string(),
-            "Ctrl+Alt".to_string(),
+            DragModifier::Alt.label().to_string(),
+            DragModifier::Ctrl.label().to_string(),
+            DragModifier::Shift.label().to_string(),
+            DragModifier::CtrlAlt.label().to_string(),
         ];
         let modifier_selected = Some(match modifier {
             DragModifier::Alt => 0,

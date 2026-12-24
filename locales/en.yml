@@ -12,6 +12,7 @@ _version: 1
 "common.remaining_short": "Remaining %{value}"
 "common.rate_limited_subtitle": "Rate limited"
 "common.drag_mode": "Drag mode"
+"common.drag_hint": "Hold %{key} to drag"
 "common.custom": "Custom"
 "common.reset": "Reset"
 "common.unconfigured": "Not configured"

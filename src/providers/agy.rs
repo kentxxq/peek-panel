@@ -280,13 +280,7 @@ fn parse_bucket(idx: usize, item: &Value) -> Option<QuotaWindow> {
             label,
             rem as f32,
             reset_at,
-            Some(
-                crate::tr!(
-                    "common.remaining_short",
-                    value = format!("{:.0}%", (rem.clamp(0.0, 1.0)) * 100.0)
-                )
-                .into_owned(),
-            ),
+            None,
         ));
     }
 
@@ -319,4 +313,82 @@ fn parse_bucket(idx: usize, item: &Value) -> Option<QuotaWindow> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_remaining_fraction_as_used_percent_without_remaining_subtitle() {
+        let reset_at = 1_900_000_000_i64;
+        let body = json!({
+            "command": {
+                "data": {
+                    "groups": [{
+                        "name": "Gemini",
+                        "buckets": [{
+                            "id": "gemini-pro",
+                            "window": "5h",
+                            "remainingFraction": 0.7,
+                            "resetTime": reset_at
+                        }]
+                    }]
+                }
+            }
+        });
+
+        let snap = parse_agy_usage("agy", "Antigravity", &body, true);
+        assert_eq!(snap.status, ProviderStatus::Ok);
+        assert_eq!(snap.windows.len(), 1);
+        let win = &snap.windows[0];
+        assert_eq!(win.label, "Gemini · 5h");
+        assert_eq!(win.window_minutes, Some(300));
+        assert!((win.used_percent - 30.0).abs() < 0.01);
+        assert!((win.remaining_percent - 70.0).abs() < 0.01);
+        assert_eq!(win.subtitle, None);
+        assert_eq!(win.reset_at, Some(reset_at));
+        let primary = snap.primary.as_ref().expect("primary window");
+        assert!((primary.used_percent - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn filters_claude_pool_and_preserves_group_order() {
+        let body = json!({
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini",
+                            "buckets": [
+                                {"id": "gemini-5h", "window": "5h", "remainingFraction": 0.8},
+                                {"id": "gemini-7d", "window": "weekly", "remainingFraction": 0.9}
+                            ]
+                        },
+                        {
+                            "name": "Claude/GPT",
+                            "buckets": [
+                                {"id": "claude-5h", "window": "5h", "remainingFraction": 0.4},
+                                {"id": "gpt-7d", "window": "weekly", "remainingFraction": 0.5}
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+
+        let filtered = parse_agy_usage("agy", "Antigravity", &body, false);
+        let labels: Vec<_> = filtered.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, vec!["Gemini · 5h", "Gemini · 7d"]);
+        assert!(filtered.windows.iter().all(|w| w.subtitle.is_none()));
+
+        let all = parse_agy_usage("agy", "Antigravity", &body, true);
+        let labels: Vec<_> = all.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["Gemini · 5h", "Gemini · 7d", "Claude/GPT · 5h", "Claude/GPT · 7d"]
+        );
+        assert!(all.windows.iter().all(|w| w.subtitle.is_none()));
+    }
 }

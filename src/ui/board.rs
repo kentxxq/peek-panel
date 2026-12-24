@@ -17,6 +17,29 @@ use crate::ui::theme;
 const POS_EPSILON_PX: f32 = 0.35;
 const VEL_EPSILON_PX_S: f32 = 8.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragHintState {
+    HoldToDrag,
+    DragMode,
+}
+
+/// 仅需按键拖动（开启点击穿透）且悬停主展板时显示拖动提示：
+/// 未解锁为「按住X拖动」，按住正确修饰键或拖拽中为「拖动模式」。
+fn drag_hint_state(
+    click_through: bool,
+    board_hovered: bool,
+    drag_unlocked: bool,
+) -> Option<DragHintState> {
+    if !click_through || !board_hovered {
+        return None;
+    }
+    Some(if drag_unlocked {
+        DragHintState::DragMode
+    } else {
+        DragHintState::HoldToDrag
+    })
+}
+
 /// 桌面主展板视图（固定透明画布 + 临界阻尼弹簧 vsync 满帧动画）
 pub struct BoardView {
     store: Arc<SnapshotStore>,
@@ -483,6 +506,25 @@ impl Render for BoardView {
             if show_header && content_mode != BoardDisplayState::DockedEdge {
                 let ui_for_settings = Arc::clone(&self.ui_state);
                 let ui_for_hotspot = Arc::clone(&self.ui_state);
+                let drag_hint = drag_hint_state(
+                    self.ui_state.is_click_through(),
+                    self.ui_state.is_board_hovered(),
+                    drag_unlocked,
+                )
+                .map(|hint| match hint {
+                    DragHintState::HoldToDrag => (
+                        crate::tr!(
+                            "common.drag_hint",
+                            key = self.ui_state.drag_modifier().label()
+                        )
+                        .into_owned(),
+                        palette.text.text_secondary,
+                    ),
+                    DragHintState::DragMode => (
+                        crate::tr!("common.drag_mode").into_owned(),
+                        palette.text.color_info,
+                    ),
+                });
 
                 let settings_btn = theme::settings_icon_button(
                     "board-settings-btn",
@@ -525,14 +567,14 @@ impl Render for BoardView {
                                 .when(app_identity::IS_DEV, |el| {
                                     el.child(theme::dev_badge(&palette.text))
                                 })
-                                .when(drag_unlocked, |el| {
+                                .when_some(drag_hint, |el, (hint_text, hint_color)| {
                                     el.child(
                                         div()
                                             .text_size(px(10.0))
-                                            .text_color(rgb(palette.text.color_info))
+                                            .text_color(rgb(hint_color))
                                             .whitespace_nowrap()
                                             .flex_shrink_0()
-                                            .child(crate::tr!("common.drag_mode").into_owned()),
+                                            .child(hint_text),
                                     )
                                 }),
                         )
@@ -733,5 +775,43 @@ fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
         g: lerp_f32(a.g, b.g, t),
         b: lerp_f32(a.b, b.b, t),
         a: lerp_f32(a.a, b.a, t),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::DragModifier;
+
+    #[test]
+    fn drag_hint_state_requires_hover_and_modifier_drag() {
+        assert_eq!(
+            drag_hint_state(true, true, false),
+            Some(DragHintState::HoldToDrag)
+        );
+        assert_eq!(
+            drag_hint_state(true, true, true),
+            Some(DragHintState::DragMode)
+        );
+        assert_eq!(drag_hint_state(true, false, false), None);
+        assert_eq!(drag_hint_state(true, false, true), None);
+        assert_eq!(drag_hint_state(false, true, false), None);
+        assert_eq!(drag_hint_state(false, true, true), None);
+        assert_eq!(drag_hint_state(false, false, false), None);
+    }
+
+    #[test]
+    fn drag_hint_uses_configured_modifier_label() {
+        let cases = [
+            (DragModifier::Alt, "Alt"),
+            (DragModifier::Ctrl, "Ctrl"),
+            (DragModifier::Shift, "Shift"),
+            (DragModifier::CtrlAlt, "Ctrl+Alt"),
+        ];
+        for (modifier, label) in cases {
+            assert_eq!(modifier.label(), label);
+            let hint = crate::tr!("common.drag_hint", key = modifier.label()).into_owned();
+            assert!(hint.contains(label), "hint missing key label: {hint}");
+        }
     }
 }

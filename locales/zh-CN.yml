@@ -12,6 +12,7 @@ _version: 1
 "common.remaining_short": "剩 %{value}"
 "common.rate_limited_subtitle": "已限流"
 "common.drag_mode": "拖动模式"
+"common.drag_hint": "按住 %{key} 拖动"
 "common.custom": "自定义"
 "common.reset": "重置"
 "common.unconfigured": "未配置"

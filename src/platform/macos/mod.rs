@@ -211,6 +211,7 @@ pub fn start_macos_host(
 
                 // 主展板贴边滑出 / 收回
                 let over_board = point_in_nsrect(cursor, b_frame, 2.0);
+                state_arc.set_board_hovered(over_board);
                 if cfg.market.enabled && cfg.market.show_chart && !cfg.overlay.text_only {
                     state_arc.set_chart_cursor((over_board && cur_display == BoardDisplayState::Expanded).then(|| {
                         ((cursor.x - b_frame.origin.x).round() as i32,
@@ -264,6 +265,7 @@ pub fn start_macos_host(
                     board.orderFrontRegardless();
                 }
             } else {
+                state_arc.set_board_hovered(false);
                 if state_arc.is_drag_unlocked() {
                     state_arc.set_drag_unlocked(false);
                 }

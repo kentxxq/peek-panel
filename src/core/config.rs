@@ -42,6 +42,18 @@ pub enum DragModifier {
     CtrlAlt,
 }
 
+impl DragModifier {
+    /// 用于设置项与拖动提示展示的实际按键名
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Alt => "Alt",
+            Self::Ctrl => "Ctrl",
+            Self::Shift => "Shift",
+            Self::CtrlAlt => "Ctrl+Alt",
+        }
+    }
+}
+
 fn default_background_opacity() -> f32 {
     1.0
 }

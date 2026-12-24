@@ -389,6 +389,8 @@ pub struct UiRuntimeState {
     display_state: Mutex<BoardDisplayState>,
     /// 当前是否处于按住修饰键解锁拖拽态
     drag_unlocked: AtomicBool,
+    /// 光标当前是否悬停在主展板可见面板内（用于拖动提示显隐）
+    board_hovered: AtomicBool,
     /// 是否显示桌面悬浮展板总开关
     overlay_enabled: AtomicBool,
     /// 一键隐匿（老板键）运行时状态：仅隐藏展示，不修改任何持久化配置
@@ -497,6 +499,7 @@ impl UiRuntimeState {
         Arc::new(Self {
             display_state: Mutex::new(initial_display),
             drag_unlocked: AtomicBool::new(false),
+            board_hovered: AtomicBool::new(false),
             overlay_enabled: AtomicBool::new(overlay_enabled),
             all_hidden: AtomicBool::new(false),
             dock_enabled: AtomicBool::new(dock_enabled),
@@ -770,6 +773,17 @@ impl UiRuntimeState {
         }
     }
 
+    pub fn is_board_hovered(&self) -> bool {
+        self.board_hovered.load(Ordering::Acquire)
+    }
+
+    /// 更新主展板悬停态；仅在变化时递增版本唤醒展板重绘拖动提示
+    pub fn set_board_hovered(&self, hovered: bool) {
+        if self.board_hovered.swap(hovered, Ordering::AcqRel) != hovered {
+            self.bump();
+        }
+    }
+
     pub fn is_overlay_enabled(&self) -> bool {
         self.overlay_enabled.load(Ordering::Acquire)
     }
@@ -795,6 +809,7 @@ impl UiRuntimeState {
         if hidden {
             self.set_settings_button_rect(None);
             self.drag_unlocked.store(false, Ordering::Release);
+            self.board_hovered.store(false, Ordering::Release);
             self.request_hide_tray_card();
         }
         self.bump();
@@ -816,6 +831,7 @@ impl UiRuntimeState {
         if !enabled {
             self.set_settings_button_rect(None);
             self.drag_unlocked.store(false, Ordering::Release);
+            self.board_hovered.store(false, Ordering::Release);
         }
         if !changed {
             return Ok(());
@@ -1284,6 +1300,14 @@ impl UiRuntimeState {
     /// 取出并清除「关于与更新」定位请求
     pub fn take_open_settings_about_request(&self) -> bool {
         self.settings_about_requested.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn drag_modifier(&self) -> DragModifier {
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .overlay
+            .drag_modifier
     }
 
     pub fn set_drag_modifier(&self, modifier: DragModifier) {
@@ -1948,6 +1972,7 @@ mod tests {
             bottom: 22.0,
         }));
         state.set_drag_unlocked(true);
+        state.set_board_hovered(true);
 
         let _ = state.set_overlay_enabled(false);
 
@@ -1960,6 +1985,39 @@ mod tests {
                 .is_none()
         );
         assert!(!state.is_drag_unlocked());
+        assert!(!state.is_board_hovered());
+    }
+
+    #[test]
+    fn board_hover_and_drag_state_changes_bump_ui_without_pointer_motion() {
+        let state = UiRuntimeState::new(AppConfig::default());
+        let v0 = state.ui_version();
+
+        state.set_board_hovered(true);
+        let v1 = state.ui_version();
+        assert!(v1 > v0);
+        assert!(state.is_board_hovered());
+
+        // 重复相同悬停态不产生额外版本递增
+        state.set_board_hovered(true);
+        assert_eq!(state.ui_version(), v1);
+
+        // 鼠标静止时按下/松开修饰键，仅 drag_unlocked 变化也必须立即唤醒 UI
+        state.set_drag_unlocked(true);
+        let v2 = state.ui_version();
+        assert!(v2 > v1);
+        assert!(state.is_drag_unlocked());
+        assert!(state.is_board_hovered());
+
+        state.set_drag_unlocked(false);
+        let v3 = state.ui_version();
+        assert!(v3 > v2);
+        assert!(!state.is_drag_unlocked());
+        assert!(state.is_board_hovered());
+
+        state.set_board_hovered(false);
+        assert!(state.ui_version() > v3);
+        assert!(!state.is_board_hovered());
     }
 
     #[test]
@@ -2067,11 +2125,15 @@ mod tests {
         let state = UiRuntimeState::new(cfg);
         assert!(state.is_overlay_effectively_enabled());
         assert!(state.is_taskbar_effectively_enabled());
+        state.set_board_hovered(true);
+        state.set_drag_unlocked(true);
         let hidden = state.toggle_all_hidden();
         assert!(hidden);
         assert!(state.is_all_hidden());
         assert!(!state.is_overlay_effectively_enabled());
         assert!(!state.is_taskbar_effectively_enabled());
+        assert!(!state.is_board_hovered());
+        assert!(!state.is_drag_unlocked());
         // 运行时隐藏不覆盖持久化总开关
         assert!(state.is_overlay_enabled());
         assert!(state.is_taskbar_enabled());
