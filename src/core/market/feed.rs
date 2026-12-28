@@ -1,5 +1,5 @@
 use super::{normalize_quote_time, MarketKind, Quote, Source, Stock};
-use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::America::New_York;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -385,6 +385,7 @@ pub(super) async fn history(
 fn collect_crypto_rows(rows: &mut Vec<(i64, f64)>, stock: &Stock) -> Option<Series> {
     rows.retain(|(ms, price)| *ms > 0 && price.is_finite() && *price > 0.0);
     rows.sort_by_key(|(ms, _)| *ms);
+    rows.dedup_by_key(|(ms, _)| *ms);
     let mut points = BTreeMap::new();
     let mut date = String::new();
     for (ms, price) in rows.iter().copied() {
@@ -403,29 +404,39 @@ fn collect_crypto_rows(rows: &mut Vec<(i64, f64)>, stock: &Stock) -> Option<Seri
     (!points.is_empty()).then_some((day, points))
 }
 
-async fn binance_minutes(client: &reqwest::Client, stock: &Stock) -> Option<Series> {
-    let url = format!(
-        "https://api.binance.com/api/v3/klines?symbol={}USDT&interval=1m&limit=1500",
-        stock.code()
-    );
-    let text = read_plain(client.get(url)).await?;
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
+const BINANCE_KLINES_URL: &str = "https://api.binance.com/api/v3/klines";
+const OKX_CANDLES_URL: &str = "https://www.okx.com/api/v5/market/candles";
+const BINANCE_KLINE_LIMIT: usize = 1000;
+const OKX_CANDLE_LIMIT: usize = 300;
+const CRYPTO_MAX_PAGES: usize = 16;
+
+fn local_day_start_ms(now: chrono::DateTime<Local>) -> i64 {
+    now.date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|time| Local.from_local_datetime(&time).earliest())
+        .map_or_else(
+            || {
+                now.timestamp_millis()
+                    - i64::from(now.num_seconds_from_midnight()) * 1000
+                    - i64::from(now.timestamp_subsec_millis())
+            },
+            |time| time.timestamp_millis(),
+        )
+}
+
+fn parse_binance_klines(text: &str) -> Option<Vec<(i64, f64)>> {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
     let mut parsed = Vec::new();
     for row in rows {
         let Some(ms) = row.get(0).and_then(|v| v.as_i64()) else { continue };
         let Some(close) = row.get(4).and_then(|v| v.as_str()).and_then(positive) else { continue };
         parsed.push((ms, close));
     }
-    collect_crypto_rows(&mut parsed, stock)
+    Some(parsed)
 }
 
-async fn okx_minutes(client: &reqwest::Client, stock: &Stock) -> Option<Series> {
-    let url = format!(
-        "https://www.okx.com/api/v5/market/candles?instId={}-USDT&bar=1m&limit=300",
-        stock.code()
-    );
-    let text = read_plain(client.get(url)).await?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+fn parse_okx_candles(text: &str) -> Option<Vec<(i64, f64)>> {
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
     let rows = json["data"].as_array()?;
     let mut parsed = Vec::new();
     for row in rows {
@@ -433,14 +444,97 @@ async fn okx_minutes(client: &reqwest::Client, stock: &Stock) -> Option<Series> 
         let Some(close) = row.get(4).and_then(|v| v.as_str()).and_then(positive) else { continue };
         parsed.push((ms, close));
     }
-    collect_crypto_rows(&mut parsed, stock)
+    Some(parsed)
+}
+
+// 从当前分钟沿接口游标向当日零点回溯；单页失败时保留已取到的较新连续段，下一轮同步仍从当前分钟重新回溯补齐头部。
+async fn fetch_binance_minutes(
+    client: &reqwest::Client,
+    stock: &Stock,
+    day_start_ms: i64,
+    now_ms: i64,
+    base: &str,
+) -> Option<Series> {
+    let mut rows = Vec::new();
+    let mut end = now_ms;
+    for _ in 0..CRYPTO_MAX_PAGES {
+        let url = format!(
+            "{base}?symbol={}USDT&interval=1m&limit={BINANCE_KLINE_LIMIT}&endTime={end}",
+            stock.code()
+        );
+        let Some(text) = read_plain(client.get(url)).await else { break };
+        let Some(page) = parse_binance_klines(&text) else { break };
+        let Some(earliest) = page.iter().map(|(ms, _)| *ms).min() else { break };
+        rows.extend(page);
+        if earliest <= day_start_ms {
+            break;
+        }
+        let next = earliest - 1;
+        if next >= end {
+            break;
+        }
+        end = next;
+    }
+    collect_crypto_rows(&mut rows, stock)
+}
+
+// OKX 分时按时间倒序返回，after 指向更早一页，单页上限 300 根。
+async fn fetch_okx_minutes(
+    client: &reqwest::Client,
+    stock: &Stock,
+    day_start_ms: i64,
+    base: &str,
+) -> Option<Series> {
+    let mut rows = Vec::new();
+    let mut after = None;
+    for _ in 0..CRYPTO_MAX_PAGES {
+        let mut url = format!(
+            "{base}?instId={}-USDT&bar=1m&limit={OKX_CANDLE_LIMIT}",
+            stock.code()
+        );
+        if let Some(cursor) = after {
+            url.push_str(&format!("&after={cursor}"));
+        }
+        let Some(text) = read_plain(client.get(url)).await else { break };
+        let Some(page) = parse_okx_candles(&text) else { break };
+        let Some(earliest) = page.iter().map(|(ms, _)| *ms).min() else { break };
+        rows.extend(page);
+        if earliest <= day_start_ms {
+            break;
+        }
+        if after.is_some_and(|previous| earliest >= previous) {
+            break;
+        }
+        after = Some(earliest);
+    }
+    collect_crypto_rows(&mut rows, stock)
+}
+
+async fn fetch_crypto_minutes(
+    client: &reqwest::Client,
+    stock: &Stock,
+    day_start_ms: i64,
+    now_ms: i64,
+    binance_base: &str,
+    okx_base: &str,
+) -> Option<Series> {
+    if let Some(series) = fetch_binance_minutes(client, stock, day_start_ms, now_ms, binance_base).await {
+        return Some(series);
+    }
+    fetch_okx_minutes(client, stock, day_start_ms, okx_base).await
 }
 
 async fn crypto_minutes(client: &reqwest::Client, stock: &Stock) -> Option<Series> {
-    if let Some(series) = binance_minutes(client, stock).await {
-        return Some(series);
-    }
-    okx_minutes(client, stock).await
+    let now = Local::now();
+    fetch_crypto_minutes(
+        client,
+        stock,
+        local_day_start_ms(now),
+        now.timestamp_millis(),
+        BINANCE_KLINES_URL,
+        OKX_CANDLES_URL,
+    )
+    .await
 }
 
 async fn minutes(client: &reqwest::Client, stock: &Stock, sina: bool) -> Option<Series> {
@@ -485,9 +579,330 @@ async fn minutes(client: &reqwest::Client, stock: &Stock, sina: bool) -> Option<
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn stock(symbol: &str) -> Stock {
         Stock { symbol: symbol.to_string(), name: String::new(), taskbar: false }
+    }
+
+    struct MockServer {
+        base: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) { self.task.abort(); }
+    }
+
+    async fn spawn_mock<F>(handler: F) -> MockServer
+    where
+        F: Fn(usize, &str) -> (u16, String) + Send + Sync + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let handler = Arc::new(handler);
+        let captured = requests.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                let handler = handler.clone();
+                let captured = captured.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    loop {
+                        let Ok(read) = stream.read(&mut chunk).await else { return };
+                        if read == 0 { break; }
+                        buf.extend_from_slice(&chunk[..read]);
+                        if buf.windows(4).any(|window| window == b"\r\n\r\n") { break; }
+                    }
+                    let request = String::from_utf8_lossy(&buf);
+                    let target = request.lines().next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("").to_string();
+                    let index = {
+                        let mut log = captured.lock().unwrap();
+                        log.push(target.clone());
+                        log.len() - 1
+                    };
+                    let (status, body) = handler(index, &target);
+                    let response = format!(
+                        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        if status == 200 { "OK" } else { "ERR" },
+                        body.len(),
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        MockServer { base: format!("http://{addr}"), requests, task }
+    }
+
+    fn query_param(target: &str, key: &str) -> Option<String> {
+        target.split_once('?')?.1.split('&').find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == key).then(|| value.to_string())
+        })
+    }
+
+    fn test_day_start() -> i64 {
+        chrono::Local.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).single().unwrap().timestamp_millis()
+    }
+
+    fn binance_rows(base: i64, first: i64, last: i64) -> String {
+        let rows: Vec<_> = (first..=last).map(|index| {
+            let ts = base + index * 60_000;
+            let close = format!("{:.2}", 1000.0 + index as f64);
+            serde_json::json!([ts, "1", "1", "1", close, "1", ts + 59_999, "0", 0, "0", "0", "0"])
+        }).collect();
+        serde_json::to_string(&rows).unwrap()
+    }
+
+    fn okx_rows(base: i64, first: i64, last: i64) -> String {
+        let data: Vec<_> = (first..=last).rev().map(|index| {
+            let ts = base + index * 60_000;
+            let close = format!("{:.2}", 1000.0 + index as f64);
+            serde_json::json!([ts.to_string(), "1", "1", "1", close, "1", (ts + 59_999).to_string(), "0", "0", "0", "0", "0"])
+        }).collect();
+        serde_json::json!({ "code": "0", "msg": "", "data": data }).to_string()
+    }
+
+    #[tokio::test]
+    async fn binance_minutes_paginate_full_day_over_1000_candles() {
+        let btc = stock("CRYPTO:BTC");
+        let day_start = test_day_start();
+        let total = 1201i64;
+        let now = day_start + (total - 1) * 60_000 + 12_345;
+        let mock = spawn_mock(move |_, target| {
+            assert_eq!(query_param(target, "symbol").as_deref(), Some("BTCUSDT"));
+            assert_eq!(query_param(target, "interval").as_deref(), Some("1m"));
+            let limit: i64 = query_param(target, "limit").unwrap().parse().unwrap();
+            assert_eq!(limit, BINANCE_KLINE_LIMIT as i64);
+            let end: i64 = query_param(target, "endTime").unwrap().parse().unwrap();
+            let last = ((end - day_start) / 60_000).clamp(-1, total - 1);
+            if last < 0 { return (200, "[]".to_string()); }
+            (200, binance_rows(day_start, (last + 1 - limit).max(0), last))
+        }).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (day, points) = fetch_binance_minutes(
+            &client, &btc, day_start, now, &format!("{}/api/v3/klines", mock.base),
+        ).await.unwrap();
+        assert_eq!(day, NaiveDate::from_ymd_opt(2026, 1, 2).unwrap());
+        assert_eq!(points.len(), total as usize);
+        assert_eq!(points.keys().next(), Some(&0));
+        assert_eq!(points.keys().next_back(), Some(&1200));
+        assert_eq!(points.get(&0), Some(&1000.0));
+        assert_eq!(points.get(&600), Some(&1600.0));
+        assert_eq!(points.get(&1200), Some(&2200.0));
+        assert!(points.keys().enumerate().all(|(index, &minute)| minute as usize == index));
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains(&format!("endTime={now}")));
+        let second_end = day_start + (total - 1 - 999) * 60_000 - 1;
+        assert!(requests[1].contains(&format!("endTime={second_end}")));
+    }
+
+    #[tokio::test]
+    async fn okx_minutes_paginate_full_day_over_300_candles() {
+        let btc = stock("CRYPTO:BTC");
+        let day_start = test_day_start();
+        let total = 1201i64;
+        let mock = spawn_mock(move |_, target| {
+            assert_eq!(query_param(target, "instId").as_deref(), Some("BTC-USDT"));
+            assert_eq!(query_param(target, "bar").as_deref(), Some("1m"));
+            let limit: i64 = query_param(target, "limit").unwrap().parse().unwrap();
+            assert_eq!(limit, OKX_CANDLE_LIMIT as i64);
+            let last = match query_param(target, "after") {
+                Some(after) => (after.parse::<i64>().unwrap() - day_start) / 60_000 - 1,
+                None => total - 1,
+            };
+            if last < 0 { return (200, okx_rows(day_start, 0, -1)); }
+            (200, okx_rows(day_start, (last + 1 - limit).max(0), last))
+        }).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (day, points) = fetch_okx_minutes(
+            &client, &btc, day_start, &format!("{}/api/v5/market/candles", mock.base),
+        ).await.unwrap();
+        assert_eq!(day, NaiveDate::from_ymd_opt(2026, 1, 2).unwrap());
+        assert_eq!(points.len(), total as usize);
+        assert_eq!(points.keys().next(), Some(&0));
+        assert_eq!(points.keys().next_back(), Some(&1200));
+        assert_eq!(points.get(&0), Some(&1000.0));
+        assert_eq!(points.get(&1200), Some(&2200.0));
+        assert!(points.keys().enumerate().all(|(index, &minute)| minute as usize == index));
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        assert_eq!(query_param(&requests[0], "after"), None);
+        assert_eq!(query_param(&requests[1], "after"), Some((day_start + 901 * 60_000).to_string()));
+        assert_eq!(query_param(&requests[4], "after"), Some((day_start + 1 * 60_000).to_string()));
+    }
+
+    #[tokio::test]
+    async fn binance_minutes_incremental_sync_extends_tail_without_losing_head() {
+        let btc = stock("CRYPTO:BTC");
+        let day_start = test_day_start();
+        let total = 1203i64;
+        let mock = spawn_mock(move |_, target| {
+            let limit: i64 = query_param(target, "limit").unwrap().parse().unwrap();
+            let end: i64 = query_param(target, "endTime").unwrap().parse().unwrap();
+            let last = ((end - day_start) / 60_000).clamp(-1, total - 1);
+            if last < 0 { return (200, "[]".to_string()); }
+            (200, binance_rows(day_start, (last + 1 - limit).max(0), last))
+        }).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("{}/api/v3/klines", mock.base);
+        let first_now = day_start + 1200 * 60_000 + 15_000;
+        let (_, first) = fetch_binance_minutes(&client, &btc, day_start, first_now, &base).await.unwrap();
+        assert_eq!(first.len(), 1201);
+        assert_eq!(first.keys().next_back(), Some(&1200));
+        let next_now = first_now + 120_000;
+        let (_, second) = fetch_binance_minutes(&client, &btc, day_start, next_now, &base).await.unwrap();
+        assert_eq!(second.len(), 1203);
+        let mut merged = first;
+        merged.extend(second);
+        assert_eq!(merged.len(), 1203);
+        assert_eq!(merged.keys().next(), Some(&0));
+        assert_eq!(merged.keys().next_back(), Some(&1202));
+        assert_eq!(merged.get(&1201), Some(&2201.0));
+        assert_eq!(merged.get(&1202), Some(&2202.0));
+    }
+
+    #[tokio::test]
+    async fn crypto_minutes_cross_local_day_keep_new_day_from_midnight() {
+        let btc = stock("CRYPTO:BTC");
+        let day_start = test_day_start();
+        let first_ts = day_start - 30 * 60_000;
+        let total = 36usize;
+        let now = day_start + 5 * 60_000 + 2000;
+        let mock = spawn_mock(move |_, target| {
+            let end: i64 = query_param(target, "endTime").unwrap().parse().unwrap();
+            let last = ((end - first_ts) / 60_000).clamp(-1, total as i64 - 1);
+            let body: Vec<_> = (0..=last).map(|index| {
+                let ts = first_ts + index * 60_000;
+                let close = format!("{:.2}", 500.0 + index as f64);
+                serde_json::json!([ts, "1", "1", "1", close, "1", ts + 59_999, "0", 0, "0", "0", "0"])
+            }).collect();
+            (200, serde_json::to_string(&body).unwrap())
+        }).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (day, points) = fetch_binance_minutes(
+            &client, &btc, day_start, now, &format!("{}/api/v3/klines", mock.base),
+        ).await.unwrap();
+        assert_eq!(day, NaiveDate::from_ymd_opt(2026, 1, 2).unwrap());
+        assert_eq!(points.len(), 6);
+        assert_eq!(points.keys().copied().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(points.get(&0), Some(&530.0));
+        assert_eq!(points.get(&5), Some(&535.0));
+        assert_eq!(mock.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pagination_stops_when_cursor_makes_no_progress() {
+        let btc = stock("CRYPTO:BTC");
+        let day_start = test_day_start();
+        let total = 1201i64;
+        let now = day_start + (total - 1) * 60_000 + 5000;
+        let binance = spawn_mock(move |_, _| {
+            (200, binance_rows(day_start, total - 1000, total - 1))
+        }).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, points) = fetch_binance_minutes(
+            &client, &btc, day_start, now, &format!("{}/api/v3/klines", binance.base),
+        ).await.unwrap();
+        assert_eq!(binance.requests.lock().unwrap().len(), 2);
+        assert_eq!(points.len(), 1000);
+        assert_eq!(points.keys().next(), Some(&201));
+
+        let okx = spawn_mock(move |_, _| {
+            (200, okx_rows(day_start, total - 300, total - 1))
+        }).await;
+        let (_, points) = fetch_okx_minutes(
+            &client, &btc, day_start, &format!("{}/api/v5/market/candles", okx.base),
+        ).await.unwrap();
+        assert_eq!(okx.requests.lock().unwrap().len(), 2);
+        assert_eq!(points.len(), 300);
+        assert_eq!(points.keys().next(), Some(&901));
+    }
+
+    #[tokio::test]
+    async fn partial_page_failure_keeps_tail_and_next_sync_backfills_head() {
+        let btc = stock("CRYPTO:BTC");
+        let day_start = test_day_start();
+        let total = 1201i64;
+        let now = day_start + (total - 1) * 60_000 + 12_345;
+        let mock = spawn_mock(move |index, target| {
+            if index == 1 {
+                return (500, "temporary".to_string());
+            }
+            let limit: i64 = query_param(target, "limit").unwrap().parse().unwrap();
+            let end: i64 = query_param(target, "endTime").unwrap().parse().unwrap();
+            let last = ((end - day_start) / 60_000).clamp(-1, total - 1);
+            if last < 0 { return (200, "[]".to_string()); }
+            (200, binance_rows(day_start, (last + 1 - limit).max(0), last))
+        }).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("{}/api/v3/klines", mock.base);
+        let (_, partial) = fetch_binance_minutes(&client, &btc, day_start, now, &base).await.unwrap();
+        assert_eq!(partial.len(), 1000);
+        assert_eq!(partial.keys().next(), Some(&201));
+        assert_eq!(partial.keys().next_back(), Some(&1200));
+        let (_, full) = fetch_binance_minutes(&client, &btc, day_start, now, &base).await.unwrap();
+        assert_eq!(full.len(), 1201);
+        let mut merged = partial;
+        merged.extend(full);
+        assert_eq!(merged.len(), 1201);
+        assert_eq!(merged.keys().next(), Some(&0));
+        assert_eq!(merged.keys().next_back(), Some(&1200));
+        assert!(merged.keys().enumerate().all(|(index, &minute)| minute as usize == index));
+        assert_eq!(mock.requests.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn crypto_minutes_fall_back_to_paginated_okx_when_binance_fails() {
+        let btc = stock("CRYPTO:BTC");
+        let day_start = test_day_start();
+        let total = 601i64;
+        let now = day_start + (total - 1) * 60_000 + 5000;
+        let binance = spawn_mock(|_, _| (500, "unavailable".to_string())).await;
+        let okx = spawn_mock(move |_, target| {
+            let limit: i64 = query_param(target, "limit").unwrap().parse().unwrap();
+            let last = match query_param(target, "after") {
+                Some(after) => (after.parse::<i64>().unwrap() - day_start) / 60_000 - 1,
+                None => total - 1,
+            };
+            if last < 0 { return (200, okx_rows(day_start, 0, -1)); }
+            (200, okx_rows(day_start, (last + 1 - limit).max(0), last))
+        }).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, points) = fetch_crypto_minutes(
+            &client,
+            &btc,
+            day_start,
+            now,
+            &format!("{}/api/v3/klines", binance.base),
+            &format!("{}/api/v5/market/candles", okx.base),
+        ).await.unwrap();
+        assert_eq!(points.len(), total as usize);
+        assert_eq!(points.keys().next(), Some(&0));
+        assert_eq!(points.keys().next_back(), Some(&600));
+        assert_eq!(binance.requests.lock().unwrap().len(), 1);
+        assert_eq!(okx.requests.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn crypto_minute_rows_dedupe_duplicate_timestamps_before_day_filter() {
+        let btc = stock("CRYPTO:BTC");
+        let ts1 = chrono::Local.with_ymd_and_hms(2026, 1, 2, 9, 30, 0).single().unwrap().timestamp_millis();
+        let ts2 = ts1 + 60_000;
+        let mut rows = vec![(ts2, 47200.0), (ts1, 47100.0), (ts2, 47200.0), (ts1, 47100.0)];
+        let (_, points) = collect_crypto_rows(&mut rows, &btc).unwrap();
+        assert_eq!(points.len(), 2);
+        assert_eq!(points.get(&570), Some(&47100.0));
+        assert_eq!(points.get(&571), Some(&47200.0));
     }
 
     #[test]
@@ -617,5 +1032,41 @@ mod tests {
             assert!(!btc_points.is_empty());
             assert!(btc_points.keys().all(|minute| *minute <= btc.last_minute()));
         });
+    }
+
+    /// 真实数据只读校验：Binance 与 OKX 都从本地零点连续覆盖到当前分钟
+    #[tokio::test]
+    #[ignore = "requires network: market feeds"]
+    async fn live_crypto_minutes_cover_local_day_from_midnight() {
+        let btc = stock("CRYPTO:BTC");
+        let client = reqwest::Client::new();
+        let now = Local::now();
+        let day_start = local_day_start_ms(now);
+        let now_ms = now.timestamp_millis();
+        let current = ((now_ms - day_start) / 60_000) as u16;
+        let expected_day = now.date_naive();
+
+        let (binance_day, binance_points) =
+            fetch_binance_minutes(&client, &btc, day_start, now_ms, BINANCE_KLINES_URL).await.expect("binance minutes");
+        assert_eq!(binance_day, expected_day);
+        assert_eq!(binance_points.keys().next(), Some(&0), "binance local midnight missing");
+        let binance_last = *binance_points.keys().next_back().unwrap();
+        assert!(binance_last >= current && binance_last <= current + 1);
+        let binance_missing: Vec<u16> = (0..=binance_last).filter(|minute| !binance_points.contains_key(minute)).collect();
+        assert!(binance_missing.is_empty(), "binance missing minutes: {binance_missing:?}");
+
+        let (okx_day, okx_points) =
+            fetch_okx_minutes(&client, &btc, day_start, OKX_CANDLES_URL).await.expect("okx minutes");
+        assert_eq!(okx_day, expected_day);
+        assert_eq!(okx_points.keys().next(), Some(&0), "okx local midnight missing");
+        let okx_last = *okx_points.keys().next_back().unwrap();
+        assert!(okx_last >= current && okx_last <= current + 1);
+        let okx_missing: Vec<u16> = (0..=okx_last).filter(|minute| !okx_points.contains_key(minute)).collect();
+        assert!(okx_missing.is_empty(), "okx missing minutes: {okx_missing:?}");
+
+        eprintln!(
+            "BTC {} binance: first=00:00 last={} count={} missing={}; okx: first=00:00 last={} count={} missing={}",
+            expected_day, binance_last, binance_points.len(), binance_missing.len(), okx_last, okx_points.len(), okx_missing.len(),
+        );
     }
 }
